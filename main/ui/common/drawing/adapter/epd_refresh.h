@@ -180,3 +180,11 @@ void EpdSetUiScrolling(bool scrolling);
 
 /** @brief 请求在滚动结束后完成后端收尾刷新。 */
 void EpdRequestUiScrollSettle();
+
+
+/**
+ * @brief 调试用：复制面板当前显示帧（原生 4bpp，每字节 2 像素）。
+ * @param dst 为空时只返回所需字节数与尺寸
+ * @return 帧字节数；面板未就绪或容量不足时返回 0
+ */
+unsigned EpdDebugCopyDisplayed(unsigned char* dst, unsigned capacity, int* width, int* height);

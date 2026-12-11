@@ -2,6 +2,7 @@
 #include <cstring>
 #include <string>
 #include <esp_log.h>
+#include "ui/common/runtime/kiosk.h"
 #include "assets/lang_config.h"
 #include "boards/common/audio/audio_codec.h"
 #include "boards/common/board/board.h"
@@ -192,6 +193,9 @@ static void Execute(BindingKey key, BindingMask mask, bool long_press) {
 void BindingDispatch(BindingKey key, InputAction action) {
     if (static_cast<unsigned>(key) >= static_cast<unsigned>(BindingKey::Count)) {
         return;
+    }
+    if (KioskHandleKey(static_cast<int>(key), static_cast<int>(action))) {
+        return;  // 看板模式接管除电源键以外的按键
     }
     const uint32_t bit = uint32_t{1} << static_cast<unsigned>(key);
     if (action == InputCancel) {

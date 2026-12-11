@@ -33,6 +33,7 @@ static PanelVcomState s_state{};
 static char s_panel[kPanelCalibrationStorageIdCapacity]{};
 static bool s_usb;
 static const char* s_stage = "read";
+static bool (*s_line_extension)(const char* line);
 
 static void NotifyResult(bool write, const char* error) {
     if (s_bindings.notify) {
@@ -114,6 +115,9 @@ static void Reply(uint32_t id, const char* code, const char* stage) {
 }
 
 static void HandleLine(const char* line) {
+    if (s_line_extension && s_line_extension(line)) {
+        return;
+    }
     if (strncmp(line, "@VCOM ", 6)) {
         return;
     }
@@ -183,7 +187,7 @@ static void Worker(void*) {
         ESP_LOGW(TAG, "boot read unavailable code=%s; black depth fallback selected", error);
     }
     s_busy.store(false);
-    char input[384]{};
+    static char input[1400];  // 调试通道的文件上传每行约 1KB；放静态区，不占任务栈
     size_t length = 0;
     bool overflow = false;
     for (;;) {
@@ -260,6 +264,10 @@ void PanelVcomInit(PanelVcomBindings bindings) {
         ESP_LOGE(TAG, "service task creation failed");
         RecordResult("SERVICE_UNAVAILABLE");
     }
+}
+
+void PanelVcomSetLineExtension(bool (*handler)(const char* line)) {
+    s_line_extension = handler;
 }
 
 PanelVcomState PanelVcomGetState() {

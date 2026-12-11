@@ -1312,6 +1312,55 @@ void LvAdapterEpdiy::CancelPowerOff() {
     RequestFullOnNextCommit();
 }
 
+bool LvAdapterEpdiy::ShowFullScreenImage(const RasterImage& img, bool full_refresh, bool darken) {
+    uint8_t* fb = EpdRenderBuffer();
+    if (fb == nullptr || img.empty()) {
+        return false;
+    }
+    FreezeFlush(true);
+    const int fb_w = epd_width();
+    const int fb_h = epd_height();
+    memset(fb, 0xFF, static_cast<size_t>(fb_w / 2) * fb_h);
+    int draw_w = 0, draw_h = 0;
+    if (!FitImageSize(img.width, img.height, DISPLAY_WIDTH, DISPLAY_HEIGHT, &draw_w, &draw_h)) {
+        FreezeFlush(false);
+        return false;
+    }
+    const int left = (DISPLAY_WIDTH - draw_w) / 2;
+    const int top = (DISPLAY_HEIGHT - draw_h) / 2;
+    for (int ly = 0; ly < draw_h; ++ly) {
+        const int px = ly + top;
+        if (px < 0 || px >= fb_w) {
+            continue;
+        }
+        const uint8_t* row = img.pixels.data() + static_cast<size_t>(ly * img.height / draw_h) * img.width;
+        for (int lx = 0; lx < draw_w; ++lx) {
+            const int py = EPD_LOGICAL_W - 1 - (lx + left);
+            if (py < 0 || py >= fb_h) {
+                continue;
+            }
+            const uint8_t value = row[lx * img.width / draw_w];
+            FbPutNative(fb, px, py, darken ? DarkenImagePixel(value) : value, fb_w);
+        }
+        if ((ly & 63) == 0) {
+            taskYIELD();
+        }
+    }
+    return EpdWait(EpdSubmit(full_refresh));
+}
+
+void LvAdapterEpdiy::HideFullScreenImage() {
+    if (uint8_t* fb = EpdRenderBuffer()) {
+        memset(fb, 0xFF, static_cast<size_t>(epd_width() / 2) * epd_height());
+    }
+    FreezeFlush(false);
+    s_force_full.store(false);
+    EpdRequestScreenChange(true);
+    if (lv_screen_active() != nullptr) {
+        lv_obj_invalidate(lv_screen_active());
+    }
+}
+
 void LvAdapterEpdiy::FreezeFlush(bool on) {
     s_freeze_updates.store(on, std::memory_order_relaxed);
 }

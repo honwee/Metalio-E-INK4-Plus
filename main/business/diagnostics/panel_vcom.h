@@ -20,6 +20,12 @@ struct PanelVcomBindings {
 /** @brief 启动校准产测流程，显示、通知和备用档位由板级装配提供。 */
 void PanelVcomInit(PanelVcomBindings bindings);
 
+/**
+ * @brief 注册串口行扩展：服务读到一行后先交给扩展，返回 true 表示已处理。
+ * 扩展在串口读取任务（PSRAM 栈）里执行，不得操作 NVS/Flash。
+ */
+void PanelVcomSetLineExtension(bool (*handler)(const char* line));
+
 /** @brief 获取供界面轮询的校准状态快照 */
 PanelVcomState PanelVcomGetState();
 

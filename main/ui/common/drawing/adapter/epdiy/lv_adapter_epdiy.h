@@ -15,6 +15,8 @@ struct EpdStatusBar;
 /**
  * @brief EPDiy + LVGL9：默认 I1，内容按需 L8 灰度渲染；转发百问 SetChatMessage / 状态栏
  */
+struct RasterImage;  // infra/image/raster_image.h
+
 class LvAdapterEpdiy : public Display {
 public:
     /** @brief 当前适配器单例（Board Display 即本类） */
@@ -110,6 +112,16 @@ public:
 
     /** @brief 按配置保存叠图底图；在待机页面改变方向和内容之前调用。 */
     void PrepareWallpaperOverlay();
+
+    /**
+     * @brief 全屏显示一张 L8 图（占满物理 684×1216，不走普通界面内缩），期间冻结界面刷新。
+     * @param full_refresh 是否用完整清理波形；darken 是否套用壁纸的压暗曲线
+     * 不得在界面绘制区内调用（内部等待物理刷新完成）。
+     */
+    bool ShowFullScreenImage(const RasterImage& img, bool full_refresh, bool darken);
+
+    /** @brief 结束全屏图显示，恢复并重绘界面；须持界面锁调用。 */
+    void HideFullScreenImage();
 
     /** @brief 待机定格：冻结 LVGL 绘制及 flush，先全刷白屏再推白上屏，成功返回 true。 */
     bool ParkEpdForStandby();

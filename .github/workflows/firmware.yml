@@ -1,0 +1,99 @@
+name: firmware
+
+# 每次推送/PR：编译 470 整机固件、合并整包、编译全部 ELF 应用，产物存为 artifact。
+# 推送 v* 标签：额外创建 GitHub Release 并附上固件。
+# 只做编译与镜像结构检查，不代表真机验证。
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write   # 仅发布 Release 时用到
+    env:
+      BOARD: '470'
+      IMAGE: metalio-idf
+    steps:
+      - uses: actions/checkout@v4
+
+      # IDF 镜像解压后约 10GB，先腾出 runner 上用不到的预装内容
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Build toolchain image
+        run: docker build -t "$IMAGE" docker/
+
+      - name: Build firmware
+        run: |
+          docker run --rm -v "$PWD":/project "$IMAGE" \
+            python tools/firmware/build_board.py "$BOARD"
+
+      - name: Merge full flash image
+        run: |
+          docker run --rm -v "$PWD":/project -w "/project/build/$BOARD" "$IMAGE" \
+            python -m esptool --chip esp32s31 merge-bin -o merged.bin "@flash_args"
+
+      - name: Build ELF apps
+        run: |
+          docker run --rm -v "$PWD":/project "$IMAGE" bash -c '
+            set -e
+            for dir in tools/elf_app/*/; do
+              name=$(basename "$dir")
+              [ -f "$dir/$name.c" ] || continue
+              python tools/elf_app/build_app.py "$dir" --out "dist/apps/$name"
+            done'
+
+      - name: Collect artifacts
+        id: collect
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" build dist
+          version=$(sed -n 's/^set(PROJECT_VER "\(.*\)")/\1/p' CMakeLists.txt)
+          sha=$(git rev-parse --short HEAD)
+          out=dist/firmware; mkdir -p "$out"
+          # 应用镜像：文件名保持不变，可直接放 SD 根目录升级，也可用于 app-flash
+          cp "build/$BOARD/Metalio-E-Ink4-Plus.bin" "$out/Metalio-E-Ink4-Plus.bin"
+          # 整包：从 0x0 写入，等同恢复出厂（会清空 NVS）
+          cp "build/$BOARD/merged.bin" "$out/metalio-e-ink4-plus-$version-$sha-full.bin"
+          cp "build/$BOARD/flash_args" "build/$BOARD/flasher_args.json" "$out/"
+          app_size=$(stat -c%s "$out/Metalio-E-Ink4-Plus.bin")
+          (cd dist && find firmware apps -type f \( -name '*.bin' -o -name '*.elf' \) -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          {
+            echo "### Metalio E-Ink4-Plus $version ($sha)"
+            echo "- 应用镜像：$app_size 字节，OTA 槽上限 5242880，剩余 $((5242880 - app_size))"
+            echo "- 整包：$(stat -c%s "$out"/*-full.bin) 字节"
+            echo "- ELF 应用：$(find dist/apps -name '*.elf' | wc -l) 个"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: metalio-e-ink4-plus-${{ steps.collect.outputs.version }}-${{ steps.collect.outputs.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && zip -qr elf-apps.zip apps)
+          gh release create "$GITHUB_REF_NAME" --generate-notes \
+            dist/firmware/*.bin dist/firmware/flash_args dist/elf-apps.zip dist/SHA256SUMS

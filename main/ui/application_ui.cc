@@ -12,6 +12,7 @@
 #include "ui/apps/workbuddy/workbuddy_screen.h"
 #include "ui/application_ui.h"
 #include "ui/common/runtime/display_ui.h"
+#include "ui/common/runtime/dev_bridge.h"
 #include "ui/common/widgets/touch_missing_screen.h"
 #include "business/diagnostics/aging_test.h"
 #include "business/haptics/haptic_preferences.h"
@@ -165,6 +166,7 @@ void UiInitializeApplications() {
     DisplayUiConfigure({CreateStartupPage, BookScreen::PreparePowerOff, IsPageWaveVisible});
     ScreenConfigureNavigation({HomeScreen::Create, PrepareApplicationNavigation,
                                StandbyPresentation::IsActive, OpenNetworkSettings, PollApplicationNavigation});
+    DevBridgeInit();
 }
 
 
