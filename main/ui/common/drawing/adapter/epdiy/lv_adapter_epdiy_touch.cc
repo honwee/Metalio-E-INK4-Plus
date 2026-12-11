@@ -212,8 +212,9 @@ void LvAdapterEpdiy_TouchReadCb(lv_indev_t* indev, lv_indev_data_t* data) {
     HapticUseInputPress(p.context);
     {
         // 看板模式下触摸上报给网关，不落到被盖住的官方界面
+        // 点击位置取本轮按下的起点：快速点击时「最新坐标」在松手瞬间可能已无效
         int kiosk_x = 0, kiosk_y = 0;
-        const bool mapped = MapLogicalToUi(p.x, p.y, &kiosk_x, &kiosk_y, true);
+        const bool mapped = MapLogicalToUi(p.start_x, p.start_y, &kiosk_x, &kiosk_y, true);
         if (KioskHandleTouch(pressed && mapped, kiosk_x, kiosk_y)) {
             data->state = LV_INDEV_STATE_RELEASED;
             return;
