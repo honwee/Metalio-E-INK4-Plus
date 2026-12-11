@@ -33,6 +33,7 @@
 #include "ui/apps/settings/network/network_screen.h"
 #include "ui/apps/standby/standby_screen.h"
 #include "ui/apps/checklist/checklist_screen.h"
+#include "ui/apps/mos/mos_screen.h"
 #include "ui/apps/telephony/phone_screen.h"
 #include "ui/apps/wallpaper/wallpaper_screen.h"
 #include "ui/home/home_screen.h"
@@ -166,6 +167,7 @@ void UiInitializeApplications() {
     DisplayUiConfigure({CreateStartupPage, BookScreen::PreparePowerOff, IsPageWaveVisible});
     ScreenConfigureNavigation({HomeScreen::Create, PrepareApplicationNavigation,
                                StandbyPresentation::IsActive, OpenNetworkSettings, PollApplicationNavigation});
+    MosScreen::Init();
     DevBridgeInit();
 }
 

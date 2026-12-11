@@ -291,6 +291,10 @@ file(GLOB SETTINGS_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/settings_test/*.cc"
 )
 
+file(GLOB MOS_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/mos/*.cc"
+)
+
 file(GLOB BLUETOOTH_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/bluetooth/*.cc"
 )
@@ -480,6 +484,7 @@ idf_component_register(
         ${WORKBUDDY_SRCS}
         ${SETTINGS_SCREEN_SRCS}
         ${BLUETOOTH_SCREEN_SRCS}
+        ${MOS_SCREEN_SRCS}
         ${NETWORK_SCREEN_SRCS}
         ${BOARD_COMMON_SRCS}
         ${BOARD_SRCS}

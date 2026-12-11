@@ -19,7 +19,7 @@ static constexpr const char* TAG = "VkKey";
 static constexpr const char* kNoneScreen = "none";
 static constexpr const char* kHomeScreen = "home";
 static constexpr int kMaxStack = 8;
-static constexpr int kMaxRegistry = 24;
+static constexpr int kMaxRegistry = 32;
 
 static const char* s_stack[kMaxStack] = {};
 static int s_depth = 0;

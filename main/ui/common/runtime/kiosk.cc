@@ -11,6 +11,7 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <memory>
+#include <mutex>
 #include <zlib.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -26,53 +27,47 @@
 #include "ui/common/drawing/adapter/epdiy/lv_adapter_epdiy.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 
-// 看板模式：设备全屏显示网关渲染的画面。循环向网关轮询（带上待发送的按键事件），
-// 网关返回 200 + 整屏图表示要换画面，返回 204 表示不变。画面内容与按键含义都由网关决定。
+// 网关连接层：定时取数据（JSON）交给页面，并按页面要求全屏显示网关画好的一屏图。说明见 kiosk.h。
 static const char* TAG = "Kiosk";
 static constexpr char kConfigPath[] = "/sdcard/metalio/e-ink/settings/mos_gateway.txt";
 static constexpr size_t kMaxFrameBytes = 1536 * 1024;
-static constexpr int kPollMs = 3000;
+static constexpr int kFramePollMs = 3000;      // 图片视图：每 3 秒问一次有没有新画面
+static constexpr int kDataPollMs = 5000;       // 原生页面在前台：每 5 秒取一次数据
+static constexpr int kDataPollBehindMs = 30000;  // 图片视图盖着时数据取得慢一些
 
 static std::atomic<bool> s_active{false};
+static std::atomic<bool> s_image{false};
 static std::atomic<bool> s_task_started{false};
 static std::atomic<bool> s_autostart{false};
 static std::atomic<int> s_frames{0};
 static std::atomic<int> s_last_status{0};
+static std::atomic<uint32_t> s_view_gen{0};
+static std::mutex s_view_mutex;
+static char s_view[200];
 static char s_url[300];
-static QueueHandle_t s_events;
+static QueueHandle_t s_wake;
+static void (*s_data_sink)(const char*, size_t);
+static bool (*s_key_hook)(int, int);
+static void (*s_tap_hook)(int, int);
+static void (*s_on_ready)();
 
-struct KioskEvent {
-    char text[24];
-};
-static constexpr int kMaxEventsPerPoll = 6;
-
-static void Post(const char* text) {
-    if (!s_events) {
-        return;
-    }
-    KioskEvent event{};
-    snprintf(event.text, sizeof(event.text), "%s", text);
-    xQueueSend(s_events, &event, 0);
-}
-
-// 轮询连接长期保留并复用：每次重新做 TLS 握手要 2–3 秒，是按键响应慢的主因。
-// 只有工作任务使用它；任何失败都丢弃重建。
+// 连接长期保留并复用：每次重新做 TLS 握手要 2–3 秒。只有工作任务使用它；任何失败都丢弃重建。
 static std::unique_ptr<Http> s_http;
 
-static bool PollOnce(const char* event, bool reset, bool full_refresh) {
-    const int64_t t0 = esp_timer_get_time();
+// 取一个地址。返回 HTTP 状态码或负的本地错误；200 时 *out 是 PSRAM 里的正文（末尾补 NUL，调用方释放）。
+static int Fetch(const char* url, uint8_t** out, size_t* out_bytes) {
+    *out = nullptr;
+    *out_bytes = 0;
     PowerNeedHold network_hold(PowerNeed::ForegroundNetwork);
     auto& board = Board::GetInstance();
     if (!board.EnsureNetworkReady(15000)) {
-        s_last_status.store(-3);
-        return false;
+        return -3;
     }
     if (!s_http) {
         auto* network = board.GetNetwork();
         s_http = network ? network->CreateHttp(0) : nullptr;
         if (!s_http) {
-            s_last_status.store(-3);
-            return false;
+            return -3;
         }
         s_http->SetTimeout(15000);
         s_http->SetKeepAlive(true);
@@ -81,72 +76,131 @@ static bool PollOnce(const char* event, bool reset, bool full_refresh) {
         s_http->SetHeader("Device-Id", ApiDeviceId());
         s_http->SetHeader("Accept", "*/*");
     }
-    Http* http = s_http.get();
-    char url[400];
-    snprintf(url, sizeof(url), "%s%sid=%s&ev=%s&reset=%d", s_url, strchr(s_url, '?') ? "&" : "?", ApiDeviceId().c_str(), event,
-             reset ? 1 : 0);
-    if (!http->Open("GET", url)) {
+    if (!s_http->Open("GET", url)) {
         s_http.reset();
-        s_last_status.store(-4);
-        return false;
+        return -4;
     }
-    const int status = http->GetStatusCode();
-    s_last_status.store(status);
-    const size_t declared = http->GetBodyLength();
-    const int open_ms = static_cast<int>((esp_timer_get_time() - t0) / 1000);
-    if (status != 200 || declared < 8 || declared > kMaxFrameBytes) {
+    const int status = s_http->GetStatusCode();
+    if (status != 200) {
         if (status != 204) {
             s_http.reset();  // 204 无正文，连接可继续复用；其他情况重建
         }
-        if (event[0] || open_ms > 1500) {
-            ESP_LOGI(TAG, "poll status=%d open=%dms ev=%s", status, open_ms, event);
-        }
-        return status == 204;
+        return status;
     }
-    auto* data = static_cast<uint8_t*>(heap_caps_malloc(declared, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    const size_t declared = s_http->GetBodyLength();
+    if (declared == 0 || declared > kMaxFrameBytes) {
+        s_http.reset();
+        return -5;
+    }
+    auto* data = static_cast<uint8_t*>(heap_caps_malloc(declared + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     size_t total = 0;
     while (data && total < declared) {
-        const int n = http->Read(reinterpret_cast<char*>(data) + total, declared - total);
+        const int n = s_http->Read(reinterpret_cast<char*>(data) + total, declared - total);
         if (n <= 0) {
             break;
         }
         total += static_cast<size_t>(n);
     }
     if (!data || total != declared) {
+        heap_caps_free(data);
         s_http.reset();
+        return -6;
     }
-    // 网关用 "MZ01" + 原始长度(u32 LE) + zlib 数据 压缩传输；纯文字画面能压到十分之一以下
-    if (data && total == declared && total > 8 && !memcmp(data, "MZ01", 4)) {
-        uint32_t raw_bytes = 0;
-        memcpy(&raw_bytes, data + 4, 4);
-        auto* raw = raw_bytes && raw_bytes <= kMaxFrameBytes
-                        ? static_cast<uint8_t*>(heap_caps_malloc(raw_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) : nullptr;
-        uLongf out_bytes = raw_bytes;
-        if (raw && uncompress(raw, &out_bytes, data + 8, total - 8) == Z_OK && out_bytes == raw_bytes) {
-            heap_caps_free(data);
-            data = raw;
-            total = raw_bytes;
-        } else {
-            heap_caps_free(raw);
-            total = 0;
+    data[total] = 0;
+    *out = data;
+    *out_bytes = total;
+    return 200;
+}
+
+// 网关用 "MZ01" + 原始长度(u32 LE) + zlib 数据 压缩传输；纯文字画面能压到十分之一以下
+static bool Inflate(uint8_t** data, size_t* bytes) {
+    if (*bytes <= 8 || memcmp(*data, "MZ01", 4) != 0) {
+        return true;
+    }
+    uint32_t raw_bytes = 0;
+    memcpy(&raw_bytes, *data + 4, 4);
+    auto* raw = raw_bytes && raw_bytes <= kMaxFrameBytes
+                    ? static_cast<uint8_t*>(heap_caps_malloc(raw_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) : nullptr;
+    uLongf out_bytes = raw_bytes;
+    if (!raw || uncompress(raw, &out_bytes, *data + 8, *bytes - 8) != Z_OK || out_bytes != raw_bytes) {
+        heap_caps_free(raw);
+        return false;
+    }
+    heap_caps_free(*data);
+    *data = raw;
+    *bytes = raw_bytes;
+    return true;
+}
+
+static void HideImageAsync() {
+    ScreenLvAsync([](void*) {
+        if (!s_image.load()) {
+            if (auto* display = LvAdapterEpdiy::Instance()) {
+                display->HideFullScreenImage();
+            }
         }
+    });
+}
+
+static bool PollFrame(const char* view, uint32_t gen, bool reset, bool full_refresh) {
+    const int64_t t0 = esp_timer_get_time();
+    char url[560];
+    snprintf(url, sizeof(url), "%s%sid=%s&reset=%d&%s", s_url, strchr(s_url, '?') ? "&" : "?", ApiDeviceId().c_str(), reset ? 1 : 0,
+             view);
+    uint8_t* data = nullptr;
+    size_t total = 0;
+    const int status = Fetch(url, &data, &total);
+    s_last_status.store(status);
+    const int open_ms = static_cast<int>((esp_timer_get_time() - t0) / 1000);
+    if (status != 200) {
+        if (status != 204 || open_ms > 1500) {
+            ESP_LOGI(TAG, "frame status=%d %dms", status, open_ms);
+        }
+        return status == 204;
     }
     RasterImage image;
-    const bool decoded = data && total >= 8 && DecodeImageToL8(data, total, 0, 0, image);
+    const bool decoded = Inflate(&data, &total) && total >= 8 && DecodeImageToL8(data, total, 0, 0, image);
     heap_caps_free(data);
     auto* display = LvAdapterEpdiy::Instance();
-    if (!decoded || !display || !s_active.load() || StandbyPresentation::IsActive()) {
-        return false;
+    if (!decoded || !display || !s_active.load() || StandbyPresentation::IsActive() || s_view_gen.load() != gen) {
+        return false;  // 画面取回来时页面已经换了视图：丢弃
     }
     const int read_ms = static_cast<int>((esp_timer_get_time() - t0) / 1000);
     const bool shown = display->ShowFullScreenImage(image, full_refresh, false);
-    ESP_LOGI(TAG, "frame bytes=%u open=%dms read=%dms shown=%dms ok=%d ev=%s", static_cast<unsigned>(declared), open_ms,
-             read_ms - open_ms, static_cast<int>((esp_timer_get_time() - t0) / 1000) - read_ms, shown, event);
+    ESP_LOGI(TAG, "frame fetch=%dms shown=%dms ok=%d %s", read_ms, static_cast<int>((esp_timer_get_time() - t0) / 1000) - read_ms,
+             shown, view);
+    if (s_view_gen.load() != gen && !s_image.load()) {
+        HideImageAsync();  // 显示期间页面收起了图片视图
+    }
     if (shown) {
         s_frames.fetch_add(1);
-        return true;
     }
-    return false;
+    return shown;
+}
+
+static void PollData(uint32_t* crc) {
+    auto sink = s_data_sink;
+    const char* marker = strstr(s_url, "/device/poll");
+    if (!sink || !marker) {
+        return;
+    }
+    const int64_t t0 = esp_timer_get_time();
+    char url[420];
+    snprintf(url, sizeof(url), "%.*s/device/data%s&id=%s&h=%08lx", static_cast<int>(marker - s_url), s_url, marker + 12,
+             ApiDeviceId().c_str(), static_cast<unsigned long>(*crc));
+    uint8_t* data = nullptr;
+    size_t total = 0;
+    const int status = Fetch(url, &data, &total);
+    s_last_status.store(status);
+    const int ms = static_cast<int>((esp_timer_get_time() - t0) / 1000);
+    if (status == 200) {
+        *crc = static_cast<uint32_t>(crc32(0L, data, total));
+        ESP_LOGI(TAG, "data bytes=%u %dms", static_cast<unsigned>(total), ms);
+        sink(reinterpret_cast<const char*>(data), total);
+    } else if (status != 204 || ms > 1500) {
+        ESP_LOGI(TAG, "data status=%d %dms", status, ms);
+    }
+    heap_caps_free(data);
 }
 
 static void Worker(void*) {
@@ -166,41 +220,58 @@ static void Worker(void*) {
         }
     }
     bool need_reset = true;
+    bool resumed = false;
     int since_full = 0;
+    uint32_t shown_gen = 0;
+    uint32_t data_crc = 0;
+    int64_t last_data = 0;
     for (;;) {
         if (!s_active.load()) {
             need_reset = true;
+            data_crc = 0;
+            last_data = 0;
             vTaskDelay(pdMS_TO_TICKS(300));
             continue;
         }
         if (StandbyPresentation::IsActive()) {
-            // 待机页由系统接管；唤醒后系统会重绘原界面，稍等再把看板画面盖回去
+            // 待机页由系统接管；唤醒后系统会重绘原界面，稍等再把图片盖回去
             need_reset = true;
+            resumed = true;
             vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
-        KioskEvent event{};
-        char events[kMaxEventsPerPoll * sizeof(event.text)] = "";
-        if (need_reset) {
-            vTaskDelay(pdMS_TO_TICKS(1500));
-            xQueueReset(s_events);
-        } else if (xQueueReceive(s_events, &event, pdMS_TO_TICKS(kPollMs)) == pdTRUE) {
-            // 把积压的事件用分号拼在一起，一次上报
-            size_t used = snprintf(events, sizeof(events), "%s", event.text);
-            for (int i = 1; i < kMaxEventsPerPoll && xQueueReceive(s_events, &event, 0) == pdTRUE; ++i) {
-                used += snprintf(events + used, sizeof(events) - used, ";%s", event.text);
-            }
+        char view[sizeof(s_view)];
+        uint32_t gen;
+        {
+            std::lock_guard<std::mutex> lock(s_view_mutex);
+            memcpy(view, s_view, sizeof(view));
+            gen = s_view_gen.load();
         }
-        const int before = s_frames.load();
-        const bool full = need_reset || since_full >= 12;
-        if (PollOnce(events, need_reset, full)) {
-            need_reset = false;
-            if (s_frames.load() != before) {
-                since_full = full ? 0 : since_full + 1;
+        if (view[0]) {
+            if (resumed) {
+                vTaskDelay(pdMS_TO_TICKS(1500));
             }
-        } else if (!need_reset) {
-            vTaskDelay(pdMS_TO_TICKS(2000));  // 网关不可达时放慢重试
+            const bool reset = need_reset || gen != shown_gen;
+            const bool full = reset || since_full >= 12;
+            const int before = s_frames.load();
+            if (PollFrame(view, gen, reset, full)) {
+                need_reset = false;
+                shown_gen = gen;
+                if (s_frames.load() != before) {
+                    since_full = full ? 0 : since_full + 1;
+                }
+            }
+        } else {
+            need_reset = true;
         }
+        resumed = false;
+        const int64_t now = esp_timer_get_time();
+        if (!last_data || now - last_data >= (view[0] ? kDataPollBehindMs : kDataPollMs) * 1000LL) {
+            PollData(&data_crc);
+            last_data = esp_timer_get_time();
+        }
+        uint8_t token;
+        xQueueReceive(s_wake, &token, pdMS_TO_TICKS(view[0] ? kFramePollMs : 1000));
     }
 }
 
@@ -208,10 +279,17 @@ static void EnsureTask() {
     if (s_task_started.exchange(true)) {
         return;
     }
-    s_events = xQueueCreate(8, sizeof(KioskEvent));
-    if (!s_events || FirmwareCreateTask(Worker, "kiosk", 8192, nullptr, 3, nullptr, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    s_wake = xQueueCreate(1, sizeof(uint8_t));
+    if (!s_wake || FirmwareCreateTask(Worker, "kiosk", 8192, nullptr, 3, nullptr, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         ESP_LOGE(TAG, "task start failed");
         s_task_started.store(false);
+    }
+}
+
+void KioskKick() {
+    if (s_wake) {
+        const uint8_t token = 1;
+        xQueueSend(s_wake, &token, 0);
     }
 }
 
@@ -227,11 +305,18 @@ void KioskStart(const char* poll_url) {
     s_active.store(false);
     snprintf(s_url, sizeof(s_url), "%s", poll_url);
     if (!was_active) {
-        PowerPolicy::GetInstance().Acquire(PowerNeed::StandbyInhibit);  // 看板常显：不因无操作进待机
+        PowerPolicy::GetInstance().Acquire(PowerNeed::StandbyInhibit);  // 桌面常显：不因无操作进待机
         PowerPolicy::GetInstance().Acquire(PowerNeed::UiKeepNet);       // Wi-Fi 常连：否则空闲时被暂停，每次轮询都要重新唤起
     }
     s_active.store(true);
     ESP_LOGI(TAG, "started");
+    if (!was_active) {
+        ScreenLvAsync([](void*) {
+            if (s_on_ready) {
+                s_on_ready();
+            }
+        });
+    }
 }
 
 void KioskStop() {
@@ -240,15 +325,15 @@ void KioskStop() {
     }
     PowerPolicy::GetInstance().Release(PowerNeed::StandbyInhibit);
     PowerPolicy::GetInstance().Release(PowerNeed::UiKeepNet);
-    ScreenLvAsync([](void*) {
-        if (auto* display = LvAdapterEpdiy::Instance()) {
-            display->HideFullScreenImage();
-        }
-    });
+    ScreenLvAsync([](void*) { KioskShowView(nullptr); });
 }
 
 bool KioskActive() {
     return s_active.load();
+}
+
+bool KioskImageShown() {
+    return s_image.load();
 }
 
 int KioskFrames() {
@@ -257,6 +342,34 @@ int KioskFrames() {
 
 int KioskLastStatus() {
     return s_last_status.load();
+}
+
+void KioskShowView(const char* query) {
+    const bool on = query && *query && strlen(query) < sizeof(s_view);
+    {
+        std::lock_guard<std::mutex> lock(s_view_mutex);
+        snprintf(s_view, sizeof(s_view), "%s", on ? query : "");
+        s_view_gen.fetch_add(1);
+    }
+    if (s_image.exchange(on) && !on) {
+        if (auto* display = LvAdapterEpdiy::Instance()) {
+            display->HideFullScreenImage();
+        }
+    }
+    KioskKick();
+}
+
+void KioskSetDataSink(void (*sink)(const char*, size_t)) {
+    s_data_sink = sink;
+}
+
+void KioskSetInputHook(bool (*key)(int, int), void (*tap)(int, int)) {
+    s_key_hook = key;
+    s_tap_hook = tap;
+}
+
+void KioskSetOnReady(void (*on_ready)()) {
+    s_on_ready = on_ready;
 }
 
 void KioskAutoStart() {
@@ -284,27 +397,23 @@ void KioskAutoStart() {
 }
 
 bool KioskHandleKey(int key, int action) {
-    if (!s_active.load() || StandbyPresentation::IsActive()) {
+    if (!s_active.load() || !s_key_hook || StandbyPresentation::IsActive()) {
         return false;
     }
-    const auto id = static_cast<BindingKey>(key);
-    if (id == BindingKey::Power) {
+    if (static_cast<BindingKey>(key) == BindingKey::Power) {
         return false;  // 电源键仍归系统：短按待机，长按关机
     }
-    static const char* const kNames[] = {"boot", "power", "volup", "voldown", "prev", "next", "home"};
-    if (static_cast<unsigned>(key) < sizeof(kNames) / sizeof(kNames[0]) && (action == InputClick || action == InputLongPress)) {
-        char text[24];
-        snprintf(text, sizeof(text), "%s:%s", kNames[key], action == InputClick ? "click" : "long");
-        Post(text);
+    const bool used = s_key_hook(key, action);
+    if (used && (action == InputClick || action == InputLongPress)) {
         PowerPolicy::GetInstance().NotifyUserActivity();
     }
-    return true;  // 看板模式下按键不再落到被盖住的官方界面
+    return used;
 }
 
 bool KioskHandleTouch(bool pressed, int x, int y) {
     static bool down = false;
     static int last_x = 0, last_y = 0;
-    if (!s_active.load() || StandbyPresentation::IsActive()) {
+    if (!s_active.load() || !s_image.load() || StandbyPresentation::IsActive()) {
         down = false;
         return false;
     }
@@ -316,12 +425,15 @@ bool KioskHandleTouch(bool pressed, int x, int y) {
         down = true;
     } else if (down) {
         down = false;
-        char text[24];
-        snprintf(text, sizeof(text), "tap:%d,%d", last_x, last_y);
-        ESP_LOGI(TAG, "%s", text);
-        Post(text);
+        const intptr_t packed = (static_cast<intptr_t>(last_x) << 16) | (last_y & 0xFFFF);
+        ScreenLvAsync([](void* arg) {
+            const auto value = reinterpret_cast<intptr_t>(arg);
+            if (s_tap_hook && s_image.load()) {
+                s_tap_hook(static_cast<int>(value >> 16), static_cast<int>(value & 0xFFFF));
+            }
+        }, reinterpret_cast<void*>(packed));
     }
-    return true;
+    return true;  // 图片盖着时触摸不落到底下的原生页面
 }
 
 #else
@@ -332,6 +444,12 @@ bool KioskActive() { return false; }
 int KioskFrames() { return 0; }
 int KioskLastStatus() { return 0; }
 void KioskAutoStart() {}
+void KioskShowView(const char*) {}
+bool KioskImageShown() { return false; }
+void KioskKick() {}
+void KioskSetDataSink(void (*)(const char*, size_t)) {}
+void KioskSetInputHook(bool (*)(int, int), void (*)(int, int)) {}
+void KioskSetOnReady(void (*)()) {}
 bool KioskHandleKey(int, int) { return false; }
 bool KioskHandleTouch(bool, int, int) { return false; }
 
