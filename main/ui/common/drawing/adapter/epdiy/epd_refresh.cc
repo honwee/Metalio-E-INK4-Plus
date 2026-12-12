@@ -1140,3 +1140,24 @@ bool EpdSetVcomMv(int vcom_mv) {
     xTaskNotifyGive(worker);
     return true;
 }
+
+// 调试通道截屏用；不改变刷新状态，读到的可能是正在更新中的一帧。
+unsigned EpdDebugCopyDisplayed(unsigned char* dst, unsigned capacity, int* width, int* height) {
+    auto* hl = EpdPanel_GetHighlevelState();
+    if (width) {
+        *width = epd_width();
+    }
+    if (height) {
+        *height = epd_height();
+    }
+    if (!hl || !hl->front_fb || !fb_bytes) {
+        return 0;
+    }
+    if (dst) {
+        if (capacity < fb_bytes) {
+            return 0;
+        }
+        memcpy(dst, hl->front_fb, fb_bytes);
+    }
+    return static_cast<unsigned>(fb_bytes);
+}

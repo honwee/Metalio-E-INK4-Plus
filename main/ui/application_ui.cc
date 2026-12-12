@@ -9,6 +9,7 @@
 #include "ui/apps/settings/settings_screen.h"
 #include "ui/application_ui.h"
 #include "ui/common/runtime/display_ui.h"
+#include "ui/common/runtime/dev_bridge.h"
 #include "ui/common/widgets/touch_missing_screen.h"
 #include "business/diagnostics/aging_test.h"
 #include "business/haptics/haptic_preferences.h"
@@ -27,6 +28,7 @@
 #include "ui/apps/book/book_screen.h"
 #include "ui/apps/settings/network/network_screen.h"
 #include "ui/apps/standby/standby_screen.h"
+#include "ui/apps/muse/muse_screen.h"
 #include "ui/apps/telephony/phone_screen.h"
 #include "ui/apps/wallpaper/wallpaper_screen.h"
 #include "ui/home/home_screen.h"
@@ -55,6 +57,7 @@ static const UiApplicationEntry kApplications[] = {
     #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     {UiAppId::Phone, "A:ic_app_home_phone.spng", &LangString_HOME_APP_PHONE, PhoneScreen::Create},
     #endif
+    {UiAppId::Muse, "A:ic_app_home_muse.spng", &LangString_HOME_APP_MUSE, MuseScreen::Create},
 };
 static bool s_cellular_hardware = false; // 首次建屏传入的硬件能力，运行期不变
 static lv_obj_t* s_pending_origin = nullptr; // 请求来源，仅用于比较，不解引用
@@ -177,6 +180,8 @@ void UiInitializeApplications() {
 #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     PhoneCallSetIncomingListener(OnIncomingCall);
 #endif
+    MuseScreen::InstallNotifications();
+    DevBridgeInit();
 }
 
 

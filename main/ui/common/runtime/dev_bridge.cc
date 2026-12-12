@@ -1,0 +1,462 @@
+#include "ui/common/runtime/dev_bridge.h"
+
+#include "sdkconfig.h"
+
+#if CONFIG_METALIO_DEV_BRIDGE && CONFIG_DISPLAY_BACKEND_EPDIY
+
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <new>
+#include <string>
+#include <cJSON.h>
+#include <driver/usb_serial_jtag.h>
+#include <esp_app_desc.h>
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+#include <esp_netif.h>
+#include <esp_timer.h>
+#include <mbedtls/base64.h>
+#include <freertos/FreeRTOS.h>
+#include "lvgl.h"
+#include "boards/common/input/input.h"
+#include "boards/common/storage/sd_access.h"
+#include "business/diagnostics/panel_vcom.h"
+#include "business/muse/muse_inbox.h"
+#include "business/muse/muse_pairing.h"
+#include "business/muse/muse_service.h"
+#include "business/muse/muse_store.h"
+#include "sysmgmt/power/policy/power_policy.h"
+#include "ui/common/drawing/adapter/epd_refresh.h"
+#include "ui/common/runtime/input/vk_key_handler.h"
+
+static const char* TAG = "DevBridge";
+
+// 合成触摸：按下到 until_us，随后上报一次抬起。
+static std::atomic<int64_t> s_touch_until_us{0};
+static std::atomic<int> s_touch_x{0};
+static std::atomic<int> s_touch_y{0};
+static std::atomic<bool> s_awake{false};
+
+// 处理函数只在串口读取任务（PSRAM 栈）里串行执行：暂存区放静态区，不占该任务的小栈；
+// 这里不能直接碰 NVS / Flash，要落盘的操作都转交业务层的后台任务。
+static char s_line[1100];
+static char s_json[900];
+static uint8_t s_stage[720];
+static constexpr size_t kPushMaxBytes = 16 * 1024;  // 分块注入推送时的累积上限（超过正文上限，便于测拒绝路径）
+
+static void WriteRaw(const char* data, size_t length) {
+    // 与标准日志共用输出锁，保证一行不被日志打断。
+    flockfile(stdout);
+    usb_serial_jtag_write_bytes(data, length, pdMS_TO_TICKS(3000));
+    funlockfile(stdout);
+}
+
+static void WriteLine(const char* text) {
+    const int n = snprintf(s_line, sizeof(s_line), "\r\n%s\r\n", text);
+    if (n > 0 && static_cast<size_t>(n) < sizeof(s_line)) {
+        WriteRaw(s_line, static_cast<size_t>(n));
+        usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(1000));
+    }
+}
+
+static void Reply(const char* json) {
+    const int n = snprintf(s_line, sizeof(s_line), "\r\n@DEV %s\r\n", json);
+    if (n > 0 && static_cast<size_t>(n) < sizeof(s_line)) {
+        WriteRaw(s_line, static_cast<size_t>(n));
+        usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(1000));
+    }
+}
+
+static void ReplyStatus(const char* cmd, bool ok, const char* detail = "") {
+    const char* screen = VkKey_ActiveScreen();
+    snprintf(s_json, sizeof(s_json), "{\"cmd\":\"%s\",\"ok\":%s,\"screen\":\"%s\",\"detail\":\"%s\"}", cmd,
+             ok ? "true" : "false", screen ? screen : "", detail);
+    Reply(s_json);
+}
+
+// 串口上传：seq 从 0 起逐块追加写入 SD 文件
+static bool PutChunk(const char* path, int seq, const char* b64) {
+    static uint8_t chunk[1024];
+    size_t length = 0;
+    if (mbedtls_base64_decode(chunk, sizeof(chunk), &length, reinterpret_cast<const unsigned char*>(b64),
+                              strlen(b64)) != 0) {
+        return false;
+    }
+    SdAccessTransaction access;
+    if (!access) {
+        return false;
+    }
+    FILE* file = fopen(path, seq == 0 ? "wb" : "ab");
+    if (!file) {
+        return false;
+    }
+    const bool ok = fwrite(chunk, 1, length, file) == length;
+    return fclose(file) == 0 && ok;
+}
+
+static void FlushStage(size_t length) {
+    static const char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t out = 0;
+    memcpy(s_line, "@DEVS ", 6);
+    out = 6;
+    for (size_t i = 0; i < length; i += 3) {
+        const uint32_t a = s_stage[i];
+        const uint32_t b = i + 1 < length ? s_stage[i + 1] : 0;
+        const uint32_t c = i + 2 < length ? s_stage[i + 2] : 0;
+        const uint32_t v = (a << 16) | (b << 8) | c;
+        s_line[out++] = kTable[(v >> 18) & 63];
+        s_line[out++] = kTable[(v >> 12) & 63];
+        s_line[out++] = i + 1 < length ? kTable[(v >> 6) & 63] : '=';
+        s_line[out++] = i + 2 < length ? kTable[v & 63] : '=';
+    }
+    s_line[out++] = '\r';
+    s_line[out++] = '\n';
+    WriteRaw(s_line, out);
+}
+
+// 读回当前显示帧：面板原生 4bpp，按 (重复次数, 字节值) 做行程压缩后 base64 分行输出。
+static void Screenshot() {
+    int width = 0, height = 0;
+    const size_t bytes = EpdDebugCopyDisplayed(nullptr, 0, &width, &height);
+    auto* frame = bytes ? static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) : nullptr;
+    if (!frame || EpdDebugCopyDisplayed(frame, bytes, &width, &height) != bytes) {
+        heap_caps_free(frame);
+        ReplyStatus("shot", false, "no_frame");
+        return;
+    }
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"shot\",\"ok\":true,\"w\":%d,\"h\":%d,\"bpp\":4,\"bytes\":%u,\"ui_w\":%d,\"ui_h\":%d,"
+             "\"enc\":\"rle-b64\"}",
+             width, height, static_cast<unsigned>(bytes), static_cast<int>(LV_HOR_RES), static_cast<int>(LV_VER_RES));
+    Reply(s_json);
+    size_t staged = 0, pairs = 0;
+    uint32_t sum = 0;
+    for (size_t i = 0; i < bytes;) {
+        const uint8_t value = frame[i];
+        size_t run = 1;
+        while (i + run < bytes && run < 255 && frame[i + run] == value) {
+            ++run;
+        }
+        s_stage[staged++] = static_cast<uint8_t>(run);
+        s_stage[staged++] = value;
+        sum = sum * 31 + static_cast<uint32_t>(run) * 257 + value;
+        ++pairs;
+        i += run;
+        if (staged == sizeof(s_stage)) {
+            FlushStage(staged);
+            staged = 0;
+        }
+    }
+    if (staged) {
+        FlushStage(staged);
+    }
+    heap_caps_free(frame);
+    snprintf(s_json, sizeof(s_json), "{\"cmd\":\"shot_end\",\"ok\":true,\"pairs\":%u,\"sum\":%u}",
+             static_cast<unsigned>(pairs), static_cast<unsigned>(sum));
+    Reply(s_json);
+}
+
+static bool SideKey(const char* key, const char* act) {
+    InputKey id;
+    if (!strcmp(key, "boot")) {
+        id = InputKeyBoot;
+    } else if (!strcmp(key, "power")) {
+        id = InputKeyPower;
+    } else if (!strcmp(key, "volup")) {
+        id = InputKeyVolumeUp;
+    } else if (!strcmp(key, "voldown")) {
+        id = InputKeyVolumeDown;
+    } else {
+        return false;
+    }
+    if (!strcmp(act, "click")) {
+        return InputPostEvent(id, InputPressDown) && InputPostEvent(id, InputPressUp) && InputPostEvent(id, InputClick);
+    }
+    if (!strcmp(act, "long")) {
+        return InputPostEvent(id, InputPressDown) && InputPostEvent(id, InputLongPress) && InputPostEvent(id, InputPressUp);
+    }
+    if (!strcmp(act, "down")) {
+        return InputPostEvent(id, InputPressDown);
+    }
+    if (!strcmp(act, "hold")) {
+        return InputPostEvent(id, InputLongPress);
+    }
+    if (!strcmp(act, "up")) {
+        return InputPostEvent(id, InputPressUp);
+    }
+    return false;
+}
+
+static bool CoverKey(const char* key, const char* act) {
+    // VkKey_PostTouch 保存指针，必须传静态字符串。
+    const char* name = !strcmp(key, "home") ? "vk_home" : !strcmp(key, "prev") ? "vk_prev" : !strcmp(key, "next") ? "vk_next" : nullptr;
+    if (!name) {
+        return false;
+    }
+    if (!strcmp(act, "click")) {
+        VkKey_PostTouch(VkTouchPhase::kDown, name);
+        VkKey_PostTouch(VkTouchPhase::kUp, name);
+        return true;
+    }
+    if (!strcmp(act, "long")) {
+        VkKey_PostTouch(VkTouchPhase::kDown, name);
+        VkKey_PostTouch(VkTouchPhase::kLong, name);
+        VkKey_PostTouch(VkTouchPhase::kUp, name);
+        return true;
+    }
+    return false;
+}
+
+// ---- Muse ---------------------------------------------------------------------------
+
+static void ReplyMuseStatus(const char* cmd, bool ok, const char* detail) {
+    const MuseServiceStatus link = MuseServiceGetStatus();
+    const MusePairSnapshot pair = MusePairGetSnapshot();
+    const MuseStoreInfo store = MuseStoreGetInfo();
+    const MuseSdConfig sd = MuseStoreGetSdConfig();
+    // vm_name 来自服务器，这里只放可打印 ASCII，免得破坏这一行 JSON
+    char vm[sizeof(link.vm_name)];
+    size_t n = 0;
+    for (const char* p = link.vm_name; *p && n + 1 < sizeof(vm); ++p) {
+        vm[n++] = (*p >= 0x20 && *p < 0x7f && *p != '"' && *p != '\\') ? *p : '?';
+    }
+    vm[n] = '\0';
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"%s\",\"ok\":%s,\"detail\":\"%s\",\"link\":\"%s\",\"paired\":%s,\"node_id\":\"%s\",\"vm\":\"%s\","
+             "\"retry_in_s\":%u,\"registered_for_s\":%u,\"sessions\":%u,\"invokes\":%u,\"pushes\":%u,\"run_error\":%d,"
+             "\"dev_override\":%s,\"sdk_token\":%s,\"sd_read_ok\":%s,\"link_stack_free\":%u,"
+             "\"pair\":\"%s\",\"pair_error\":\"%s\",\"pair_running\":%s,\"pair_name\":\"%s\",\"pair_stack_free\":%u,"
+             "\"unread\":%u,\"inbox\":%u,\"foreground\":%s,\"cred_bytes\":%u,\"nvs_free_entries\":%u,\"bench\":%s}",
+             cmd, ok ? "true" : "false", detail, MuseLinkStateName(link.state), store.paired ? "true" : "false",
+             store.paired ? store.node_id : MuseStoreDefaultNodeId().c_str(), vm, static_cast<unsigned>(link.retry_in_s),
+             static_cast<unsigned>(link.registered_for_s), static_cast<unsigned>(link.sessions),
+             static_cast<unsigned>(link.invokes), static_cast<unsigned>(link.pushes), link.last_run_error,
+             link.dev_override ? "true" : "false", sd.sdk_token.empty() ? "false" : "true",
+             sd.read_ok ? "true" : "false", static_cast<unsigned>(link.stack_free_bytes), MusePairPhaseName(pair.phase),
+             MusePairErrorName(pair.error), pair.running ? "true" : "false", pair.device_name,
+             static_cast<unsigned>(pair.stack_free_bytes), static_cast<unsigned>(MuseInboxUnreadCount()),
+             static_cast<unsigned>(MuseInboxGet()->size()), MuseIsPageForeground() ? "true" : "false",
+             static_cast<unsigned>(store.blob_bytes), static_cast<unsigned>(store.nvs_free_entries),
+#if CONFIG_MUSE_PAIR_BENCH
+             "true"
+#else
+             "false"
+#endif
+    );
+    Reply(s_json);
+}
+
+static bool SimulatedPress() {
+#if CONFIG_MUSE_PAIR_BENCH
+    return MusePairSimulatedPress();
+#else
+    return false;
+#endif
+}
+
+// {"cmd":"muse_push","text":"…","title":"…","source":"…","urgent":true}
+// 正文较长时分多行发：前面的行带 "more":true 只累积 text，最后一行不带 more 才真正注入。
+static void HandleMusePush(const cJSON* root) try {
+    static std::string pending;
+    const cJSON* text = cJSON_GetObjectItemCaseSensitive(root, "text");
+    if (cJSON_IsString(text)) {
+        if (pending.size() + strlen(text->valuestring) > kPushMaxBytes) {
+            pending.clear();
+            ReplyStatus("muse_push", false, "too_long");
+            return;
+        }
+        pending.append(text->valuestring);
+    }
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "more"))) {
+        snprintf(s_json, sizeof(s_json), "{\"cmd\":\"muse_push\",\"ok\":true,\"detail\":\"more\",\"bytes\":%u}",
+                 static_cast<unsigned>(pending.size()));
+        Reply(s_json);
+        return;
+    }
+    // 组成与 ink.push 相同的参数对象，走同一条业务路径
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> params(cJSON_CreateObject(), cJSON_Delete);
+    const cJSON* title = cJSON_GetObjectItemCaseSensitive(root, "title");
+    const cJSON* source = cJSON_GetObjectItemCaseSensitive(root, "source");
+    bool built = params && (pending.empty() || cJSON_AddStringToObject(params.get(), "text", pending.c_str()));
+    pending.clear();
+    built = built && (!cJSON_IsString(title) || cJSON_AddStringToObject(params.get(), "title", title->valuestring)) &&
+            (!cJSON_IsString(source) || cJSON_AddStringToObject(params.get(), "source", source->valuestring)) &&
+            cJSON_AddBoolToObject(params.get(), "urgent", cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "urgent")));
+    std::unique_ptr<char, decltype(&cJSON_free)> encoded(built ? cJSON_PrintUnformatted(params.get()) : nullptr,
+                                                         cJSON_free);
+    if (!encoded) {
+        ReplyStatus("muse_push", false, "no_memory");
+        return;
+    }
+    uint32_t id = 0;
+    const MusePushResult result = MusePushFromJson(encoded.get(), &id);
+    static const char* const kNames[] = {"ok", "missing_text", "text_too_long", "bad_params", "no_memory"};
+    snprintf(s_json, sizeof(s_json), "{\"cmd\":\"muse_push\",\"ok\":%s,\"detail\":\"%s\",\"id\":%u,\"unread\":%u}",
+             result == MusePushResult::Ok ? "true" : "false", kNames[static_cast<int>(result)], static_cast<unsigned>(id),
+             static_cast<unsigned>(MuseInboxUnreadCount()));
+    Reply(s_json);
+} catch (const std::bad_alloc&) {
+    ReplyStatus("muse_push", false, "no_memory");
+}
+
+static void HandleMusePair(const cJSON* root) {
+    const cJSON* act = cJSON_GetObjectItemCaseSensitive(root, "act");
+    const char* action = cJSON_IsString(act) ? act->valuestring : "status";
+    bool ok = true;
+    const char* detail = action;
+    if (!strcmp(action, "begin")) {
+        ok = MusePairBegin();
+    } else if (!strcmp(action, "cancel")) {
+        MusePairCancel();
+    } else if (!strcmp(action, "confirm")) {
+        // 模拟屏幕上的确认按钮：仅台架构建可用
+        ok = SimulatedPress();
+#if !CONFIG_MUSE_PAIR_BENCH
+        detail = "bench_disabled";
+#endif
+    } else if (strcmp(action, "status")) {
+        ok = false;
+        detail = "bad_act";
+    }
+    ReplyMuseStatus("muse_pair", ok, detail);
+}
+
+static bool HandleLine(const char* line) {
+    // 兼容 Muse SDK 主机工具的确认指令
+    if (!strcmp(line, ">pair.confirm")) {
+        WriteLine(SimulatedPress() ? "@pair.confirm confirmed" : "@pair.confirm none");
+        return true;
+    }
+    if (strncmp(line, "@DEV ", 5)) {
+        return false;
+    }
+    cJSON* root = cJSON_Parse(line + 5);
+    const auto* cmd = cJSON_GetObjectItemCaseSensitive(root, "cmd");
+    if (!cJSON_IsString(cmd)) {
+        cJSON_Delete(root);
+        ReplyStatus("?", false, "bad_json");
+        return true;
+    }
+    const char* name = cmd->valuestring;
+    if (!strcmp(name, "ping")) {
+        const char* screen = VkKey_ActiveScreen();
+        char ip[20] = "";
+        esp_netif_ip_info_t info{};
+        if (auto* netif = esp_netif_get_default_netif(); netif && esp_netif_get_ip_info(netif, &info) == ESP_OK && info.ip.addr) {
+            snprintf(ip, sizeof(ip), IPSTR, IP2STR(&info.ip));
+        }
+        // view / http 两项是旧版看图命令的状态，本固件不含该功能，保留字段以兼容主机脚本
+        snprintf(s_json, sizeof(s_json),
+                 "{\"cmd\":\"ping\",\"ok\":true,\"fw\":\"%s\",\"screen\":\"%s\",\"ui_w\":%d,\"ui_h\":%d,\"awake\":%s,\"view\":0,"
+                 "\"ip\":\"%s\",\"http\":0}",
+                 esp_app_get_description()->version, screen ? screen : "", static_cast<int>(LV_HOR_RES),
+                 static_cast<int>(LV_VER_RES), s_awake.load() ? "true" : "false", ip);
+        Reply(s_json);
+    } else if (!strcmp(name, "shot")) {
+        Screenshot();
+    } else if (!strcmp(name, "key")) {
+        const auto* key = cJSON_GetObjectItemCaseSensitive(root, "key");
+        const auto* act = cJSON_GetObjectItemCaseSensitive(root, "act");
+        const char* action = cJSON_IsString(act) ? act->valuestring : "click";
+        const bool ok = cJSON_IsString(key) && (SideKey(key->valuestring, action) || CoverKey(key->valuestring, action));
+        ReplyStatus("key", ok, ok ? "" : "bad_key_or_queue_full");
+    } else if (!strcmp(name, "tap")) {
+        const auto* x = cJSON_GetObjectItemCaseSensitive(root, "x");
+        const auto* y = cJSON_GetObjectItemCaseSensitive(root, "y");
+        const auto* ms = cJSON_GetObjectItemCaseSensitive(root, "ms");
+        if (cJSON_IsNumber(x) && cJSON_IsNumber(y)) {
+            const int hold = cJSON_IsNumber(ms) && ms->valueint > 0 && ms->valueint <= 5000 ? ms->valueint : 150;
+            s_touch_x.store(x->valueint);
+            s_touch_y.store(y->valueint);
+            s_touch_until_us.store(esp_timer_get_time() + static_cast<int64_t>(hold) * 1000);
+            ReplyStatus("tap", true);
+        } else {
+            ReplyStatus("tap", false, "need_x_y");
+        }
+    } else if (!strcmp(name, "put")) {
+        const auto* path = cJSON_GetObjectItemCaseSensitive(root, "path");
+        const auto* seq = cJSON_GetObjectItemCaseSensitive(root, "seq");
+        const auto* b64 = cJSON_GetObjectItemCaseSensitive(root, "b64");
+        const bool ok = cJSON_IsString(path) && cJSON_IsNumber(seq) && cJSON_IsString(b64) &&
+                        !strncmp(path->valuestring, "/sdcard/", 8) && PutChunk(path->valuestring, seq->valueint, b64->valuestring);
+        snprintf(s_json, sizeof(s_json), "{\"cmd\":\"put\",\"ok\":%s,\"seq\":%d}", ok ? "true" : "false",
+                 cJSON_IsNumber(seq) ? seq->valueint : -1);
+        Reply(s_json);
+    } else if (!strcmp(name, "awake")) {
+        const bool on = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "on"));
+        if (on != s_awake.exchange(on)) {
+            if (on) {
+                PowerPolicy::GetInstance().Acquire(PowerNeed::StandbyInhibit);
+            } else {
+                PowerPolicy::GetInstance().Release(PowerNeed::StandbyInhibit);
+            }
+        }
+        ReplyStatus("awake", true, on ? "on" : "off");
+    } else if (!strcmp(name, "muse_status")) {
+        ReplyMuseStatus("muse_status", true, "");
+    } else if (!strcmp(name, "muse_pair")) {
+        HandleMusePair(root);
+    } else if (!strcmp(name, "muse_push")) {
+        HandleMusePush(root);
+    } else if (!strcmp(name, "muse_unpair")) {
+        // 清凭据在存储任务里做（这里是 PSRAM 栈，不能碰 NVS）
+        const bool ok = MuseUnpair();
+        ReplyMuseStatus("muse_unpair", ok, ok ? "queued" : "queue_full");
+#if CONFIG_MUSE_LINK_DEV_INSECURE
+    } else if (!strcmp(name, "muse_creds")) {
+        // 仅开发构建：写入假 VM 的凭据，代替蓝牙配对。token 不回显、不进日志。
+        const auto* access = cJSON_GetObjectItemCaseSensitive(root, "access");
+        const auto* refresh = cJSON_GetObjectItemCaseSensitive(root, "refresh");
+        const bool ok = cJSON_IsString(access) && cJSON_IsString(refresh) &&
+                        MuseDevInjectCredentials(access->valuestring, refresh->valuestring);
+        ReplyMuseStatus("muse_creds", ok, ok ? "queued" : "bad_args_or_queue_full");
+#endif
+    } else if (!strcmp(name, "muse_reload")) {
+        // 改了 SD 上的 muse_dev.txt / muse_sdk_token.txt 之后让会话层重读
+        MuseServiceReload();
+        ReplyMuseStatus("muse_reload", true, "requested");
+    } else {
+        ReplyStatus(name, false, "unknown_cmd");
+    }
+    cJSON_Delete(root);
+    return true;
+}
+
+void DevBridgeInit() {
+    PanelVcomSetLineExtension(HandleLine);
+    // 配对进入等待确认时通知主机工具（回调在配对任务里，只写一行串口）
+    MusePairSetPendingHook([] {
+        static const char kPending[] = "\r\n@pair.pending\r\n";
+        WriteRaw(kPending, sizeof(kPending) - 1);
+    });
+    ESP_LOGW(TAG, "dev bridge enabled (development build)");
+}
+
+bool DevBridgeTouchOverride(int* x, int* y, bool* pressed) {
+    const int64_t until = s_touch_until_us.load();
+    if (!until) {
+        return false;
+    }
+    *x = s_touch_x.load();
+    *y = s_touch_y.load();
+    if (esp_timer_get_time() < until) {
+        *pressed = true;
+        return true;
+    }
+    s_touch_until_us.store(0);
+    *pressed = false;
+    return true;
+}
+
+#else  // 未打开调试通道，或显示后端不支持
+
+void DevBridgeInit() {}
+
+bool DevBridgeTouchOverride(int*, int*, bool*) {
+    return false;
+}
+
+#endif

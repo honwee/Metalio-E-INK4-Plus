@@ -117,6 +117,7 @@ extern const char* LangString_HOME_APP_WALLPAPER;
 extern const char* LangString_HOME_APP_CLOUD;
 extern const char* LangString_HOME_APP_SETTINGS;
 extern const char* LangString_HOME_APP_PHONE;
+extern const char* LangString_HOME_APP_MUSE;
 extern const char* LangString_HOME_DATE_PLACEHOLDER;
 extern const char* LangString_HOME_DATE_FMT;
 extern const char* LangString_HOME_DATE_SLASH_PLACEHOLDER;

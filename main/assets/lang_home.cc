@@ -397,6 +397,56 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(HOME_APP_CLOUD, "传输", "Transfer")                                                                                                                                                  \
     X(HOME_APP_SETTINGS, "设置", "Settings")                                                                                                                                               \
     X(HOME_APP_PHONE, "电话", "Phone")                                                                                                                                                     \
+    X(HOME_APP_MUSE, "Muse", "Muse") \
+    X(MUSE_STATE_NOT_STARTED, "未启动", "Not started") \
+    X(MUSE_STATE_UNPAIRED, "未配对", "Not paired") \
+    X(MUSE_STATE_CONNECTING, "连接中", "Connecting") \
+    X(MUSE_STATE_CONNECTED, "已连接", "Connected") \
+    X(MUSE_STATE_AUTH_FAILED, "认证失效", "Pairing expired") \
+    X(MUSE_STATE_REMOVED, "已被移除", "Removed") \
+    X(MUSE_STATE_CONFIG_ERROR, "配置错误", "Config error") \
+    X(MUSE_HISTORY, "历史", "History") \
+    X(MUSE_SETTINGS, "设置", "Settings") \
+    X(MUSE_LATEST, "最新", "Latest") \
+    X(MUSE_EMPTY, "还没有推送\nMuse 推送的简报会显示在这里", "No messages yet.\nBriefings pushed by Muse appear here.") \
+    X(MUSE_HISTORY_EMPTY, "还没有推送", "No messages yet") \
+    X(MUSE_UNPAIRED_GUIDE, "把这台设备配对到 Muse 后，Muse 可以把简报和情报摘要推送到这块屏幕上。", "Pair this device with Muse, and Muse can push briefings and digests to this screen.") \
+    X(MUSE_AUTH_FAILED_GUIDE, "配对已失效，请重新配对。", "Pairing has expired. Pair this device again.") \
+    X(MUSE_REMOVED_GUIDE, "这台设备已在 Muse 里被移除，需要时可以重新配对。", "This device was removed in Muse. Pair it again when needed.") \
+    X(MUSE_PAIR_START, "开始配对", "Start pairing") \
+    X(MUSE_PAIR_AGAIN, "重新配对", "Pair again") \
+    X(MUSE_PAIR_TITLE, "配对 Muse", "Pair with Muse") \
+    X(MUSE_PAIR_STEPS, "1. 打开手机上的 Muse App\n2. 进入 Settings → Devices，在 Developer mode 里打开 Allow community devices\n3. 点 Add Device，选择下面这台设备", "1. Open the Muse app on your phone\n2. Go to Settings → Devices and turn on Allow community devices under Developer mode\n3. Tap Add Device and choose the device below") \
+    X(MUSE_PAIR_DEVICE, "本机名称", "This device") \
+    X(MUSE_PAIR_PREPARING, "正在启动蓝牙…", "Starting Bluetooth…") \
+    X(MUSE_PAIR_ADVERTISING, "等待手机连接…", "Waiting for your phone…") \
+    X(MUSE_PAIR_CONNECTED, "手机已连接", "Phone connected") \
+    X(MUSE_PAIR_HANDSHAKING, "正在握手…", "Handshaking…") \
+    X(MUSE_PAIR_AWAIT, "手机请求与这台设备配对\n确认是你本人在操作后再点确认", "Your phone asks to pair with this device.\nConfirm only if this is you.") \
+    X(MUSE_PAIR_CONFIRM, "确认配对", "Confirm pairing") \
+    X(MUSE_PAIR_CONFIRMED, "已确认，正在接收凭据…", "Confirmed. Receiving credentials…") \
+    X(MUSE_PAIR_SUCCEEDED, "配对成功", "Paired") \
+    X(MUSE_PAIR_MISSING_TOKEN_FMT, "缺少 SDK token\n请用 U 盘模式把文件放到存储卡：\n%s\n文件内容为一行 mgst_ 开头的 token，放好后点重试。", "SDK token missing.\nUse USB disk mode to put this file on the SD card:\n%s\nIt holds one line starting with mgst_. Then tap Retry.") \
+    X(MUSE_PAIR_NO_TOKEN_NOTE, "未提供 SDK token，手机上可能提示无法完成", "No SDK token was provided; the app may refuse to finish.") \
+    X(MUSE_PAIR_ERR_OFFLINE, "设备未联网，请先连接网络后重试", "This device is offline. Connect to a network and try again.") \
+    X(MUSE_PAIR_ERR_TIMEOUT, "配对超时，请重试", "Pairing timed out. Try again.") \
+    X(MUSE_PAIR_ERR_STORAGE, "凭据保存失败，请重试", "Could not save credentials. Try again.") \
+    X(MUSE_PAIR_ERR_DISMISSED, "已取消这次配对请求", "Pairing request declined.") \
+    X(MUSE_PAIR_ERR_BLUETOOTH, "蓝牙启动失败，请重试", "Bluetooth failed to start. Try again.") \
+    X(MUSE_PAIR_ERR_SD, "无法读取存储卡，请检查后重试", "Cannot read the SD card. Check it and try again.") \
+    X(MUSE_PAIR_ERR_STANDBY, "设备进入待机，配对已中止", "Pairing stopped because the device went to standby.") \
+    X(MUSE_PAIR_ERR_NO_MEMORY, "内存不足，请稍后重试", "Not enough memory. Try again shortly.") \
+    X(MUSE_RETRY, "重试", "Retry") \
+    X(MUSE_DONE, "完成", "Done") \
+    X(MUSE_ABOUT_NODE, "设备 ID", "Device ID") \
+    X(MUSE_ABOUT_FIRMWARE, "固件版本", "Firmware") \
+    X(MUSE_ABOUT_VM, "当前 Muse", "Current Muse") \
+    X(MUSE_ABOUT_STATE, "连接状态", "Connection") \
+    X(MUSE_ABOUT_UNPAIR, "解除配对", "Unpair") \
+    X(MUSE_UNPAIR_CONFIRM, "解除配对后，Muse 将无法向这台设备推送", "After unpairing, Muse can no longer push to this device") \
+    X(MUSE_UNPAIR_DONE, "已解除配对", "Unpaired") \
+    X(MUSE_URGENT_FMT, "Muse：%s", "Muse: %s") \
+    X(MUSE_BUSY, "系统繁忙，请稍后重试", "Busy. Try again shortly.") \
     X(PHONE_END_CALL, "结束", "End") \
     X(PHONE_COLLAPSE_KEYPAD, "收起键盘", "Hide keypad") \
     X(PHONE_PREPARING, "正在检查网络…", "Checking network…")                                                                                                                               \

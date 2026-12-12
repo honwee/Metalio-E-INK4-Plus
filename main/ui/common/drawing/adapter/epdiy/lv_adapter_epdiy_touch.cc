@@ -16,6 +16,7 @@
 #include "config.h"
 #include "ui/common/drawing/display_orient.h"
 #include "ui/common/runtime/haptic_feedback.h"
+#include "ui/common/runtime/dev_bridge.h"
 #include "boards/common/input/touch/ft6336u/touch_input.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
@@ -194,6 +195,16 @@ void LvAdapterEpdiy_TouchReadCb(lv_indev_t* indev, lv_indev_data_t* data) {
         tracking = false;
         consumed = false;
         ignore_until_release = false;
+    }
+    {
+        // 开发调试通道的合成触摸优先于真实采样，坐标已是界面坐标（未打开调试通道时恒为 false）。
+        int dev_x = 0, dev_y = 0;
+        bool dev_pressed = false;
+        if (DevBridgeTouchOverride(&dev_x, &dev_y, &dev_pressed)) {
+            data->point = {static_cast<int32_t>(dev_x), static_cast<int32_t>(dev_y)};
+            data->state = dev_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+            return;
+        }
     }
     touch_input_point_t p = {};
     const bool pressed = touch_input_read(&p);

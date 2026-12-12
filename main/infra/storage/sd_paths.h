@@ -18,6 +18,9 @@
  * | .../fonts_ttf | 系统与阅读 .ttf/.otf（支持直接加载或转换为 .ef） |
  * | .../temp/bwchat/images | A2UI 图片会话缓存（开机清空） |
  * | .../temp/bwchat/messages | 百问AI 本机会话 JSON（开机清空；无卡不写） |
+ * | .../settings/muse_sdk_token.txt | Muse SDK token（用户放入，一行） |
+ * | .../settings/muse_dev.txt | 可选：Muse 开发配置（两行：api_url、noise_host） |
+ * | .../muse/inbox.json | Muse 推送收件箱（最近 30 条） |
  * | .../wallpaper | 壁纸库（关机/待机启用仅 NVS 记文件名；关机无/坏图则用固件内置 bg_shutdown.a2i1） |
  */
 
@@ -109,6 +112,8 @@ static inline size_t SdUtf8PrefixLength(const char* text, size_t max_bytes) {
 #define SD_PATH_SYS_CONFIG SD_PATH_SETTINGS "/sys_config.json"  // 系统配置与设备校准镜像
 #define SD_PATH_READER_DATA SD_PATH_SETTINGS "/reader_data.json"  // 阅读摘要镜像，不包含逐本记录
 
+#define SD_PATH_MUSE_SDK_TOKEN SD_PATH_SETTINGS "/muse_sdk_token.txt"  // Muse SDK token（一行 mgst_…），用户经 U 盘模式放入
+#define SD_PATH_MUSE_DEV SD_PATH_SETTINGS "/muse_dev.txt"  // 可选的 Muse 开发配置：第一行 api_url，第二行 noise_host
 #define SD_PATH_SYSTEM SD_PATH_SETTINGS "/system"  // 系统持久数据
 #define SD_PATH_TELEPHONY SD_PATH_SYSTEM "/telephony"  // 通讯录与通话记录
 #define SD_PATH_PHONE_CONTACTS SD_PATH_TELEPHONY "/contacts.json"
@@ -119,6 +124,8 @@ static inline size_t SdUtf8PrefixLength(const char* text, size_t max_bytes) {
 #define SD_PATH_COREDUMP SD_PATH_LOGS "/metalio_coredump.elf"
 
 #define SD_PATH_BOOKS SD_APP_ROOT "/books"                         // 电子书
+#define SD_PATH_MUSE SD_APP_ROOT "/muse"                           // Muse 推送收件箱
+#define SD_PATH_MUSE_INBOX SD_PATH_MUSE "/inbox.json"              // 最近的推送消息
 #define SD_PATH_FONTS SD_APP_ROOT "/fonts"                         // 阅读 .ef 与扩展 .fontpack 字体
 #define SD_PATH_FONTS_IME SD_APP_ROOT "/fonts_ime"                 // 输入法语言资源
 #define SD_PATH_IME_ZH_CN SD_PATH_FONTS_IME "/zh-CN"              // 中文输入法资源

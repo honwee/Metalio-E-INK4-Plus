@@ -19,6 +19,7 @@
 #include "business/conversation/chat_cloud.h"
 #include "business/conversation/conversation_controller.h"
 #include "business/mcp_tool/mcp_tools.h"
+#include "business/muse/muse_service.h"
 #include "business/telephony/phone_call.h"
 #include "config.h"
 #include "sdkconfig.h"
@@ -221,6 +222,8 @@ bool Application::Start() try {
     /* 有已存 WiFi：等保网时长；失败不 SoftAP。无 SSID 跳过联网，到设置→网络机上配网 */
     board.StartNetwork();
     BootStandbyCheckpoint();
+    // Wi-Fi 已启动（握手的随机数需要射频）：起 Muse 会话任务，未配对时它只是空等
+    MuseServiceStart();
 
     // Update the status bar immediately to show the network state
     display->UpdateStatusBar(true);

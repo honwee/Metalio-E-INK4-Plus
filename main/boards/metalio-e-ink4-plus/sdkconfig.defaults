@@ -80,3 +80,16 @@ CONFIG_BT_CTRL_HCI_CMD_NUM=3
 CONFIG_BT_NIMBLE_WHITELIST_SIZE=1
 CONFIG_BT_NIMBLE_TRANSPORT_EVT_DISCARD_COUNT=4
 CONFIG_BT_CTRL_BLE_ADV_REPORT_FLOW_CTRL_NUM=50
+
+# Muse 的 TLS：证书链含交叉签名根时需要可信证书回调与交叉签名校验（此前只手工保留在
+# build/470/sdkconfig 里，写进默认值免得重新生成配置时丢失）。
+CONFIG_MBEDTLS_X509_TRUSTED_CERT_CALLBACK=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y
+
+# ---- 开发阶段开关：量产前三项全部关闭（删除或改为 is not set） ----
+# 允许 http:// / ws:// 的 Muse 地址，用来连本机假 VM（tools/muse/fake_vm.py）；打开时设备 token 明文传输。
+CONFIG_MUSE_LINK_DEV_INSECURE=y
+# 允许不碰屏幕就确认配对（muse_pair_simulated_press），等于绕过「在设备上确认」。
+CONFIG_MUSE_PAIR_BENCH=y
+# 串口调试通道（@DEV 行：截屏、注入按键触摸、写 SD、操作 Muse）。
+CONFIG_METALIO_DEV_BRIDGE=y

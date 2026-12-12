@@ -20,6 +20,7 @@ static const SdLayoutDirectory kSdDirectories[] = {
     {SD_PATH_LOGS, SD_PATH_SYSTEM},
     {SD_PATH_BOOK_STATE, SD_PATH_SETTINGS},
     {SD_PATH_BOOKS, SD_APP_ROOT},
+    {SD_PATH_MUSE, SD_APP_ROOT},
     {SD_PATH_FONTS, SD_APP_ROOT},
     {SD_PATH_FONT_SRC, SD_APP_ROOT},
     {SD_PATH_FONTS_IME, SD_APP_ROOT},

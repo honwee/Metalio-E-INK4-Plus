@@ -42,3 +42,18 @@ config DISPLAY_BACKEND_SSD1677
     default y if BOARD_TYPE_METALIO_E_INK_4 || BOARD_TYPE_METALIO_E_INK_4_GLOBAL
 
 endmenu
+
+menu "Metalio development / 开发调试"
+
+config METALIO_DEV_BRIDGE
+    bool "DEV ONLY: serial debug bridge (@DEV lines) / 串口调试通道"
+    default n
+    help
+        仅开发阶段使用，默认关闭，量产固件必须保持关闭。
+
+        打开后固件在 USB Serial/JTAG 上识别 "@DEV {json}" 行：读回屏幕、注入按键与触摸、
+        向 SD 卡写文件，以及操作 Muse（查询状态、发起配对、本地注入推送、解除配对）。
+        同时识别 Muse SDK 主机工具的 ">pair.confirm" 行；与 MUSE_PAIR_BENCH 同时打开时，
+        串口即可代替屏幕上的确认按钮完成配对。任何能接触到这个串口的人都能控制设备。
+
+endmenu

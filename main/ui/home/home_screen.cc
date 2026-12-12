@@ -110,6 +110,9 @@ static void Home_BuildApps() {
         kSlashApps.push_back(BuiltinApp(UiAppId::Phone));
     }
     #endif
+    // Muse 排在最后：像素主题按下标写死前五个图标，追加的应用用自己的图标
+    kApps.push_back(BuiltinApp(UiAppId::Muse));
+    kSlashApps.push_back(BuiltinApp(UiAppId::Muse));
     kTotalApps = static_cast<int>(kApps.size());
     kSlashAppCount = static_cast<int>(kSlashApps.size());
 }
