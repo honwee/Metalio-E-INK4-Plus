@@ -50,6 +50,18 @@
 #error "secure_random: neither this chip's BT controller nor Wi-Fi in the build: no radio to vouch for a draw"
 #endif
 
+/* Metalio 本地改动（相对上游 muse-gadget-sdk）：ESP32-S31 带独立的低功耗域 TRNG，
+ * 不依赖射频。设备走 4G、Wi-Fi 与蓝牙都关着时，打开这个熵源并保持开启，
+ * 而不是拒绝取数（上游对 ESP32-P4 的 SAR ADC 也是同样思路）。
+ * 应用里没有别处开关它：引导程序用完即关，之后只有这里会打开。 */
+#if CONFIG_IDF_TARGET_ESP32S31
+#define SECURE_RANDOM_LP_TRNG 1
+#include "bootloader_random.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+static atomic_bool s_trng_on;
+#endif
+
 static const char *TAG = "secure_random";
 static atomic_bool s_refusal_logged;
 
@@ -82,6 +94,14 @@ bool secure_random_ready(void)
         atomic_store(&s_refusal_logged, false);
         return true;
     }
+#if SECURE_RANDOM_LP_TRNG
+    if (!atomic_exchange(&s_trng_on, true)) {
+        bootloader_random_enable();
+        ESP_LOGI(TAG, "no radio on: using the LP TRNG");
+        vTaskDelay(pdMS_TO_TICKS(5)); /* 让熵源灌入若干采样后再首次取数 */
+    }
+    return true;
+#endif
     if (!atomic_exchange(&s_refusal_logged, true)) {
         ESP_LOGE(TAG, "no radio on: refusing a security draw");
     }

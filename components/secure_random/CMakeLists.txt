@@ -19,5 +19,5 @@
 idf_component_register(
     SRCS "secure_random.c"
     INCLUDE_DIRS "include"
-    PRIV_REQUIRES bt esp_wifi esp_hw_support log
+    PRIV_REQUIRES bt esp_wifi esp_hw_support log bootloader_support freertos
 )
