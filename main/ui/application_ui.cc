@@ -9,7 +9,6 @@
 #include "ui/apps/assistant/assistant_screen.h"
 #include "ui/apps/cloud/cloud_screen.h"
 #include "ui/apps/settings/settings_screen.h"
-#include "ui/apps/workbuddy/workbuddy_screen.h"
 #include "ui/application_ui.h"
 #include "ui/common/runtime/display_ui.h"
 #include "ui/common/widgets/touch_missing_screen.h"
@@ -32,7 +31,6 @@
 #include "ui/apps/book/book_screen.h"
 #include "ui/apps/settings/network/network_screen.h"
 #include "ui/apps/standby/standby_screen.h"
-#include "ui/apps/checklist/checklist_screen.h"
 #include "ui/apps/telephony/phone_screen.h"
 #include "ui/apps/wallpaper/wallpaper_screen.h"
 #include "ui/home/home_screen.h"
@@ -52,19 +50,12 @@ struct UiApplicationEntry {
     lv_obj_t* (*create)(); // 创建应用首屏
 };
 
-#if !CONFIG_PRODUCT_GLOBAL
-static const char* kWorkBuddyName = "workbuddy";
-#endif
 static const UiApplicationEntry kApplications[] = {
-    {UiAppId::Checklist, "A:ic_app_home_task.spng", &LangString_HOME_APP_TASK, ChecklistScreen::Create},
     {UiAppId::Assistant, "A:ic_app_home_teacher.spng", nullptr, AssistantScreen::Create},
     {UiAppId::Book, "A:ic_app_home_book.spng", &LangString_HOME_APP_BOOK, BookScreen::Create},
     {UiAppId::Wallpaper, "A:ic_app_home_wallpaper.spng", &LangString_HOME_APP_WALLPAPER, WallpaperScreen::Create},
     {UiAppId::Cloud, "A:ic_app_home_cloud.spng", &LangString_HOME_APP_CLOUD, CloudScreen::Create},
     {UiAppId::Settings, "A:ic_app_home_setting.spng", &LangString_HOME_APP_SETTINGS, SettingsScreen::Create},
-    #if !CONFIG_PRODUCT_GLOBAL
-    {UiAppId::WorkBuddy, "A:ic_app_home_workbuddy.spng", &kWorkBuddyName, WorkBuddyScreen::Create},
-    #endif
     {UiAppId::Store, "A:ic_app_home_cloud.spng", &LangString_STORE_TITLE, AppStoreScreen::Create},
     #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     {UiAppId::Phone, "A:ic_app_home_phone.spng", &LangString_HOME_APP_PHONE, PhoneScreen::Create},
@@ -156,7 +147,7 @@ static lv_obj_t* CreateStartupPage(bool touch_ready, bool defer_restore, bool ce
 }
 
 static bool IsPageWaveVisible() {
-    return ConversationPresentation::IsPttWaveVisible() || WorkBuddyScreen::IsPttWaveVisible();
+    return ConversationPresentation::IsPttWaveVisible();
 }
 
 static void PrepareApplicationNavigation() {

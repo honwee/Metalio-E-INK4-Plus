@@ -14,5 +14,5 @@ void StandbyClassic_StartRuntime();
 /** @brief 停运行时刷新；可重复调用。 */
 void StandbyClassic_StopRuntime();
 
-/** @brief 清 UI 指针与 todos（Overlay 删除或页卸载后）。 */
+/** @brief 清 UI 指针（Overlay 删除或页卸载后）。 */
 void StandbyClassic_Teardown();

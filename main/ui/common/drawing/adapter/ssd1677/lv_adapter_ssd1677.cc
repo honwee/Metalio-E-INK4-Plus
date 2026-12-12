@@ -2928,7 +2928,7 @@ void LvAdapterSsd1677::UpdateStatusBar(bool update_all) {
 
         if (set_time && status_label_ != nullptr) {
             ApplyStatusTextLocked(time_str);
-            // 百问或 WorkBuddy 按住说话时，波形占用状态栏中央，只更新文案，勿揭开时钟盖住动画
+            // 百问按住说话时，波形占用状态栏中央，只更新文案，勿揭开时钟盖住动画
             // 通知展示中同样勿用时钟盖住（如开机 IO 扩展异常）
             if (!DisplayUiWaveVisible()) {
                 const bool notif_on =

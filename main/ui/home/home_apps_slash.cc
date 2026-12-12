@@ -149,9 +149,6 @@ void Home_CreateSlashAppCell(lv_obj_t* row, const AppEntry& entry, int row_i, in
     }
     lv_obj_set_style_pad_top(cell, HOME_SLASH_PAD_V, 0);
     lv_obj_set_style_pad_bottom(cell, HOME_SLASH_PAD_V, 0);
-    if (left && std::strcmp(Home_AppLabel(entry), "workbuddy") == 0) {
-        lv_obj_set_style_pad_left(cell, HOME_SLASH_PAD_OUTER - UiSx(12), 0);
-    }
     lv_obj_clear_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(cell, LV_OBJ_FLAG_CLICKABLE);
     HapticAttachClick(cell);

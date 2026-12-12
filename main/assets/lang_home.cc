@@ -18,7 +18,6 @@
 #include "assets/lang_reader.h"
 #include "assets/lang_screen.h"
 #include "assets/lang_wallpaper.h"
-#include "assets/lang_workbuddy.h"
 #include "infra/storage/settings.h"
 #include "business/weather/weather_cache.h"
 
@@ -372,174 +371,10 @@ static bool s_language_writer = false;            // 同时只运行一个语言
       "Dither comparison: black and white pixels simulate gray levels.")                                                                                                                   \
     X(SETTINGS_DISPLAY_RETEST_HINT, "可重复点击测试；NEXT 重测，PREV 返回。",                                                                                                              \
       "Tap to repeat. NEXT retests; PREV goes back.")                                                                                                                                      \
-    X(WB_STATUS_QUERYING, "（状态查询中）", "(Checking)")                                                                                                                                  \
-    X(WB_STATUS_FAILED, "（查询失败）", "(Check failed)")                                                                                                                                  \
-    X(WB_STATUS_ONLINE, "（在线）", "(Online)")                                                                                                                                            \
-    X(WB_STATUS_OFFLINE, "（离线）", "(Offline)")                                                                                                                                          \
-    X(WB_STATUS_UNKNOWN, "（未知）", "(Unknown)")                                                                                                                                          \
-    X(WB_AUTH_CHECKING, "正在检查 WorkBuddy 授权…", "Checking WorkBuddy authorization...")                                                                                                 \
-    X(WB_SYNC_MESSAGES, "同步消息", "Sync messages")                                                                                                                                       \
-    X(WB_REFRESHING, "刷新中", "Refreshing")                                                                                                                                               \
-    X(WB_AUTH_SAVED_CHECKING, "设备授权已保存，正在确认电脑连接…",                                                                                                                         \
-      "Authorization saved. Checking the computer connection...")                                                                                                                          \
-    X(WB_CONNECTED, "电脑已连接，可以开始使用。", "Computer connected. Ready to use.")                                                                                                     \
-    X(WB_BOUND_OFFLINE, "设备已绑定，电脑暂未连接。\n请在电脑打开对应账号的 WorkBuddy，连接后从菜单“同步消息”重试。",                                                                      \
-      "Device linked; computer is offline.\nOpen WorkBuddy on your computer with the linked account, then choose Sync messages from the menu.")                                            \
-    X(WB_BOUND_CONNECT_FAILED, "设备已绑定，暂时无法连接电脑：\n", "Device linked. Cannot connect to the computer:\n")                                                                     \
-    X(WB_RELINK_HINT, "\n\n处理提示中的问题后，再点击右上角菜单“重新绑定”。",                                                                                                              \
-      "\n\nResolve the issue, then choose Relink from the top-right menu.")                                                                                                                \
-    X(WB_SYNC_RETRY_HINT, "\n\n无需重复扫码，可从菜单“同步消息”重试。",                                                                                                                    \
-      "\n\nChoose Sync messages from the menu to retry. No need to scan again.")                                                                                                           \
-    X(WB_QR_GENERATING, "正在生成新的授权二维码…", "Generating a new authorization code...")                                                                                               \
-    X(WB_SCAN_FRIEND, "请朋友扫码，用自己的账号完成授权",                                                                                                                                  \
-      "Ask your friend to scan and authorize with their own account.")                                                                                                                     \
-    X(WB_SCAN_AUTHORIZE, "请用手机扫码登录并授权", "Scan with your phone to sign in and authorize.")                                                                                       \
-    X(WB_AUTH_INCOMPLETE, "授权未完成，请刷新二维码重试", "Authorization incomplete. Refresh the code and retry.")                                                                         \
-    X(WB_QR_EXPIRED, "二维码已过期，请点击刷新", "Code expired. Tap Refresh.")                                                                                                             \
-    X(WB_AUTH_RECONNECTING, "网络暂时中断，正在重新查询授权…",                                                                                                                             \
-      "Connection interrupted. Checking authorization again...")                                                                                                                           \
-    X(WB_AUTHORIZE_PHONE, "请在手机上完成腾讯 WorkBuddy 授权",                                                                                                                             \
-      "Complete Tencent WorkBuddy authorization on your phone.")                                                                                                                           \
-    X(WB_WAIT_CLOSE, "正在等待上一次连接关闭…", "Waiting for the previous connection to close...")                                                                                         \
-    X(WB_WAIT_MEMORY, "内存不足，正在等待资源释放…", "Not enough memory. Waiting for resources...")                                                                                        \
-    X(WB_RELINK_PREPARING, "正在准备重新绑定…", "Preparing to relink...")                                                                                                                  \
-    X(WB_LINK_CHECKING, "正在检查绑定，请稍候…", "Checking device link. Please wait...")                                                                                                   \
-    X(WB_REPLY_INTERRUPTED, "助理指令已受理，但自动读取中断：\n",                                                                                                                          \
-      "Request accepted, but reply retrieval was interrupted:\n")                                                                                                                          \
-    X(WB_TASK_CONTINUES_HINT, "\n\n助理任务可能继续执行。可从菜单“同步消息”查看，请勿重复发送同一指令。",                                                                                  \
-      "\n\nThe task may still be running. Choose Sync messages to check. Avoid sending the same request again.")                                                                           \
-    X(WB_REPLY_TIMEOUT,                                                                                                                                                                    \
-      "助理指令已受理，三分钟内暂未读到回复。助理任务仍可能继续执行，稍后可从菜单“同步消息”查看，请勿重复发送同一指令。",                                                                  \
-      "Request accepted, but no reply received within three minutes. The task may still be running. Choose Sync messages later to check. Avoid sending the same request again.")           \
-    X(WB_RECORDING_CANCELLED, "录音已取消", "Recording cancelled")                                                                                                                         \
     X(AUDIO_MODULE_INIT_FAILED, "音频模块初始化失败，请检查模块连接后重启设备",                                                                                                            \
       "Audio module initialization failed. Check the connection and restart the device.")                                                                                                  \
     X(AUDIO_MODULE_NOT_READY, "音频模块尚未就绪，请稍后重试", "Audio module is not ready. Try again shortly.")                                                                             \
-    X(WB_RECORDING_TASK_BUSY, "录音任务暂忙，请稍后重试", "Recording is busy. Try again shortly.")                                                                                         \
-    X(WB_SEND_UNCONFIRMED_HINT, "\n\n发送结果尚未确认，请先查看助理消息，避免重复发送同一指令。",                                                                                          \
-      "\n\nDelivery is unconfirmed. Check assistant messages before sending the request again.")                                                                                           \
-    X(WB_RECOGNITION_INCOMPLETE_HINT, "\n\n本次识别未完成，指令未发送到电脑。",                                                                                                            \
-      "\n\nRecognition did not finish. The request was not sent to the computer.")                                                                                                         \
-    X(WB_PREVIOUS_CLOSING, "上一轮连接正在关闭，请稍后再试", "The previous connection is closing. Try again shortly.")                                                                     \
-    X(WB_CONTEXT_MEMORY, "请求上下文内存不足，请稍后再试", "Not enough memory for the request. Try again shortly.")                                                                        \
-    X(WB_TASK_MEMORY, "语音或消息任务内存不足，请稍后再试",                                                                                                                                \
-      "Not enough memory for voice or messages. Try again shortly.")                                                                                                                       \
-    X(WB_HOLD_TO_SPEAK_HINT, "请持续按住，看到倾听波形后再说话（至少半秒）",                                                                                                               \
-      "Keep holding. Speak after the listening waveform appears (at least half a second).")                                                                                                \
-    X(WB_RECORDING_FINISH_BUSY, "录音收尾任务暂忙，请稍后重试", "Recording is finishing. Try again shortly.")                                                                              \
-    X(WB_MINUTE_SUFFIX, " 分钟", " min")                                                                                                                                                   \
-    X(WB_SECOND_SUFFIX, " 秒", " sec")                                                                                                                                                     \
-    X(WB_CONFIRM_PHONE, "请在手机上确认绑定", "Confirm the device link on your phone.")                                                                                                    \
-    X(WB_QR_VALIDITY_PREFIX, "手机扫码绑定助理\n二维码有效期 ",                                                                                                                            \
-      "Scan with your phone to link the assistant\nCode valid for ")                                                                                                                       \
-    X(WB_QR_FAILED, "二维码生成失败，请点击刷新重试。", "Cannot generate code. Tap Refresh to retry.")                                                                                     \
-    X(WB_QR_DISPLAY_FAILED, "二维码暂时无法显示", "Cannot display the code")                                                                                                               \
-    X(WB_RELINK_WAIT, "正在准备重新绑定，请稍候…", "Preparing to relink. Please wait...")                                                                                                  \
-    X(WB_RECOGNIZING, "正在识别…", "Recognizing...")                                                                                                                                       \
-    X(WB_SYNCING, "正在同步消息…", "Syncing messages...")                                                                                                                                  \
-    X(WB_SENDING, "正在发送…", "Sending...")                                                                                                                                               \
-    X(WB_PROCESSING, "助理正在处理…", "Assistant is working...")                                                                                                                           \
-    X(WB_NO_MESSAGES, "暂无可同步的文本消息", "No text messages to sync")                                                                                                                  \
-    X(WB_SYNCED, "消息已同步", "Messages synced")                                                                                                                                          \
-    X(WB_LAYOUT_FAILED, "消息排版失败，请稍后重试", "Cannot lay out messages. Try again shortly.")                                                                                         \
-    X(WB_RELINK, "重新绑定", "Relink")                                                                                                                                                     \
-    X(WB_RELINK_TITLE, "重新绑定助理账号？", "Relink the assistant account?")                                                                                                              \
-    X(WB_RELINK_WARNING, "新账号授权成功前，保留原绑定。已提交的任务可能继续执行。",                                                                                                       \
-      "The current link is kept until the new account is authorized. Submitted tasks may continue running.")                                                                               \
-    X(WB_RELINK_CANCEL, "暂不更换", "Keep current")                                                                                                                                        \
-    X(WB_RELINK_CONTINUE, "继续绑定", "Continue")                                                                                                                                          \
-    X(WB_SCAN_LINK, "请使用手机扫码绑定", "Scan with your phone to link the device.")                                                                                                      \
-    X(WB_STOPPED_HINT, "本次录音或等待已停止。已提交的任务可能继续执行，可同步消息查看。",                                                                                                 \
-      "Recording or waiting stopped. Submitted tasks may continue running. Sync messages to check.")                                                                                       \
-    X(WB_STOPPED, "已停止录音或等待，可继续对话", "Recording or waiting stopped. You can continue chatting.")                                                                              \
-    X(WB_WELCOME_READY, "已经准备好了，随时可以开始对话。", "Ready whenever you are. Start a conversation.")                                                                               \
-    X(WB_WELCOME_TASK, "今天想处理些什么？我来帮你一起完成。", "What would you like to work on today?")                                                                                    \
-    X(WB_WELCOME_IDEAS, "有什么想法或安排，都可以说给我听。", "Tell me about your ideas or plans.")                                                                                        \
-    X(WB_HISTORY_MEMORY, "历史内存不足，请稍后重试", "Not enough memory for chat history. Try again shortly.")                                                                             \
-    X(WB_ME_PREFIX, "我：", "Me: ")                                                                                                                                                        \
-    X(WB_ASSISTANT_PREFIX, "助理：", "Assistant: ")                                                                                                                                        \
     X(AUDIO_SERVICE_START_FAILED, "音频服务启动失败，请稍后重试", "Audio service failed to start. Try again shortly.")                                                                     \
-    X(WB_STORAGE_TASK_BUSY, "设备存储任务暂忙，请稍后重试", "Device storage task is busy. Try again shortly.")                                                                             \
-    X(WB_STORAGE_BUSY, "设备存储暂忙，请稍后重试", "Device storage is busy. Try again shortly.")                                                                                           \
-    X(WB_ENDPOINT_MISSING, "尚未配置 WorkBuddy 服务地址", "WorkBuddy service address is not configured.")                                                                                  \
-    X(WB_NETWORK_SETTINGS_HINT, "网络未连接，请先在设置中连接网络", "No network. Connect in Settings first.")                                                                              \
-    X(WB_CONNECTION_CREATE_FAILED, "无法创建网络连接，请稍后再试",                                                                                                                         \
-      "Cannot create a network connection. Try again shortly.")                                                                                                                            \
-    X(WB_SERVICE_TIMEOUT, "服务连接失败或请求超时，请稍后重试",                                                                                                                            \
-      "Service connection failed or request timed out. Try again shortly.")                                                                                                                \
-    X(WB_RESPONSE_TIMEOUT, "等待服务响应超时，请稍后重试", "Service response timed out. Try again shortly.")                                                                               \
-    X(WB_RESPONSE_READ_FAILED, "服务响应读取失败，请稍后重试", "Cannot read service response. Try again shortly.")                                                                         \
-    X(WB_RESPONSE_TOO_LONG, "服务响应过长，请稍后重试", "Service response is too long. Try again shortly.")                                                                                \
-    X(WB_HTTP_ERROR_PREFIX, "服务暂时不可用（HTTP ", "Service unavailable (HTTP ")                                                                                                         \
-    X(WB_RESPONSE_INVALID, "服务返回异常，请稍后重试", "Invalid service response. Try again shortly.")                                                                                     \
-    X(WB_NO_REPLY, "服务没有返回回复，请稍后重试", "No reply from the service. Try again shortly.")                                                                                        \
-    X(WB_VOICE_ENDPOINT_MISSING, "尚未配置实时语音服务地址", "Live voice service address is not configured.")                                                                              \
-    X(WB_TOKEN_MISSING_SCAN, "设备授权凭证缺失，请重新扫码授权",                                                                                                                           \
-      "Authorization credentials are missing. Scan again to authorize.")                                                                                                                   \
-    X(WB_VOICE_ENDPOINT_INVALID, "实时语音服务地址格式无效", "Invalid live voice service address")                                                                                         \
-    X(WB_RECORDING_BUFFER_MEMORY, "录音缓存内存不足，请稍后再试",                                                                                                                          \
-      "Not enough recording buffer memory. Try again shortly.")                                                                                                                            \
-    X(WB_TOKEN_NOT_SAVED, "设备尚未保存授权凭证", "No authorization credentials saved on the device")                                                                                      \
-    X(WB_ONLINE_STATUS_INVALID, "服务没有返回有效的电脑在线状态",                                                                                                                          \
-      "Service returned no valid computer connection status.")                                                                                                                             \
-    X(WB_AUTH_STATUS_MISSING, "服务未返回设备授权状态", "Service returned no device authorization status.")                                                                                \
-    X(WB_SCAN_CANCELLED, "扫码请求已取消", "Scan request cancelled")                                                                                                                       \
-    X(WB_RELINK_UNSUPPORTED, "服务暂不支持重新绑定，请联系管理员更新服务",                                                                                                                 \
-      "Relinking is unavailable. Ask the administrator to update the service.")                                                                                                            \
-    X(WB_QR_RESPONSE_INVALID, "服务返回的扫码信息无效", "Service returned invalid scan information.")                                                                                      \
-    X(WB_AUTH_SAVE_FAILED, "无法保存设备授权，请释放存储空间后重试",                                                                                                                       \
-      "Cannot save device authorization. Free storage space and retry.")                                                                                                                   \
-    X(WB_SCAN_SESSION_INVALID, "扫码会话无效，请刷新二维码", "Invalid scan session. Refresh the code.")                                                                                    \
-    X(WB_AUTH_STATUS_INVALID, "服务返回的授权状态无效，请刷新二维码",                                                                                                                      \
-      "Invalid authorization status. Refresh the code.")                                                                                                                                   \
-    X(WB_TOKEN_SAVE_FAILED, "授权成功但设备凭证保存失败，请重新进入应用重试",                                                                                                              \
-      "Authorized, but credentials could not be saved. Reopen the app and retry.")                                                                                                         \
-    X(WB_ENTER_QUESTION, "请先输入问题", "Enter a question first.")                                                                                                                        \
-    X(WB_QUESTION_INVALID, "问题过长或包含无效字符，请缩短后重试",                                                                                                                         \
-      "Question is too long or contains invalid characters. Shorten it and retry.")                                                                                                        \
-    X(WB_AUTHORIZE_FIRST, "请先扫码登录并授权 WorkBuddy", "Scan to sign in and authorize WorkBuddy first.")                                                                                \
-    X(WB_TEXT_MEMORY, "内存不足，暂时无法发送文字", "Not enough memory to send text.")                                                                                                     \
-    X(WB_MESSAGE_INVALID, "消息格式不正确，请更新服务后重试", "Invalid message format. Update the service and retry.")                                                                     \
-    X(WB_REQUEST_ID_INVALID, "电脑受理编号无效，无法自动读取回复",                                                                                                                         \
-      "Invalid computer request ID. Cannot retrieve replies automatically.")                                                                                                               \
-    X(WB_TOKEN_MISSING, "设备授权凭证缺失，请重新授权", "Authorization credentials are missing. Authorize again.")                                                                         \
-    X(WB_AUTO_REPLY_UNAVAILABLE, "自动回复接口尚不可用，请先更新Java服务；可点电脑消息手动查看",                                                                                           \
-      "Automatic replies are unavailable. Update the Java service, or sync messages manually.")                                                                                            \
-    X(WB_AUTO_REPLY_MISMATCH, "自动回复数据与本次受理编号不匹配，请稍后手动查看电脑消息",                                                                                                  \
-      "Reply does not match this request. Sync messages manually later.")                                                                                                                  \
-    X(WB_VOICE_RESPONSE_FORMAT, "实时语音响应格式异常", "Invalid live voice response format")                                                                                              \
-    X(WB_VOICE_RESPONSE_INVALID, "实时语音响应无效", "Invalid live voice response")                                                                                                        \
-    X(WB_VOICE_SESSION_MISMATCH, "实时语音会话编号不匹配", "Live voice session ID mismatch")                                                                                               \
-    X(WB_VOICE_RECOGNITION_FAILED, "实时语音识别失败，请重新说话", "Live voice recognition failed. Speak again.")                                                                          \
-    X(WB_VOICE_TEXT_INVALID, "实时识别文字为空、过长或顺序错误",                                                                                                                           \
-      "Recognized text is empty, too long or out of order.")                                                                                                                               \
-    X(WB_VOICE_VERSION, "实时语音协议版本不兼容，请更新Java服务",                                                                                                                          \
-      "Incompatible live voice protocol. Update the Java service.")                                                                                                                        \
-    X(WB_VOICE_BUFFER_FAILED, "实时录音缓冲申请失败", "Cannot allocate live recording buffer")                                                                                             \
-    X(WB_VOICE_NETWORK_HINT, "网络未连接，请重新连接后说话", "No network. Reconnect before speaking.")                                                                                     \
-    X(WB_VOICE_CONNECTION_CREATE, "无法创建实时语音连接", "Cannot create live voice connection")                                                                                           \
-    X(WB_VOICE_TRANSFER_FAILED, "实时语音传输异常，请重新说话", "Live voice transfer failed. Speak again.")                                                                                \
-    X(WB_VOICE_CONNECTION_FAILED, "实时语音连接失败，请检查Java版本、WebSocket代理和设备授权",                                                                                             \
-      "Live voice connection failed. Check the Java service version, WebSocket proxy and device authorization.")                                                                           \
-    X(WB_VOICE_EARLY_END, "识别提前结束，指令未发送", "Recognition ended early. Request not sent.")                                                                                        \
-    X(WB_VOICE_DISCONNECTED, "语音连接中断，指令未发送，请重新说话",                                                                                                                       \
-      "Voice disconnected. Request not sent. Speak again.")                                                                                                                                \
-    X(WB_VOICE_READY_TIMEOUT, "等待语音服务就绪超时，请稍后重试",                                                                                                                          \
-      "Voice service did not become ready in time. Try again shortly.")                                                                                                                    \
-    X(WB_VOICE_FINAL_TIMEOUT, "等待最终识别结果超时，请重新说话", "Final recognition result timed out. Speak again.")                                                                      \
-    X(WB_VOICE_OVERFLOW, "实时音频待发送缓冲已满，请检查网络后重试",                                                                                                                       \
-      "Pending audio buffer is full. Check the network and retry.")                                                                                                                        \
-    X(WB_VOICE_BUFFER_UNAVAILABLE, "实时录音缓冲不可用，请重新进入应用",                                                                                                                   \
-      "Live recording buffer is unavailable. Reopen the app.")                                                                                                                             \
-    X(WB_VOICE_PACKET_INVALID, "录音数据无效，请重新进入应用", "Recording data is invalid. Reopen the app.")                                                                               \
-    X(WB_VOICE_SEND_FAILED, "实时音频发送失败，请重新说话", "Live audio send failed. Speak again.")                                                                                        \
-    X(WB_AUDIO_CAPTURE_FAILED, "语音采集或编码失败，请重新说话", "Audio capture or encoding failed. Speak again.")                                                                         \
-    X(WB_VOICE_TOO_SHORT, "录音不足半秒，请按住并说话更久",                                                                                                                                \
-      "Recording is shorter than half a second. Hold and speak longer.")                                                                                                                   \
-    X(WB_VOICE_INCOMPLETE, "录音发送字节数不匹配，请重新说话",                                                                                                                             \
-      "Sent audio byte count does not match the recording. Speak again.")                                                                                                                  \
-    X(WB_VOICE_FINISH_FAILED, "语音结束确认发送失败", "Cannot send end-of-voice confirmation")                                                                                             \
-    X(WB_VOICE_CANCELLED, "本次语音已取消，指令未发送", "Voice cancelled. Request not sent.")                                                                                              \
     X(BOOK_BOOKMARK_LAYOUT_BUSY, "正文正在编排，请稍后添加书签", "Laying out text. Add the bookmark shortly.")                                                                             \
     X(BOOK_BOOKMARK_ADD_MEMORY, "内存不足，无法添加书签", "Not enough memory to add a bookmark")                                                                                           \
     X(BOOK_BOOKMARK_LOCATE_FAILED, "无法定位书签，请检查书籍是否发生变化",                                                                                                                 \
@@ -636,7 +471,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_LOG_PREPARING, "正在准备日志", "Preparing logs")                                                                                                                            \
     X(SETTINGS_LOG_SD_UNAVAILABLE, "SD卡不可用，请关闭虚拟U盘后重试", "SD unavailable. Disable USB disk and retry")                                                                        \
     X(SETTINGS_LOG_NO_MEMORY, "内存不足，请稍后重试", "Not enough memory. Please retry later")                                                                                             \
-    X(HOME_APP_TASK, "每日清单", "Tasks")                                                                                                                                                  \
     X(HOME_APP_BOOK, "阅读", "Books")                                                                                                                                                      \
     X(HOME_APP_WALLPAPER, "壁纸", "Walls")                                                                                                                                                 \
     X(HOME_APP_CLOUD, "传输", "Transfer")                                                                                                                                                  \
@@ -846,11 +680,8 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(QUICK_THEME_NIGHT, "黑夜", "Night") \
     X(SETTINGS_THEME_TITLE, "首页样式", "Home style")                                                                                                                                      \
     X(SETTINGS_THEME_PIXEL, "像素视界", "Pixel Vision")                                                                                                                                    \
-    X(HOME_PIXEL_TODAY, "今日事项", "Today")                                                                                                                                               \
-    X(HOME_PIXEL_PENDING, "未完成", "Pending")                                                                                                                                             \
     X(HOME_PIXEL_DAY_NOTE, "诸事皆宜", "A good day")                                                                                                                                       \
     X(HOME_PIXEL_READ, "阅读", "Read")                                                                                                                                                     \
-    X(HOME_PIXEL_NOTES, "便签", "Notes")                                                                                                                                                   \
     X(SETTINGS_THEME_WHITE, "纯白背景", "White background")                                                                                                                                               \
     X(SETTINGS_THEME_GRAY, "网点灰底", "Dotted gray")                                                                                                                                      \
     X(SETTINGS_THEME_BORDER, "黑色描边", "Black border")                                                                                                                                   \
@@ -1126,51 +957,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(COMMON_CANCEL, "取消", "Cancel")                                                                                                                                                     \
     X(COMMON_REMOVE, "删除", "Delete")                                                                                                                                                     \
     X(COMMON_SELECT_ALL, "全选", "Select all")                                                                                                                                             \
-    X(TASK_API_ERROR, "接口返回错误", "API error")                                                                                                                                         \
-    X(TASK_BATCH_COMPLETING, "批量完成中...", "Batch completing...")                                                                                                                       \
-    X(TASK_BATCH_FAIL, "批量操作失败", "Batch failed")                                                                                                                                     \
-    X(TASK_BATCH_REMOVING, "批量删除中...", "Deleting selected items...")                                                                                                                           \
-    X(TASK_BATCH_RESULT_FMT, "成功 %d，失败 %d", "%d ok, %d failed")                                                                                                                       \
-    X(TASK_BATCH_START_FAIL, "批量任务启动失败", "Failed to start batch")                                                                                                                  \
-    X(TASK_CHOOSE_ACTION, "选择操作", "Choose action")                                                                                                                                     \
-    X(TASK_COMPLETE, "完成", "Done")                                                                                                                                                       \
-    X(TASK_COMPLETED, "已完成", "Completed")                                                                                                                                               \
-    X(TASK_COMPLETED_N_FMT, "已完成 %d 项", "Completed %d")                                                                                                                                \
-    X(TASK_COMPLETE_FAIL, "完成失败", "Complete failed")                                                                                                                                   \
-    X(TASK_COMPLETE_START_FAIL, "完成任务启动失败", "Failed to start complete")                                                                                                            \
-    X(TASK_COMPLETE_TODO, "完成待办", "Complete")                                                                                                                                          \
-    X(TASK_COMPLETING, "完成中...", "Completing...")                                                                                                                                       \
-    X(TASK_CONNECTING_NET, "正在联网…", "Connecting…")                                                                                                                                     \
-    X(TASK_CONN_FAIL, "创建连接失败", "Connection failed")                                                                                                                                 \
-    X(TASK_DATA_FORMAT_ERR, "数据格式错误", "Bad data format")                                                                                                                             \
-    X(TASK_DELETED, "已删除", "Deleted")                                                                                                                                                   \
-    X(TASK_DELETE_FAIL, "删除失败", "Delete failed")                                                                                                                                       \
-    X(TASK_DELETE_START_FAIL, "删除任务启动失败", "Failed to start delete")                                                                                                                \
-    X(TASK_DELETE_TODO, "删除待办", "Delete")                                                                                                                                              \
-    X(TASK_DELETING, "删除中...", "Deleting...")                                                                                                                                           \
-    X(TASK_DONE_OK, "任务已完成", "Task completed")                                                                                                                                        \
-    X(TASK_EMPTY_DONE, "暂无已完成任务", "No completed tasks")                                                                                                                             \
-    X(TASK_EMPTY_TODO, "暂无待办", "No todos")                                                                                                                                             \
-    X(TASK_INVALID, "无效待办", "Invalid todo")                                                                                                                                            \
-    X(TASK_LOAD_FAIL, "加载失败", "Load failed")                                                                                                                                           \
-    X(TASK_NEED_WIFI_CFG, "请先完成配网", "Set up Wi-Fi first")                                                                                                                            \
-    X(TASK_NET_NOT_READY, "网络未就绪", "Network not ready")                                                                                                                               \
-    X(TASK_NO_COMPLETABLE, "没有可完成的待办", "Nothing to complete")                                                                                                                      \
-    X(TASK_NO_NETWORK, "无网络", "No network")                                                                                                                                             \
-    X(TASK_PARSE_FAIL, "响应解析失败", "Response parse failed")                                                                                                                            \
-    X(TASK_PLEASE_WAIT, "请稍候...", "Please wait...")                                                                                                                                     \
-    X(TASK_REFRESH, "刷新", "Refresh")                                                                                                                                                     \
-    X(TASK_REFRESHED, "已刷新", "Refreshed")                                                                                                                                               \
-    X(TASK_REFRESHING, "刷新中...", "Refreshing...")                                                                                                                                       \
-    X(TASK_REFRESH_START_FAIL, "刷新启动失败", "Failed to start refresh")                                                                                                                  \
-    X(TASK_REMOVED_N_FMT, "已删除 %d 项", "Deleted %d")                                                                                                                                    \
-    X(TASK_REQUEST_FAIL, "请求失败", "Request failed")                                                                                                                                     \
-    X(TASK_SELECTED_FMT, "已选 %d", "Selected %d")                                                                                                                                         \
-    X(TASK_SELECT_FIRST, "请先选择", "Select items first")                                                                                                                                 \
-    X(TASK_TAB_DONE, "已完成", "Done")                                                                                                                                                     \
-    X(TASK_TAB_TODO, "待办", "Todo")                                                                                                                                                       \
-    X(TASK_TITLE_DONE, "已完成", "Done")                                                                                                                                                   \
-    X(TASK_TITLE_TODO, "待办事项", "Schedule")                                                                                                                                             \
     X(CONNECTED_TO, "已连接 ", "Connected ")                                                                                                                                               \
     X(SETTINGS_NET_WIFI_CFG_HINT, "扫描附近 WiFi，选择后输入密码", "Scan nearby Wi-Fi and enter the password")                                                                             \
     X(SETTINGS_NET_REBOOT_COUNT_FMT, "%s\n%d 秒后重启…", "%s\nRebooting in %d s…")                                                                                                         \
@@ -1426,10 +1212,8 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(STANDBY_DATE_FMT, "%02d月%02d日", "%02d/%02d")                                                                                                                                       \
     X(STANDBY_DATE_PLACEHOLDER, "--月--日", "--/--")                                                                                                                                       \
     X(STANDBY_DECODE_FAIL, "解码失败", "Decode failed")                                                                                                                                    \
-    X(STANDBY_EMPTY_TODO, "暂无待办", "No todos")                                                                                                                                          \
     X(STANDBY_NO_DATA, "无数据", "No data")                                                                                                                                                \
     X(STANDBY_NO_NETWORK, "无网络", "No network")                                                                                                                                          \
-    X(STANDBY_NO_TODO_CACHE, "暂无清单缓存", "No task cache")                                                                                                                              \
     X(STANDBY_NO_WEATHER, "无天气", "No weather")                                                                                                                                          \
     X(STANDBY_PARSE_FAIL, "解析失败", "Parse failed")                                                                                                                                      \
     X(STANDBY_REQUEST_FAIL, "请求失败", "Request failed")                                                                                                                                  \
@@ -1622,8 +1406,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(ASSISTANT_HOW_CAN_I_HELP_YOU, "有什么可以帮你？", "How can I help you?") \
     X(COMMON_WIFI, "Wi-Fi", "Wi-Fi") \
     X(COMMON_CELLULAR_4G, "4G", "4G") \
-    X(COMMON_VCOM, "VCOM", "VCOM") \
-    X(WORKBUDDY_TITLE, "WorkBuddy", "WorkBuddy")
+    X(COMMON_VCOM, "VCOM", "VCOM")
 
 // 构建时导出，网页及协议文案不进入固件运行时语言指针表。
 #define LANG_EXTERNAL_LITERAL_LIST(X) \

@@ -5,18 +5,21 @@
 #include <lvgl.h>
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "assets/lang_config.h"
+#include "assets/lang_screen.h"
 #include "ui/apps/standby/standby_classic_priv.h"
-#include "ui/apps/standby/standby_classic_todos.h"
 #include "ui/apps/standby/standby_classic_ui.h"
 #include "ui/common/widgets/weather_view.h"
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/drawing/rendering/home_icon_source.h"
 #include "ui/common/drawing/ui_layout.h"
 #include "ui/common/drawing/ui_theme.h"
+#include "ui/common/widgets/screen_common.h"
+#include "ui/apps/standby/standby_screen.h"
+#include "ui/common/runtime/screen_common_nav.h"
+#include "ui/common/runtime/lvgl/ui_dispatch.h"
 
 bool StandbyClassic_alive = false;
 bool StandbyClassic_as_overlay = false;
-std::vector<TodoItem> StandbyClassic_todos;
 
 StandbyClassicUiState& StandbyClassic_State() {
     static StandbyClassicUiState s;
@@ -25,10 +28,6 @@ StandbyClassicUiState& StandbyClassic_State() {
 
 const lv_font_t* StandbyClassic_WeatherFont() {
     return UiFont(UiFontRole::Large);
-}
-
-const lv_font_t* StandbyClassic_TodoFont() {
-    return UiFont();
 }
 
 void StandbyClassic_RefreshDateOnce() {
@@ -98,6 +97,23 @@ void StandbyClassic_ApplyWeatherUi() {
     }
 }
 
+void StandbyClassic_OnHomeBtnClicked(lv_event_t* /*e*/) {
+    ESP_LOGI(TAG, "home btn -> home");
+    if (!ScreenLvAsyncUrgent(
+            [](void*) {
+                if (StandbyClassic_alive && StandbyClassic_as_overlay) {
+                    StandbyPresentation::Dismiss();
+                    return;
+                }
+                ESP_LOGI(TAG, "return home");
+                ScreenGoHome();
+            },
+            nullptr)) {
+        ESP_LOGW(TAG, "operation=home stage=enqueue result=full");
+        ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
+    }
+}
+
 void StandbyClassic_BuildUi(lv_obj_t* root) {
     lv_obj_set_style_bg_color(root, UiColorBackground(), 0);
     lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
@@ -105,7 +121,6 @@ void StandbyClassic_BuildUi(lv_obj_t* root) {
     lv_obj_set_style_border_width(root, 0, 0);
     lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
 
-    StandbyClassic_todos.clear();
 
     const lv_coord_t content_w = LV_HOR_RES - 2 * kSidePad;
     const lv_coord_t content_h = LV_VER_RES - kTopPad;
@@ -231,19 +246,6 @@ void StandbyClassic_BuildUi(lv_obj_t* root) {
     lv_obj_set_style_text_color(StandbyClassic_State().weather_temp, UiColorForeground(), 0);
     lv_obj_clear_flag(StandbyClassic_State().weather_temp, LV_OBJ_FLAG_CLICKABLE);
 
-    StandbyClassic_State().todo_host = lv_obj_create(center);
-    lv_obj_remove_style_all(StandbyClassic_State().todo_host);
-    lv_obj_set_width(StandbyClassic_State().todo_host, lv_pct(100));
-    lv_obj_set_height(StandbyClassic_State().todo_host, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(StandbyClassic_State().todo_host, LV_OPA_TRANSP, 0);
-    lv_obj_set_flex_flow(StandbyClassic_State().todo_host, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(StandbyClassic_State().todo_host, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(StandbyClassic_State().todo_host, kTodoGap, 0);
-    lv_obj_set_style_margin_bottom(StandbyClassic_State().todo_host, kSectionGap, 0);
-    lv_obj_clear_flag(StandbyClassic_State().todo_host, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(StandbyClassic_State().todo_host, LV_OBJ_FLAG_CLICKABLE);
-
     StandbyClassic_State().home_btn = lv_obj_create(center);
     lv_obj_remove_style_all(StandbyClassic_State().home_btn);
     lv_obj_set_size(StandbyClassic_State().home_btn, content_w, kHomeBtnH);
@@ -300,7 +302,6 @@ void StandbyClassic_StartOverlayRuntime() {
     WeatherView_AddListener(StandbyClassic_ApplyWeatherUi);
     StandbyClassic_RefreshDateOnce();
     StandbyClassic_ApplyWeatherUi();
-    StandbyClassic_ApplyTodosFromCache();
     WeatherView_RequestEnsure();
 }
 
@@ -329,6 +330,5 @@ void StandbyClassic_Teardown() {
     StandbyClassic_StopRuntime();
     StandbyClassic_alive = false;
     StandbyClassic_as_overlay = false;
-    StandbyClassic_todos.clear();
     StandbyClassic_State() = StandbyClassicUiState{};
 }

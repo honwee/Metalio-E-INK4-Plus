@@ -272,9 +272,6 @@ set(APP_SOURCE_GLOB_FLAGS)
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     set(APP_SOURCE_GLOB_FLAGS CONFIGURE_DEPENDS)
 endif()
-file(GLOB WORKBUDDY_SRCS ${APP_SOURCE_GLOB_FLAGS} "${CMAKE_CURRENT_SOURCE_DIR}/business/workbuddy/*.cc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/workbuddy/*.cc")
-
 file(GLOB APP_STORE_SRCS ${APP_SOURCE_GLOB_FLAGS} "${CMAKE_CURRENT_SOURCE_DIR}/business/app_store/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/app_store/*.cc")
 
@@ -354,7 +351,6 @@ file(GLOB FEATURE_SERVICE_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/business/bluetooth/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/cloud/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/weather/*.cc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/business/checklist/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/haptics/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/network/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/ime/*.cc"
@@ -457,7 +453,6 @@ idf_component_register(
 
         "business/conversation/vision/camera_vision.cc"
 
-        "ui/apps/checklist/checklist_screen.cc"
         "boards/common/audio/audio_codec.cc"
         "infra/audio/audio_service.cc"
         "infra/audio/audio_service_capture.cc"
@@ -475,7 +470,6 @@ idf_component_register(
         ${OTA_UI_SRCS}
         ${HOME_SCREEN_SRCS}
         ${APP_STORE_SRCS}
-        ${WORKBUDDY_SRCS}
         ${SETTINGS_SCREEN_SRCS}
         ${BLUETOOTH_SCREEN_SRCS}
         ${NETWORK_SCREEN_SRCS}
@@ -522,7 +516,6 @@ idf_component_register(
         "ui/apps/wallpaper"
         "ui/apps/standby"
         "ui/apps/update"
-        "ui/apps/checklist"
         ${BOARD_INCLUDE_DIRS}
     REQUIRES
         lvgl esp_partition fatfs nvs_flash esp_mmap_assets esp_lvgl_adapter

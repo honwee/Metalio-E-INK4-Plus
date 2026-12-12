@@ -13,7 +13,6 @@
 #include "sysmgmt/storage/user_config.h"
 #include "boards/common/storage/SdCardManager.hpp"
 #include "boards/common/storage/sd_log_writer.h"
-#include "business/checklist/checklist_service.h"
 #include "business/diagnostics/aging_test.h"
 #include "business/conversation/activation_polling.h"
 #include "business/conversation/assistant_chat_store.h"
@@ -246,7 +245,7 @@ bool Application::Start() try {
 
     SystemState::GetInstance().PublishDevice(kDeviceStateIdle);
     UiRestoreIdleStatus();
-    // Core readiness must not wait for optional weather/checklist HTTP requests.
+    // Core readiness must not wait for optional weather HTTP requests.
     SystemState::GetInstance().MarkReady();
     ESP_LOGI(TAG, "Boot core ready; activation polling and PTT enabled");
     FirmwareMemoryCheckpoint("boot-complete");
@@ -257,18 +256,6 @@ bool Application::Start() try {
     // 天气：每天开机拉一次，写入 NVS；当天后续走缓存
     WeatherEnsureCached();
     WeatherView_Refresh();
-    // 开机未连上：勿 EnsureNetworkReady 再空等（会硬占网续扫）
-    // 配网 SoftAP / 4G 未真正上网时 IsNetworkReady=false，一律跳过联网任务
-    if (board.IsNetworkReady() && !board.IsWifiConfigMode()) {
-        if (ApiHasHost()) {
-            ChecklistSyncCache();
-        } else {
-            ESP_LOGI(TAG, "skip boot checklist: cloud endpoints blank");
-        }
-    } else {
-        ESP_LOGW(TAG, "skip boot checklist: network not ready");
-    }
-
     ESP_LOGI(TAG, "Boot background warmup complete");
     startup.completed = true;
     return true;

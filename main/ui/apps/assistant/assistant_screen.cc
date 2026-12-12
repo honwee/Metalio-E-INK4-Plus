@@ -20,7 +20,6 @@
 #include "ui/apps/assistant/assistant_vk.h"
 #include "boards/common/board/board.h"
 #include "business/conversation/chat_cloud.h"
-#include "business/checklist/checklist_service.h"
 #include "business/yunxin_binding/yunxin_binding.h"
 #include "infra/diagnostics/firmware_memory.h"
 #include "ui/common/drawing/a2ui/a2ui.h"
@@ -106,7 +105,6 @@ void Assistant_OnAssistantLifecycle(lv_event_t* e) {
             Assistant_ApplyPttWave(false);
             return;
         }
-        ChecklistSubmit(ChecklistOperation::Refresh);
         ConversationController::GetInstance().StartSession(hold_through);
         Assistant_ApplyPttWave(Assistant_IsPttWaveWanted());
     } else if (code == LV_EVENT_SCREEN_UNLOADED) {

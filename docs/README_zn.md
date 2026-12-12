@@ -14,7 +14,6 @@
 - [书架搜索与词库](book-search_zn.md)
 - [系统字体与扩展字库](ui-font-extension_zn.md)
 - [BLE 翻页器](ble-pager_zn.md)
-- [WorkBuddy](../main/business/workbuddy/README.md)
 
 ## 开发与接口
 
@@ -28,7 +27,6 @@
 - [电量与充电](battery-soc-and-charge.md)
 - [低功耗策略](../main/sysmgmt/power/policy/README.md)
 - [板级低功耗与音频初始化](metalio-e-ink4-plus.md)
-- [WorkBuddy 音频与任务生命周期](../main/business/workbuddy/README.md#音频任务与待机)
 - [A2UI 渲染](../main/ui/common/drawing/a2ui/README.md)
 - [JPEG 图像实现](../main/infra/image/jpeg/README_zn.md)
 - [网点模拟灰色](epd-bayer-dither-gray.md)

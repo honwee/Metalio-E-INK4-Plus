@@ -18,9 +18,6 @@ extern const char yunxin_token[];                                  // 云信 Web
 extern const char cloudzao_dictionaries_url[];                     // 词表清单接口
 extern const char cloudzao_book_tools_url[];                       // 书籍/字体转换工具页
 extern const char cloudzao_path_asr_transcribe[];                  // ASR 转写上传
-extern const char cloudzao_path_checklist_items_all[];             // 全部待办
-extern const char cloudzao_path_checklist_item_prefix[];           // 待办项前缀
-extern const char cloudzao_path_checklist_item_complete_suffix[];  // 待办项完成后缀
 extern const char cloudzao_path_weather_latest[];                  // 实时天气
 extern const char cloudzao_path_device_settings_tts[];             // TTS 偏好
 extern const char cloudzao_push_resources_host[];                  // 推送资源 API 基址
@@ -30,14 +27,6 @@ extern const char cloudzao_reading_sync_url[];                     // 阅读进�
 extern const char cloudzao_vision_upload_host[];                   // 视觉上传基址
 extern const char cloudzao_path_vision_upload[];                   // 视觉上传路径
 
-extern const char cloudzao_workbuddy_host[];                         // WorkBuddy 服务配置
-extern const char cloudzao_path_workbuddy_authorization[];           // WorkBuddy 设备授权
-extern const char cloudzao_path_workbuddy_authorization_sessions[];  // WorkBuddy 扫码授权会话
-extern const char cloudzao_path_workbuddy_text_turn[];               // WorkBuddy 服务配置
-extern const char cloudzao_path_workbuddy_asr_stream[];              // WorkBuddy 服务配置
-extern const char cloudzao_path_workbuddy_local_messages[];          // WorkBuddy 服务配置
-extern const char cloudzao_path_workbuddy_local_status[];            // WorkBuddy 服务配置
-extern const char cloudzao_path_workbuddy_local_reply[];             // WorkBuddy 服务配置
 
 #ifdef __cplusplus
 }

@@ -42,7 +42,7 @@ static bool Has(BindingMask mask, BindingAction action) {
 }
 
 static bool IsAiPage() {
-    return ConversationPresentation::IsActive() || std::strcmp(VkKey_ActiveScreen(), "WorkBuddyScreen") == 0;
+    return ConversationPresentation::IsActive();
 }
 
 static void BeginBootGesture(BindingKey key) {

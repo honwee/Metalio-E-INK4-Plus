@@ -3,13 +3,11 @@
 
 enum class UiAppId : uint8_t {
     None, // 非内置应用入口
-    Checklist, // 待办
     Assistant, // 百问
     Book, // 阅读
     Wallpaper, // 壁纸
     Cloud, // 传输
     Settings, // 设置
-    WorkBuddy, // WorkBuddy
     Store, // 应用商店
     Phone, // 电话
 };

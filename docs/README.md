@@ -14,7 +14,6 @@ See the [project README](../README.md) for features/getting started and the [too
 - [Library search and dictionary](book-search.md)
 - [System fonts and extensions](ui-font-extension.md)
 - [BLE page turners](ble-pager.md)
-- [WorkBuddy](../main/business/workbuddy/README.en.md)
 
 ## Development and interfaces
 
@@ -28,7 +27,6 @@ See the [project README](../README.md) for features/getting started and the [too
 - [Battery and charging (Chinese)](battery-soc-and-charge.md)
 - [Power policy](../main/sysmgmt/power/policy/README.en.md)
 - [Board power and audio startup](metalio-e-ink4-plus.en.md)
-- [WorkBuddy audio and task lifecycle](../main/business/workbuddy/README.en.md#audio-tasks-and-standby)
 - [A2UI rendering](../main/ui/common/drawing/a2ui/README.md)
 - [JPEG implementation](../main/infra/image/jpeg/README.md)
 - [Dithered gray backgrounds (Chinese)](epd-bayer-dither-gray.md)

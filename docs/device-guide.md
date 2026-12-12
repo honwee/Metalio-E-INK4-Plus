@@ -30,7 +30,6 @@ See [library search](book-search.md), [system fonts and extensions](ui-font-exte
 
 Baiwen accepts voice and displays paginated replies; cloud checklists can be viewed on the device. Network access, device binding and service configuration are prerequisites for their cloud features. Camera tools require successful hardware detection and a configured vision service; restart detection after reconnecting hardware.
 
-WorkBuddy requires service support and the computer assistant online. Domestic variants expose it; International home screens omit it. See [WorkBuddy](../main/business/workbuddy/README.en.md) for binding, operations and limits.
 
 ## 4G calls
 

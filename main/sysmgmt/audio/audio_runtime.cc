@@ -7,8 +7,7 @@
 #include "sysmgmt/tasks/task_executor.h"
 
 static constexpr const char* TAG = "AudioRuntime";
-static constexpr uint32_t kNetworkClients =
-    static_cast<uint32_t>(AudioClient::Assistant) | static_cast<uint32_t>(AudioClient::WorkBuddy);
+static constexpr uint32_t kNetworkClients = static_cast<uint32_t>(AudioClient::Assistant);
 
 AudioRuntime& AudioRuntime::GetInstance() {
     static AudioRuntime instance;
