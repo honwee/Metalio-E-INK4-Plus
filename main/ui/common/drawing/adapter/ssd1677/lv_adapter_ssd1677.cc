@@ -64,7 +64,6 @@
 #include "ui/common/drawing/rendering/wallpaper_frame.h"
 #include "business/reader/book_reader_prefs.h"
 #include "sysmgmt/update/update_presentation.h"
-#include "ui/common/runtime/input/pager_key_handler.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/widgets/screen_frontlight.h"
 #include "ui/common/runtime/input/screen_gesture.h"
@@ -1996,7 +1995,6 @@ LvAdapterSsd1677::LvAdapterSsd1677(const esp_lcd_panel_handle_t panel, const esp
             EpdGetStats();
             // 按 470 v2.0.75 的 Tick 顺序领取输入和后台结果；此回调持有 UI 锁。
             VkKey_DrainTouch();
-            PagerKey_Drain();
             UiInputPoll();
             ScreenPollPendingWork();
             if (!StandbyPresentation::IsActive()) {

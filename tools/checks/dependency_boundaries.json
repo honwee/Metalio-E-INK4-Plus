@@ -6,9 +6,6 @@
         "boards/common/audio/bluetooth/bluetooth_audio.cc": [
           "sysmgmt/power/policy/power_policy.h"
         ],
-        "boards/common/bluetooth/ble_page_turner.cc": [
-          "sysmgmt/tasks/task_executor.h"
-        ],
         "boards/common/board/board.cc": [
           "ui/common/drawing/display.h"
         ],

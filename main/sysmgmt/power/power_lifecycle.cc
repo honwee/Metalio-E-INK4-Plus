@@ -14,7 +14,6 @@
 #include "power_lifecycle.h"
 #include "sysmgmt/power/standby_presentation.h"
 #include "infra/network/wifi_radio.h"
-#include "boards/common/bluetooth/ble_page_turner.h"
 #include "boards/common/board/board.h"
 #include "boards/common/board/dual_network_board.h"
 #include "boards/common/board/nt26_board.h"
@@ -226,7 +225,6 @@ void PowerLifecyclePrepareStandbyOverlay() {
 
 void PowerLifecyclePauseStandbyActivities() {
     UiPauseWallpaperDecode(true);
-    BlePageTurnerSetStandby(true);
     UiPauseStandbyApplications();
     // Stop the log producer before closing admission. Existing file handles and
     // the explicitly permitted standby decoder finish before SD is removed.
@@ -244,7 +242,6 @@ void PowerLifecycleResumeStandbyStorage() {
 void PowerLifecycleResumeStandbyActivities() {
     UiResumeStandbyCalibration();
     PowerPolicy::GetInstance().OnStandbyOverlayDismissed();
-    BlePageTurnerSetStandby(false);
     UiResumeStandbyApplications();
 
     // 清除待机前电量，待唤醒负载稳定 3s 后重新校准。

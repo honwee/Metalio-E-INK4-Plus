@@ -10,7 +10,6 @@
 #include <freertos/task.h>
 #include <iot_button.h>
 #include "boards/common/audio/bluetooth/bluetooth_audio.h"
-#include "boards/common/bluetooth/ble_page_turner.h"
 #include "boards/common/io/IOExpander.hpp"
 #include "boards/common/power/cx25601n/cx25601n.h"
 #include "boards/common/power/power_hw.h"
@@ -225,9 +224,6 @@ esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
 
     uart_wait_tx_idle_polling(static_cast<uart_port_t>(CONFIG_ESP_CONSOLE_UART_NUM));
     #endif
-    if (!BlePageTurnerPrepareSleep()) {
-        return ESP_ERR_INVALID_STATE;
-    }
     EpdRstHoldForLightSleep();
 
     cx25601n_vreg_suspend_for_sleep();

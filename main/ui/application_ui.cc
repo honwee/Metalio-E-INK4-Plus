@@ -20,8 +20,6 @@
 #include "business/conversation/conversation_presentation.h"
 #include "ui/apps/settings/settings_test/settings_test_screens.h"
 #include "boards/common/board/board.h"
-#include "boards/common/bluetooth/ble_page_turner.h"
-#include "ui/common/runtime/input/pager_key_handler.h"
 #include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/apps/book/book_nav.h"
@@ -191,7 +189,6 @@ void UiLoadApplicationPreferences() {
     HapticIsEnabled();
     Wallpaper_HydrateFromNvsNow();
     BookHomeSnapshotHydrateFromNvs();
-    BlePageTurnerInit(PagerKey_Receive);
 }
 
 void UiRollbackPowerOff() {

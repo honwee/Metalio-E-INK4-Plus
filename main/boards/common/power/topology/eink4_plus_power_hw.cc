@@ -12,7 +12,6 @@
 #include <freertos/task.h>
 #include "boards/common/audio/bluetooth/bluetooth_audio.h"
 #include "boards/common/audio/bluetooth/simple_uart.hpp"
-#include "boards/common/bluetooth/ble_page_turner.h"
 #include "boards/common/bus/flash_access.h"
 #include "boards/common/display/epdiy/panel/epd_board_adapter.h"
 #include "boards/common/display/frontlight.h"
@@ -297,9 +296,6 @@ esp_err_t power_hw_power_off_pulse() {
 esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
     // No timeout may force power removal with live files or boot hardware work.
     if (!SdAccessIsQuiescing() || !SdAccessIsIdle() || power_hw_sleep_cancelled()) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (!BlePageTurnerPrepareSleep()) {
         return ESP_ERR_INVALID_STATE;
     }
     SdAccessTransition transition;

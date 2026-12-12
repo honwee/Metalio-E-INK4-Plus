@@ -527,51 +527,8 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_TAB_FRONTLIGHT, "前光", "Frontlight")                                                                                                                                           \
     X(SETTINGS_TAB_CONVERSATION, "对话", "Chat")                                                                                                                                           \
     X(SETTINGS_TAB_BLUETOOTH, "蓝牙", "Bluetooth")                                                                                                                                         \
-    X(SETTINGS_PAGER, "翻页器", "Page turner")                                                                                                                                             \
-    X(PAGER_SCANNING_SHORT, "正在扫描附近设备…", "Scanning nearby devices…")                                                                                                               \
-    X(PAGER_SAVING, "正在保存…", "Saving…")                                                                                                                                                \
-    X(PAGER_AUTO, "自动连接翻页器", "Auto-connect page turner")                                                                                                                            \
-    X(PAGER_AUTO_HINT, "自动寻找附近翻页器，未找到时自动关闭",                                                                                                       \
-      "Find nearby page turners automatically. Turns off if none is found.")                                                                                   \
-    X(PAGER_AUTO_TIMEOUT, "无可用连接，自动连接已关闭。", "No available connection. Auto-connect is off.")                                                                                 \
-    X(PAGER_CURRENT, "当前连接", "Current connection")                                                                                                                                     \
-    X(PAGER_NEARBY, "附近可用", "Nearby")                                                                                                                                                  \
-    X(PAGER_AWAY, "不在附近", "Not nearby")                                                                                                                                                \
-    X(PAGER_CONNECTED_TAG, "已连接", "Connected")                                                                                                                                          \
-    X(PAGER_CONNECTING_TAG, "连接中", "Connecting")                                                                                                                                        \
-    X(PAGER_FAILED_TAG, "连接失败", "Failed")                                                                                                                                              \
-    X(PAGER_NOT_NEARBY, "设备不在附近，请重新打开设备管理", "Device not nearby. Reopen Devices to scan again.")                                                                                         \
-    X(PAGER_SAVED_FMT, "已保存设备（%d）", "Saved devices (%d)")                                                                                                                           \
-    X(PAGER_UNSAVED_FMT, "附近未保存（%d）", "Nearby, not saved (%d)")                                                                                                                     \
-    X(PAGER_NO_UNSAVED, "附近没有未保存的翻页器", "No new page turners nearby")                                                                                                            \
-    X(PAGER_LEARNING_FMT, "正在设置：%s", "Setting up: %s")                                                                                                                                \
-    X(SETTINGS_PAGER_MANAGE, "设备管理", "Devices")                                                                                                                                        \
-    X(SETTINGS_PAGER_CUSTOMIZE, "按键自定义", "Button mapping")                                                                                                                            \
-    X(SETTINGS_PAGER_NO_SAVED, "尚无已保存设备，点击附近翻页器连接后将自动保存。",                                                                                                         \
-      "No saved devices. Connect a nearby page turner to save it.")                                                                                                                        \
     X(SETTINGS_PAGER_CONNECT, "连接", "Connect")                                                                                                                                           \
-    X(SETTINGS_PAGER_FORGET, "忘记设备", "Forget device")                                                                                                                                  \
-    X(SETTINGS_PAGER_FORGET_HINT, "忘记后将清除该设备的配对信息和按键设置。",                                                                                                              \
-      "Forgetting this device removes its pairing information and button mappings.")                                                                                                       \
-    X(SETTINGS_PAGER_PREVIOUS, "上一页", "Previous page")                                                                                                                                  \
-    X(SETTINGS_PAGER_NEXT, "下一页", "Next page")                                                                                                                                          \
-    X(SETTINGS_PAGER_NEED_CONNECTION, "请先在设备管理中连接翻页器", "Connect a page turner in Devices first.")                                                                             \
-    X(SETTINGS_PAGER_BINDING, "%s%s按键 %c", "%s%sButton %c")                                                                                                                              \
-    X(SETTINGS_PAGER_UNSET, "未设置", "Not set")                                                                                                                                           \
-    X(SETTINGS_PAGER_PAGE_HINT, "默认 A 上一页、B 下一页\n无需学习即可使用。",                                                                                                             \
-      "Defaults: A previous, B next.\nLearning is optional.")                                                                                                                              \
-    X(SETTINGS_PAGER_PRESS, "请短按一次目标按键", "Tap the button you want to use.")                                                                                                       \
-    X(SETTINGS_PAGER_RELEARN, "重新学习", "Learn again")                                                                                                                                   \
-    X(SETTINGS_PAGER_CLEAR, "清除绑定", "Clear mapping")                                                                                                                                   \
     X(SETTINGS_PAGER_SAVE, "保存", "Save")                                                                                                                                                 \
-    X(SETTINGS_PAGER_SAVE_ERROR, "操作失败，请重试", "Operation failed. Try again.")                                                                                                       \
-    X(SETTINGS_PAGER_LEARNED, "已识别：按键 %c\n用于：%s%s", "Detected: button %c\nAction: %s%s")                                                                                          \
-    X(SETTINGS_PAGER_REPLACE_HINT, "\n此按键原有的翻页绑定将被替换。",                                                                                                                     \
-      "\nThis replaces the other page-turn mapping for this button.")                                                                                                                      \
-    X(SETTINGS_PAGER_TIMEOUT, "未识别到按键，请重新学习", "No button detected. Try learning again.")                                                                                       \
-    X(SETTINGS_PAGER_DISCONNECT, "断开连接", "Disconnect")                                                                                                                                 \
-    X(SETTINGS_PAGER_STARTING, "正在启用蓝牙…", "Starting Bluetooth…")                                                                                                                     \
-    X(SETTINGS_PAGER_EMPTY, "未找到翻页器，请开启后重新扫描", "No page turner found. Turn it on and scan again.")                                                                          \
     X(SETTINGS_TAB_DATETIME, "日期与时间", "Date & Time")                                                                                                                                  \
     X(SETTINGS_DATETIME_AUTO_TIME, "自动校准时间", "Automatic date & time")                                                                                                                \
     X(SETTINGS_DATETIME_AUTO_TIME_HINT, "设备可通过网络自动校准日期与时间", "The device can set the date and time automatically over the network")                                         \
@@ -1225,7 +1182,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_4G_SIGNAL, "信号", "Signal") \
     X(SETTINGS_WI_FI_SIGNAL, "Wi-Fi 信号", "Wi-Fi signal") \
     X(SETTINGS_NETWORK_INFORMATION, "网络信息", "Network information") \
-    X(SETTINGS_PAGE_TURNER_SETTINGS, "翻页器设置", "Page turner settings") \
     X(SETTINGS_D_MIN, "%d 分钟", "%d min") \
     X(SETTINGS_ENGLISH, "简体中文", "English") \
     X(SETTINGS_CONNECTIONS, "连接", "Connections") \

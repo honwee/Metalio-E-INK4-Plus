@@ -10,7 +10,6 @@
 #include "ui/common/drawing/adapter/epd_refresh.h"
 #include "boards/common/display/frontlight.h"
 #include "boards/common/board/board.h"
-#include "boards/common/bluetooth/ble_page_turner.h"
 #include "boards/common/storage/sd_log_writer.h"
 #include "business/bluetooth/bluetooth_control.h"
 #include "business/network/network_settings.h"
@@ -64,7 +63,7 @@ enum class SettingsTab : int {
     kFrontlight = 5,
     kConversation = 6,
     kBluetooth = 7,
-    kPager = 12,  // BLE 翻页器
+    // 12 原为 BLE 翻页器（已移除），数值保留不复用
     kKeys = 13,   // 按键与手势
     kDateTime = 11,  // 日期与时间
     kTest = 8,
@@ -100,7 +99,6 @@ static constexpr SettingsTabEntry kTabs[] = {
     {SettingsTab::kFrontlight, &LangString_SETTINGS_TAB_FRONTLIGHT, SettingsFrontlightTab_Build, SettingsFrontlightTab_Reset},
     {SettingsTab::kConversation, &LangString_SETTINGS_TAB_CONVERSATION, SettingsConversationTab_Build, SettingsConversationTab_Reset},
     {SettingsTab::kBluetooth, &LangString_SETTINGS_TAB_BLUETOOTH, BluetoothScreen::BuildInto, BluetoothScreen::ResetUi},
-    {SettingsTab::kPager, &LangString_SETTINGS_PAGER, SettingsPagerTab_Build, SettingsPagerTab_Reset},
     {SettingsTab::kKeys, &s_keys_tab_name, SettingsKeysBuild, nullptr},
     {SettingsTab::kDateTime, &LangString_SETTINGS_TAB_DATETIME, SettingsDateTimeTab_Build, SettingsDateTimeTab_Reset},
     {SettingsTab::kTest, &LangString_SETTINGS_TAB_TEST, SettingsTestTab_Build, nullptr},
@@ -192,9 +190,6 @@ static ScreenFactory FactoryForTab(SettingsTab id) {
     if (id == SettingsTab::kKeys) {
         return SettingsScreen::CreateKeys;
     }
-    if (id == SettingsTab::kPager) {
-        return SettingsScreen::CreatePager;
-    }
     if (id == SettingsTab::kBluetooth) {
         return SettingsScreen::CreateBluetooth;
     }
@@ -285,7 +280,6 @@ static const char* TabIcon(SettingsTab id) {
         case SettingsTab::kWifi: return FONT_AWESOME_WIFI;
         case SettingsTab::kBluetooth: return FONT_AWESOME_BLUETOOTH;
         case SettingsTab::kCellular: return FONT_AWESOME_SIGNAL;
-        case SettingsTab::kPager: return FONT_AWESOME_GAMEPAD;
         case SettingsTab::kTheme: return FONT_AWESOME_IMAGE;
         case SettingsTab::kFont: return "T";
         case SettingsTab::kFrontlight: return FONT_AWESOME_BRIGHTNESS;
@@ -378,12 +372,6 @@ static void CreateHomeRow(lv_obj_t* parent, SettingsTab id) {
             std::snprintf(summary, sizeof(summary), "%s", text);
             break;
         }
-        case SettingsTab::kPager: {
-            const auto pager = BlePageTurnerGetSnapshot();
-            std::snprintf(summary, sizeof(summary), "%s", pager.state == BlePageTurnerState::kConnected
-                ? BlePageTurnerModelName(pager.target_model) : LangString_SETTINGS_NOT_CONNECTED);
-            break;
-        }
         case SettingsTab::kTheme: {
             const char* names[] = {LangString_SETTINGS_THEME_WHITE, LangString_SETTINGS_THEME_GRAY,
                 LangString_SETTINGS_THEME_BORDER, LangString_SETTINGS_THEME_SLASH, LangString_SETTINGS_THEME_PIXEL};
@@ -450,7 +438,7 @@ static void ShowHome() {
     lv_obj_add_flag(s_ui.back, LV_OBJ_FLAG_HIDDEN);
     SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_CONNECTIONS);
     auto* connections = SettingsCreateListGroup(s_ui.content_page);
-    for (auto id : {SettingsTab::kWifi, SettingsTab::kBluetooth, SettingsTab::kCellular, SettingsTab::kPager}) {
+    for (auto id : {SettingsTab::kWifi, SettingsTab::kBluetooth, SettingsTab::kCellular}) {
         CreateHomeRow(connections, id);
     }
     SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_DISPLAY);
@@ -650,11 +638,6 @@ lv_obj_t* SettingsScreen::Create() {
 
 lv_obj_t* SettingsScreen::CreateNetwork() {
     s_pending_tab = SettingsTab::kWifi;
-    return CreateInternal();
-}
-
-lv_obj_t* SettingsScreen::CreatePager() {
-    s_pending_tab = SettingsTab::kPager;
     return CreateInternal();
 }
 

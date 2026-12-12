@@ -11,9 +11,6 @@ public:
     /** @brief 创建设置→网络子页入口 */
     static lv_obj_t* CreateNetwork();
 
-    /** @brief 创建设置→翻页器子页入口 */
-    static lv_obj_t* CreatePager();
-
     /** @brief 创建设置→蓝牙子页入口 */
     static lv_obj_t* CreateBluetooth();
 

@@ -20,7 +20,6 @@
 #include "config.h"
 #include "assets/lang_config.h"
 #include "boards/common/bus/flash_access.h"
-#include "boards/common/bluetooth/ble_page_turner.h"
 #include "boards/common/storage/sd_access.h"
 #include "business/reader/book_reader_prefs.h"
 #include "business/reader/book_home_snapshot.h"
@@ -39,10 +38,10 @@ static constexpr size_t kInternalWorkingBytes = 4 * 1024; // 文件与 NVS 操�
 static constexpr uint8_t kResetFilesPending = 3; // 系统配置与阅读摘要的待恢复位
 static constexpr uint8_t kResetNvsPending = 4; // 本机默认值尚未完整提交
 enum class ConfigKind {
-    Integer, // NVS i32；pager 开关沿用 u8
+    Integer, // NVS i32
     Boolean, // JSON 布尔值，对应 NVS u8
     String, // UTF-8 字符串
-    Bytes, // NVS blob 的原始字节数组
+    Bytes, // NVS blob 的原始字节数组（原 BLE 翻页器绑定表使用，现无字段）
 };
 enum class ConfigScope {
     Shared, // 系统共享配置
@@ -127,8 +126,6 @@ static const ConfigField kFields[] = {
     CFG_INT("network", "cell_enabled", 1, 0, 1),
     CFG_INT("network", "sim_slot", 0, 0, 1),
     CFG_INT("network", "hardware", -1, -1, 1),
-    CFG_INT("pager", "enabled", 0, 0, 1),
-    {"pager", "devices", ConfigKind::Bytes, ConfigScope::Shared, 0, 0, 1 + kBlePageTurnerMaxDevices * 10},
     CFG_TEXT("wallpaper", "shutdown", "", SD_FILE_NAME_MAX_BYTES),
     CFG_TEXT("wallpaper", "standby", "", SD_FILE_NAME_MAX_BYTES),
     CFG_TEXT("wallpaper", "reading", "", SD_FILE_NAME_MAX_BYTES),
@@ -317,7 +314,7 @@ static bool ValidValue(const ConfigField& field, const cJSON* value) {
             }
             bytes.push_back(item->valueint);
         }
-        return BlePageTurnerProfilesValid(bytes.data(), bytes.size());
+        return true;
     }
     if (field.kind == ConfigKind::String) {
         if (!cJSON_IsString(value) || (field.maximum > 0 && std::strlen(value->valuestring) > static_cast<size_t>(field.maximum))) {
@@ -546,11 +543,11 @@ static cJSON* NvsValue(const ConfigField& field, ConfigNvsBatch& batch) {
         } else if (error == ESP_OK) {
             error = ESP_ERR_NVS_TYPE_MISMATCH;
         }
-    } else if (field.kind == ConfigKind::Boolean || !std::strcmp(field.ns, "pager")) {
+    } else if (field.kind == ConfigKind::Boolean) {
         uint8_t number = 0;
         error = nvs_get_u8(handle, field.key, &number);
         if (error == ESP_OK) {
-            value = field.kind == ConfigKind::Boolean ? cJSON_CreateBool(number) : cJSON_CreateNumber(number);
+            value = cJSON_CreateBool(number);
         }
     } else {
         int32_t number = 0;
@@ -623,8 +620,8 @@ static bool StoreNvs(const ConfigField& field, const cJSON* value, ConfigNvsBatc
                 bytes.push_back(item->valueint);
             }
             error = nvs_set_blob(batch.handle, field.key, bytes.data(), bytes.size());
-        } else if (field.kind == ConfigKind::Boolean || !std::strcmp(field.ns, "pager")) {
-            error = nvs_set_u8(batch.handle, field.key, field.kind == ConfigKind::Boolean ? cJSON_IsTrue(value) : value->valueint);
+        } else if (field.kind == ConfigKind::Boolean) {
+            error = nvs_set_u8(batch.handle, field.key, cJSON_IsTrue(value));
         } else {
             error = nvs_set_i32(batch.handle, field.key, value->valueint);
         }

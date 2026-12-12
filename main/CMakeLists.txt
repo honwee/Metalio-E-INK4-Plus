@@ -20,7 +20,6 @@ endif()
 set(BOARD_COMMON_SRCS
     "boards/common/audio/bluetooth/bt_audio_codec.cc"
     "boards/common/audio/bluetooth/bluetooth_audio.cc"
-    "boards/common/bluetooth/ble_page_turner.cc"
     "boards/common/board/board.cc"
     "boards/common/board/dual_network_board.cc"
     "boards/common/board/nt26_board.cc"
@@ -53,7 +52,6 @@ set(BOARD_COMMON_SRCS
 
 set(BOARD_INCLUDE_DIRS
     "boards/common/audio/bluetooth"
-    "boards/common/bluetooth"
     "boards/common/board"
     "boards/common/bus"
     "boards/common/bus/i2c"
@@ -279,7 +277,6 @@ file(GLOB HOME_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
 
 # Settings sources include manual log upload and its UI.
 file(GLOB SETTINGS_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
-    "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/pager/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/settings_test/*.cc"
 )

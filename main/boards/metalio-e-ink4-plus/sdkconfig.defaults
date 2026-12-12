@@ -60,7 +60,7 @@ CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 # CONFIG_ESP_WIFI_RX_IRAM_OPT is not set
 # CONFIG_ESP_WIFI_EXTRA_IRAM_OPT is not set
 
-# BLE 翻页器使用单连接。
+# NimBLE 单连接（BLE 翻页器已移除，现仅 Muse 蓝牙配对使用外设角色）。
 CONFIG_BT_CTRL_TASK_STACK_SIZE=2048
 CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=3072
 CONFIG_BT_NIMBLE_GATT_MAX_PROCS=2
@@ -68,7 +68,7 @@ CONFIG_BT_NIMBLE_LL_CFG_FEAT_LE_2M_PHY=y
 CONFIG_BT_NIMBLE_LL_CFG_FEAT_LE_CODED_PHY=y
 # Muse 蓝牙配对（components/muse_pair）：手机一次写入最多 MTU-3 = 253 字节，一条 provision_v2
 # 约 3.5 KB、分十几次连续写入（Android 可能不等应答），设备的应答也按 253 字节一块发通知。
-# 每种缓冲 3 块只够翻页器的小报文，调到 8 块；NimBLE 的内存在外部 RAM（上面的 EXTERNAL），
+# 每种缓冲 3 块只够小报文，调到 8 块；NimBLE 的内存在外部 RAM（上面的 EXTERNAL），
 # 只在协议栈运行期间占用，约多 3.5 KB。
 CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=8
 CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=8

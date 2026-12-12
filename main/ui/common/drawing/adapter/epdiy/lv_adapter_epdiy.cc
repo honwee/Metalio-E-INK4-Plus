@@ -61,7 +61,6 @@
 #include "infra/image/image_geometry.h"
 #include "infra/image/image_decode.h"
 #include "business/wallpaper/wallpaper_active.h"
-#include "ui/common/runtime/input/pager_key_handler.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/runtime/screen_common_nav.h"
@@ -780,7 +779,6 @@ void LvAdapterEpdiy::Tick() {
         const int64_t round_start = esp_timer_get_time();
         if (!powering_off_) {
             VkKey_DrainTouch();
-            PagerKey_Drain();
             UiInputPoll();
             if (touch_input_has_pending_edges()) {
                 for (auto* input = lv_indev_get_next(nullptr); input; input = lv_indev_get_next(input)) {

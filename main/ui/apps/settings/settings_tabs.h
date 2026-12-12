@@ -26,12 +26,6 @@ void SettingsLogTab_Build(lv_obj_t* page);
 /** @brief 重置日志页；若在上传则中断并拆全屏进度 */
 void SettingsLogTab_Reset();
 
-/** @brief 构建系统设置中的翻页器页面 */
-void SettingsPagerTab_Build(lv_obj_t* page);
-
-/** @brief 释放翻页器页面的 UI 引用，保留已建立的 BLE 连接 */
-void SettingsPagerTab_Reset();
-
 /** @brief 构建设置→电源页（空闲降频、保网、待机、自动关机及充电电流） */
 void SettingsPowerTab_Build(lv_obj_t* page);
 
