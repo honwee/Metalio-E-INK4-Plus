@@ -73,3 +73,4 @@ tools/elf_app/imaging/icon.pbm
 !components/noise_core
 !components/secure_random
 !components/mg_link_setup
+!components/muse_pair

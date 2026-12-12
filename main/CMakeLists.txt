@@ -526,7 +526,7 @@ idf_component_register(
     PRIV_REQUIRES
         esp_driver_usb_serial_jtag
         bt elf_loader minimp3 espressif__zlib espressif__freetype espressif__esp_new_jpeg
-        esp-wifi-connect esp-ml307 espressif__cjson noise_core secure_random muse_link 78__esp-opus-encoder 78__esp-opus
+        esp-wifi-connect esp-ml307 espressif__cjson noise_core secure_random muse_link muse_pair 78__esp-opus-encoder 78__esp-opus
 )
 
 idf_component_get_property(_wifi_connect_lib esp-wifi-connect COMPONENT_LIB)

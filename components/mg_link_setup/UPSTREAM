@@ -1,0 +1,22 @@
+muse-gadget-sdk（Apache-2.0）
+commit 6a1630e38ee1444b648beea70b02a2ef10bc9ac1（2026-12-11）
+
+原样拷贝、未作修改的文件（上游路径 -> 本目录）：
+  xplat/mg_link_setup/include/mg_link_setup.h    -> include/
+  xplat/mg_link_setup/include/mg_token_proof.h   -> include/
+  xplat/mg_link_setup/include/mgls_config.h      -> include/
+  xplat/mg_link_setup/include/mgls_crypto.h      -> include/
+  xplat/mg_link_setup/src/mg_link_setup.c        -> src/
+  xplat/mg_link_setup/src/mg_token_proof.c       -> src/
+  xplat/mg_link_setup/src/mgls_util.c            -> src/
+  xplat/mg_link_setup/src/mgls_util.h            -> src/
+  xplat/mg_link_setup/src/crypto/mgls_crypto_psa.c -> src/crypto/
+  protocols/mgcommands.h                         -> protocols/
+  LICENSE                                        -> LICENSE
+
+没有拷贝：mgls_store.*（凭据由宿主自己落盘）、内置加密后端
+mgls_crypto_builtin.c / mgls_uecc.c 与 third_party/micro-ecc（固件用 PSA 后端）、
+tests/、tools/。主机自测（components/muse_pair/host_test）直接引用 SDK 检出目录里的
+内置加密后端。
+
+本目录新增的只有 CMakeLists.txt 和本文件。更新上游时整文件覆盖，不要在这里改源码。

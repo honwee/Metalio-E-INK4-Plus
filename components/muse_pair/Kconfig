@@ -1,0 +1,21 @@
+menu "Muse Pair"
+
+    config MUSE_PAIR_CORE_LOG
+        bool "配对核心的日志"
+        default y
+        help
+            打开时配对核心（mg_link_setup）每一步打一行英文日志，经 ESP_LOGI 输出，
+            标签 muse_pair。日志里永远不含 token 或密钥（只有长度）。
+            关闭可省约 3 KB 固件体积。
+
+    config MUSE_PAIR_BENCH
+        bool "BENCH ONLY: 允许模拟确认（muse_pair_simulated_press）"
+        default n
+        help
+            仅台架测试用，默认关闭，发布固件必须保持关闭。
+
+            打开后编译进 muse_pair_simulated_press()，可以不碰设备就确认配对，
+            供串口调试通道做无人值守测试。任何能调用到它的通道都等于绕过了
+            「在设备上确认」这一步。打开时上游核心按非发布构建编译（MGLS_RELEASE=0）。
+
+endmenu
