@@ -1,0 +1,13 @@
+menu "Muse Link"
+
+    config MUSE_LINK_DEV_INSECURE
+        bool "DEV ONLY: allow plaintext http:// and ws:// Muse endpoints"
+        default n
+        help
+            仅调试用，默认关闭，发布固件必须保持关闭。
+
+            打开后 muse_link 接受 http:// 的 api_url 和 ws:// 的 noise_host，
+            用来连局域网里的假服务（tools/muse/fake_vm.py）。此时设备 token
+            会以明文在网络上传输。
+
+endmenu

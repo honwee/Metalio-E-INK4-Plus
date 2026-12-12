@@ -1,0 +1,804 @@
+/*
+ * 一次会话的实现，见 ml_session.h。
+ * 协议参考 muse-gadget-sdk（Apache-2.0）：linux/src/musegadget/link_client.py
+ *（LinkSession：握手、控制流、_handle、_invoke、_request）与
+ * esp32/main/noise_control.cpp（心跳、保活 ping、静默重连）。独立实现。
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#include "ml_session.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <new>
+
+#include <xplat/noise/core/ClientSession.h>
+
+#include "cJSON.h"
+#include "ml_ws.h"
+
+using musegadgets::noise::core::ApplicationRequestView;
+using musegadgets::noise::core::BodyChunkView;
+using musegadgets::noise::core::ByteSpan;
+using musegadgets::noise::core::ClientSession;
+using musegadgets::noise::core::ClientSessionInboundResult;
+using musegadgets::noise::core::ConstByteSpan;
+using musegadgets::noise::core::HeaderView;
+using musegadgets::noise::core::InboundFrameStatus;
+using musegadgets::noise::core::ResetCode;
+using musegadgets::noise::core::ResetView;
+using musegadgets::noise::core::ServiceFrameKind;
+using musegadgets::noise::core::ServiceFrameView;
+using musegadgets::noise::core::ServiceType;
+using musegadgets::noise::core::Span;
+using musegadgets::noise::core::StringView;
+
+// handler 写结果用的对象（对外是不透明类型）。
+struct muse_link_reply {
+  bool done = false;
+  bool ok = false;
+  cJSON* payload = nullptr;
+  std::string error;
+  uint32_t timeout_ms = 0;
+};
+
+extern "C" void muse_link_reply_ok(muse_link_reply_t* reply, const char* payload_json) {
+  if (!reply || reply->done) return;
+  reply->done = true;
+  reply->payload = payload_json && *payload_json ? cJSON_Parse(payload_json) : cJSON_CreateObject();
+  reply->ok = reply->payload != nullptr;
+  if (!reply->ok) reply->error = "command returned a payload that is not JSON";
+}
+
+extern "C" void muse_link_reply_error(muse_link_reply_t* reply, const char* message) {
+  if (!reply || reply->done) return;
+  reply->done = true;
+  reply->ok = false;
+  reply->error = message && *message ? message : "command failed";
+}
+
+extern "C" uint32_t muse_link_reply_timeout_ms(const muse_link_reply_t* reply) {
+  return reply ? reply->timeout_ms : 0;
+}
+
+namespace ml {
+
+void RequestSlot::EndSession() {
+  std::lock_guard<std::mutex> lock(mu);
+  ready = false;
+  if (state == kPending || state == kWaiting) Finish(MUSE_LINK_ERR_NOT_CONNECTED);
+  if (state == kCancel) state = kIdle;
+}
+
+namespace {
+
+constexpr int64_t kControlStream = 1;
+constexpr int64_t kRequestStreamBase = 16;
+constexpr char kNoisePath[] = "/v1/noise";
+constexpr char kControlPath[] = "/api/gadget/control";
+constexpr char kAppId[] = "musegadget";
+
+class Session {
+ public:
+  Session(Platform& p, const SessionParams& sp) : p_(p), sp_(sp), ns_(p.Crypto()) {}
+  ~Session() {
+    delete conn_;
+    p_.FreeBig(tx_);
+    p_.FreeBig(out_svc_);
+    p_.FreeBig(out_env_);
+    p_.FreeBig(chunk_);
+    p_.FreeBig(rx_);
+    p_.FreeBig(msg_);
+    p_.FreeBig(plain_);
+    p_.FreeBig(reasm_);
+  }
+
+  SessionResult Run() {
+    SessionResult result;
+    result.outcome = RunInner();
+    sp_.slot->EndSession();
+    if (registered_at_) result.registered_ms = p_.NowMs() - registered_at_;
+    return result;
+  }
+
+ private:
+  enum class Rx : uint8_t { kEvent, kTimeout, kDead };
+
+  static uint8_t* Big(Platform& p, size_t n) { return static_cast<uint8_t*>(p.AllocBig(n)); }
+
+  bool Alloc() {
+    tx_ = Big(p_, kWsMaxHeader + kOutScratch + 64);
+    out_svc_ = Big(p_, kOutScratch);
+    out_env_ = Big(p_, kOutScratch);
+    chunk_ = Big(p_, kBodyChunkMax);
+    rx_ = Big(p_, kRxRaw);
+    msg_ = Big(p_, kWsMessageMax);
+    plain_ = Big(p_, kWsMessageMax);
+    reasm_ = Big(p_, kReassemblyMax);
+    return tx_ && out_svc_ && out_env_ && chunk_ && rx_ && msg_ && plain_ && reasm_;
+  }
+
+  uint8_t* TxPayload() { return tx_ + kWsMaxHeader; }
+  static constexpr size_t kTxPayloadCap = kOutScratch + 64;
+
+  // ---- WebSocket 收发 --------------------------------------------------------
+
+  // payload 必须指向 TxPayload()（前面留有帧头的位置）。客户端帧一律加掩码。
+  bool WsSend(uint8_t opcode, size_t len) {
+    uint8_t mask[4];
+    p_.Random(mask, sizeof(mask));
+    uint8_t hdr[kWsMaxHeader];
+    size_t hlen = WsEncodeHeader(opcode, len, mask, hdr);
+    uint8_t* frame = TxPayload() - hlen;
+    std::memcpy(frame, hdr, hlen);
+    WsMask(TxPayload(), len, mask);
+    if (!conn_->WriteAll(frame, hlen + len)) {
+      ML_LOGW("send failed");
+      return false;
+    }
+    last_tx_ = p_.NowMs();
+    return true;
+  }
+
+  // 取下一个 WebSocket 事件。ping 在这里应答；文本帧忽略；close/协议错误返回 kDead。
+  Rx Next(int timeout_ms, WsEvent& ev) {
+    for (;;) {
+      if (rx_pos_ < rx_len_) {
+        rx_pos_ += dec_.Feed(rx_ + rx_pos_, rx_len_ - rx_pos_, ev);
+        switch (ev.kind) {
+          case WsEvent::kNone:
+          case WsEvent::kText:
+            continue;
+          case WsEvent::kPing:
+            std::memcpy(TxPayload(), dec_.control(), ev.size);
+            if (!WsSend(kWsPong, ev.size)) return Rx::kDead;
+            return Rx::kEvent;
+          case WsEvent::kClose:
+            ML_LOGI("connection closed by the peer (code %u)", ev.close_code);
+            return Rx::kDead;
+          case WsEvent::kTooLarge:
+          case WsEvent::kError:
+            ML_LOGW("WebSocket protocol error");
+            return Rx::kDead;
+          default:
+            return Rx::kEvent;
+        }
+      }
+      int n = conn_->Read(rx_, kRxRaw, timeout_ms);
+      if (n == 0) return Rx::kTimeout;
+      if (n < 0) {
+        ML_LOGI("connection closed");
+        return Rx::kDead;
+      }
+      rx_pos_ = 0;
+      rx_len_ = static_cast<size_t>(n);
+      last_rx_ = p_.NowMs();
+    }
+  }
+
+  // ---- 升级 ------------------------------------------------------------------
+
+  // 返回 true 表示拿到 101。否则 outcome 已写入 out。
+  bool Upgrade(Outcome& out) {
+    out = Outcome::kClosed;
+    uint8_t rnd[16];
+    char key[25];
+    p_.Random(rnd, sizeof(rnd));
+    WsMakeKey(rnd, key);
+    const std::string host = sp_.endpoint.HostHeader();
+    // token 可能有 1~2 KB：请求放堆上，不放任务栈。
+    size_t cap = 512 + 3 * sp_.vm_id.size() + host.size() + sp_.vm_token.size();
+    char* req = static_cast<char*>(std::malloc(cap));
+    if (!req) return false;
+    int len = WsBuildUpgrade(kNoisePath, sp_.vm_id.c_str(), host.c_str(), sp_.vm_token.c_str(), key,
+                             req, cap);
+    bool sent = len > 0 && conn_->WriteAll(reinterpret_cast<const uint8_t*>(req), len);
+    if (len > 0) std::memset(req, 0, len);  // 里面有 token
+    std::free(req);
+    if (len <= 0) {
+      ML_LOGE("upgrade request rejected before send");
+      return false;
+    }
+    if (!sent) return false;
+
+    // 响应头读进 rx_；头之后多出来的字节留在 rx_ 里交给解帧器。
+    size_t have = 0;
+    uint64_t deadline = p_.NowMs() + kWsFrameTimeoutMs;
+    for (;;) {
+      if (ShouldStop()) return false;
+      size_t end = WsFindHeadEnd(reinterpret_cast<const char*>(rx_), have);
+      if (end || have == kRxRaw) {
+        // 边缘代理的错误响应头可能很长；读满了还没结束时，状态行也已经到了。
+        int status = WsHttpStatus(reinterpret_cast<const char*>(rx_), have);
+        if (status == 101 && end) {
+          rx_pos_ = end;
+          rx_len_ = have;
+          return true;
+        }
+        ML_LOGW("VM refused connection: HTTP %d", status);
+        if (status == 401) out = Outcome::kAuthRejected;
+        if (status == 403) out = Outcome::kForbidden;
+        return false;
+      }
+      if (p_.NowMs() >= deadline) {
+        ML_LOGW("upgrade timed out");
+        return false;
+      }
+      int n = conn_->Read(rx_ + have, kRxRaw - have, kPollMs);
+      if (n < 0) return false;
+      have += static_cast<size_t>(n);
+    }
+  }
+
+  // ---- Noise 握手 ------------------------------------------------------------
+
+  bool Handshake() {
+    auto m1 = ns_.WriteHandshakeMessage1(ByteSpan(TxPayload(), kTxPayloadCap));
+    if (!m1.ok()) {
+      // 射频没开时安全随机数会拒绝出数（FailedPrecondition）。
+      ML_LOGE("handshake message 1 failed: %s", m1.status().str());
+      return false;
+    }
+    if (!WsSend(kWsBinary, m1.size())) return false;
+
+    uint64_t deadline = p_.NowMs() + kWsFrameTimeoutMs;
+    WsEvent ev;
+    for (;;) {
+      if (ShouldStop()) return false;
+      Rx rx = Next(kPollMs, ev);
+      if (rx == Rx::kDead) return false;
+      if (rx == Rx::kEvent && ev.kind == WsEvent::kBinary) break;
+      if (p_.NowMs() >= deadline) {
+        ML_LOGW("handshake timed out");
+        return false;
+      }
+    }
+    // msg2 的负载解到另一块缓冲（plain_），与 msg_ 不重叠。
+    size_t extra = 0;
+    auto s2 = ns_.ReadHandshakeMessage2(ConstByteSpan(msg_, ev.size), ByteSpan(plain_, kWsMessageMax),
+                                        extra);
+    if (!s2.ok()) {
+      ML_LOGE("handshake message 2 failed: %s", s2.str());
+      return false;
+    }
+    // VM token 已在升级请求的 Authorization 头里认证过，msg3 的负载为空。
+    auto m3 = ns_.WriteHandshakeMessage3(ConstByteSpan(), ByteSpan(TxPayload(), kTxPayloadCap));
+    if (!m3.ok()) {
+      ML_LOGE("handshake message 3 failed: %s", m3.status().str());
+      return false;
+    }
+    if (!WsSend(kWsBinary, m3.size())) return false;
+    return ns_.isEstablished();
+  }
+
+  // ---- 出站 ------------------------------------------------------------------
+
+  // 把 ClientSession 里排着的那条消息全部加密发出。out_env_ 在此期间保持不动。
+  bool Flush() {
+    while (ns_.HasOutboundWebSocketPayload()) {
+      auto r = ns_.WriteNextOutboundWebSocketPayload(ByteSpan(TxPayload(), kTxPayloadCap));
+      if (!r.ok()) {
+        ML_LOGE("encrypt failed: %s", r.status().str());
+        return false;
+      }
+      if (!WsSend(kWsBinary, r.size())) return false;
+    }
+    return true;
+  }
+
+  bool SendBodyChunk(ServiceType service, int64_t stream, const uint8_t* data, size_t len,
+                     bool end_body) {
+    BodyChunkView chunk;
+    chunk.data = ConstByteSpan(data, len);
+    chunk.end_body = end_body;
+    auto r = ns_.StartOutboundBodyChunk(service, stream, chunk, ByteSpan(out_svc_, kOutScratch),
+                                        ByteSpan(out_env_, kOutScratch));
+    if (!r.ok()) {
+      ML_LOGE("body chunk failed: %s", r.status().str());
+      return false;
+    }
+    return Flush();
+  }
+
+  bool SendReset(ServiceType service, int64_t stream) {
+    ResetView reset;
+    reset.code = ResetCode::Cancelled;
+    reset.reason = StringView("request ended");
+    auto r = ns_.StartOutboundReset(service, stream, reset, ByteSpan(out_svc_, kOutScratch),
+                                    ByteSpan(out_env_, kOutScratch));
+    return r.ok() && Flush();
+  }
+
+  // 控制流上的一条消息：小端 u32 长度 + JSON，按 kBodyChunkMax 切成若干 body chunk。
+  bool SendControl(const char* json, size_t len) {
+    if (len + 4 > kMaxOutboundControlMessage) return false;
+    uint8_t prefix[4] = {static_cast<uint8_t>(len), static_cast<uint8_t>(len >> 8),
+                         static_cast<uint8_t>(len >> 16), static_cast<uint8_t>(len >> 24)};
+    size_t off = 0;
+    bool first = true;
+    while (first || off < len) {
+      size_t used = 0;
+      if (first) {
+        std::memcpy(chunk_, prefix, 4);
+        used = 4;
+        first = false;
+      }
+      size_t n = len - off;
+      if (n > kBodyChunkMax - used) n = kBodyChunkMax - used;
+      std::memcpy(chunk_ + used, json + off, n);
+      off += n;
+      if (!SendBodyChunk(ServiceType::Gadget, kControlStream, chunk_, used + n, false)) return false;
+    }
+    return true;
+  }
+
+  bool OpenControlStream() {
+    ApplicationRequestView req;
+    req.verb = StringView("POST");
+    req.path = StringView(kControlPath);
+    req.end_body = false;  // body 一直开着，双向传消息
+    auto r = ns_.StartOutboundApplicationRequest(ServiceType::Gadget, kControlStream, req,
+                                                 ByteSpan(out_svc_, kOutScratch),
+                                                 ByteSpan(out_env_, kOutScratch));
+    if (!r.ok()) {
+      ML_LOGE("control stream open failed: %s", r.status().str());
+      return false;
+    }
+    return Flush();
+  }
+
+  void NewUuid(char out[37]) {
+    uint8_t rnd[16];
+    p_.Random(rnd, sizeof(rnd));
+    FormatUuid(rnd, out);
+  }
+
+  bool SendRegister() {
+    NewUuid(register_id_);
+    std::string why;
+    std::string json = BuildRegister(*sp_.cfg, register_id_, why);
+    if (json.empty()) {
+      ML_LOGE("link.register: %s", why.c_str());
+      return false;
+    }
+    ML_LOGI("link.register: %u bytes as %s", (unsigned)json.size(), sp_.cfg->node_id);
+    return SendControl(json.data(), json.size());
+  }
+
+  // ---- 入站：控制流 ----------------------------------------------------------
+
+  static bool OnControlThunk(void* ctx, const char* json, size_t len) {
+    return static_cast<Session*>(ctx)->OnControl(json, len);
+  }
+
+  void End(Outcome outcome) {
+    done_ = true;
+    outcome_ = outcome;
+  }
+
+  // 返回 false：会话要结束，后面的消息不用再看。
+  bool OnControl(const char* json, size_t len) {
+    cJSON* msg = cJSON_ParseWithLength(json, len);
+    if (!cJSON_IsObject(msg)) {
+      ML_LOGW("dropping malformed control message (%u bytes)", (unsigned)len);
+      cJSON_Delete(msg);
+      return true;
+    }
+    const cJSON* id = cJSON_GetObjectItemCaseSensitive(msg, "id");
+    const cJSON* method = cJSON_GetObjectItemCaseSensitive(msg, "method");
+    const cJSON* event = cJSON_GetObjectItemCaseSensitive(msg, "event");
+    const char* method_name = cJSON_IsString(method) && method->valuestring ? method->valuestring : "";
+
+    if (cJSON_IsString(id) && id->valuestring && std::strcmp(id->valuestring, register_id_) == 0 &&
+        (!method || cJSON_IsNull(method))) {
+      OnRegisterReply(msg);
+    } else if (cJSON_IsString(event) && event->valuestring &&
+               (std::strcmp(event->valuestring, "link.unpaired") == 0 ||
+                std::strcmp(event->valuestring, "node.unpaired") == 0)) {
+      ML_LOGW("the Muse removed this device");
+      End(Outcome::kUnpaired);
+    } else if (std::strcmp(method_name, "link.invoke") == 0) {
+      if (!Invoke(msg)) End(Outcome::kClosed);
+    }
+    cJSON_Delete(msg);
+    return !done_;
+  }
+
+  void OnRegisterReply(const cJSON* msg) {
+    const cJSON* error = cJSON_GetObjectItemCaseSensitive(msg, "error");
+    const cJSON* ok = cJSON_GetObjectItemCaseSensitive(msg, "ok");
+    bool failed = (error && !cJSON_IsNull(error) && !cJSON_IsFalse(error)) || cJSON_IsFalse(ok);
+    if (failed) {
+      ML_LOGE("link.register rejected");
+      End(Outcome::kForbidden);
+      return;
+    }
+    if (!registered_at_) {
+      registered_at_ = p_.NowMs();
+      // 只有明确回了 "registered" 的 VM 才发心跳（同 ESP32 版）。
+      const cJSON* type = cJSON_GetObjectItemCaseSensitive(msg, "type");
+      const cJSON* result = cJSON_GetObjectItemCaseSensitive(msg, "result");
+      const cJSON* status = cJSON_GetObjectItemCaseSensitive(result, "status");
+      heartbeat_enabled_ = cJSON_IsString(type) && std::strcmp(type->valuestring, "res") == 0 &&
+                           cJSON_IsString(status) &&
+                           std::strcmp(status->valuestring, "registered") == 0;
+      ML_LOGI("registered with the Muse");
+      {
+        std::lock_guard<std::mutex> lock(sp_.slot->mu);
+        sp_.slot->ready = true;
+      }
+      sp_.host->OnRegistered();
+    }
+  }
+
+  // 发 link.result。id 与 payload 的所有权转给本函数。
+  bool SendResult(cJSON* id, bool ok, cJSON* payload, const char* error) {
+    std::string text;
+    cJSON* root = cJSON_CreateObject();
+    bool built = root && cJSON_AddStringToObject(root, "method", "link.result");
+    if (built && cJSON_AddItemToObject(root, "id", id)) {
+      id = nullptr;
+    } else {
+      built = false;
+    }
+    built = built && cJSON_AddBoolToObject(root, "ok", ok);
+    if (built && ok && payload) {
+      if (cJSON_AddItemToObject(root, "payload", payload)) {
+        payload = nullptr;
+      } else {
+        built = false;
+      }
+    }
+    if (built && !ok) built = cJSON_AddStringToObject(root, "error", error ? error : "command failed");
+    if (built) {
+      char* printed = cJSON_PrintUnformatted(root);
+      if (printed) {
+        text = printed;
+        cJSON_free(printed);
+      }
+    }
+    cJSON_Delete(id);
+    cJSON_Delete(payload);
+    cJSON_Delete(root);
+    if (text.empty()) {
+      ML_LOGE("could not build link.result");
+      return true;  // 内存不足：这次调用没有结果，Muse 那边会超时；会话本身还能用
+    }
+    return SendControl(text.data(), text.size());
+  }
+
+  // 返回 false 表示发送失败，会话结束。
+  bool Invoke(cJSON* msg) {
+    cJSON* id = cJSON_DetachItemFromObjectCaseSensitive(msg, "id");
+    bool id_ok = (cJSON_IsString(id) && id->valuestring && id->valuestring[0]) || cJSON_IsNumber(id);
+    if (!id_ok) {
+      cJSON_Delete(id);
+      return true;  // 没有 id 的调用无从应答
+    }
+    sp_.host->OnInvoke();
+    const cJSON* command = cJSON_GetObjectItemCaseSensitive(msg, "command");
+    if (!cJSON_IsString(command) || !command->valuestring) {
+      return SendResult(id, false, nullptr, "command must be a string");
+    }
+    const char* name = command->valuestring;
+    const std::string shown = Printable(name);
+    const muse_link_config_t& cfg = *sp_.cfg;
+    uint64_t started = p_.NowMs();
+
+    if (cfg.guide && std::strcmp(name, "device.guide") == 0) {
+      cJSON* payload = cJSON_CreateObject();
+      if (!payload || !cJSON_AddStringToObject(payload, "format", "markdown") ||
+          !cJSON_AddStringToObject(payload, "guide", cfg.guide)) {
+        cJSON_Delete(payload);
+        return SendResult(id, false, nullptr, "could not build the device guide");
+      }
+      ML_LOGI("invoke %s: ok", shown.c_str());
+      return SendResult(id, true, payload, nullptr);
+    }
+
+    const muse_link_command_t* found = nullptr;
+    for (size_t i = 0; i < cfg.command_count && !found; i++) {
+      if (std::strcmp(cfg.commands[i].name, name) == 0) found = &cfg.commands[i];
+    }
+    if (!found) {
+      ML_LOGW("invoke %s: unsupported", shown.c_str());
+      return SendResult(id, false, nullptr, ("unsupported command: " + shown).c_str());
+    }
+
+    // 参数交给 handler 的是 JSON 文本；日志里只有命令名，绝不打参数和结果。
+    const cJSON* params = cJSON_GetObjectItemCaseSensitive(msg, "params");
+    char* params_text = cJSON_IsObject(params) ? cJSON_PrintUnformatted(params) : nullptr;
+    if (cJSON_IsObject(params) && !params_text) {
+      return SendResult(id, false, nullptr, "out of memory");
+    }
+    muse_link_reply reply;
+    const cJSON* timeout = cJSON_GetObjectItemCaseSensitive(msg, "timeout_ms");
+    if (cJSON_IsNumber(timeout) && timeout->valuedouble > 0 && timeout->valuedouble < 4e9) {
+      reply.timeout_ms = static_cast<uint32_t>(timeout->valuedouble);
+    }
+    found->handler(params_text ? params_text : "{}", &reply, found->ctx);
+    if (params_text) cJSON_free(params_text);
+    if (!reply.done) muse_link_reply_error(&reply, "command handler did not return a result");
+    ML_LOGI("invoke %s: %s in %u ms", shown.c_str(), reply.ok ? "ok" : "failed",
+            (unsigned)(p_.NowMs() - started));
+    return SendResult(id, reply.ok, reply.payload, reply.error.c_str());
+  }
+
+  // ---- 入站：设备主动请求的响应 -----------------------------------------------
+
+  void OnRequestFrame(const ServiceFrameView& frame) {
+    bool reset = false;
+    {
+      RequestSlot& s = *sp_.slot;
+      std::lock_guard<std::mutex> lock(s.mu);
+      if (s.state != RequestSlot::kWaiting || frame.stream_id != req_stream_) return;
+      ConstByteSpan data;
+      bool ended = false;
+      if (frame.kind == ServiceFrameKind::Response) {
+        if (s.status || frame.response.status < 100 || frame.response.status > 599) {
+          s.Finish(MUSE_LINK_ERR_FAILED);
+          return;
+        }
+        s.status = frame.response.status;
+        data = frame.response.body;
+        ended = frame.response.end_body;
+      } else if (frame.kind == ServiceFrameKind::BodyChunk && s.status) {
+        data = frame.body_chunk.data;
+        ended = frame.body_chunk.end_body;
+      } else {
+        s.Finish(MUSE_LINK_ERR_FAILED);  // 流被 Reset，或 body 先于响应头
+        return;
+      }
+      if (data.size() > s.resp_cap - s.resp_len) {
+        s.Finish(MUSE_LINK_ERR_TOO_LARGE);
+        reset = true;
+      } else {
+        if (data.size()) std::memcpy(s.resp + s.resp_len, data.data(), data.size());
+        s.resp_len += data.size();
+        if (ended) s.Finish(MUSE_LINK_OK);
+      }
+    }
+    if (reset && !SendReset(req_service_, req_stream_)) End(Outcome::kClosed);
+  }
+
+  // 发出调用方排着的请求，或替已超时的调用方取消。返回 false 表示会话不能再用。
+  bool PumpRequest() {
+    RequestSlot& s = *sp_.slot;
+    const muse_link_request_t* req = nullptr;
+    bool cancel = false;
+    {
+      std::lock_guard<std::mutex> lock(s.mu);
+      if (s.state == RequestSlot::kPending) {
+        s.state = RequestSlot::kSending;
+        req = s.req;
+      } else if (s.state == RequestSlot::kCancel) {
+        s.state = RequestSlot::kIdle;
+        cancel = true;
+      }
+    }
+    if (cancel) return SendReset(req_service_, req_stream_);
+    if (!req) return true;
+
+    req_stream_ = next_stream_++;
+    req_service_ = req->gadget_api ? ServiceType::Gadget : ServiceType::Daemon;
+    int sent = SendRequest(*req);  // 1 已发出；0 请求本身不合法；-1 连接坏了
+    std::lock_guard<std::mutex> lock(s.mu);
+    if (sent <= 0) {
+      if (s.abandoned) {
+        s.state = RequestSlot::kIdle;
+      } else {
+        s.Finish(MUSE_LINK_ERR_FAILED);
+      }
+      return sent == 0 && ns_.isEstablished();
+    }
+    s.status = 0;
+    s.resp_len = 0;
+    s.state = s.abandoned ? RequestSlot::kCancel : RequestSlot::kWaiting;
+    return true;
+  }
+
+  int SendRequest(const muse_link_request_t& req) {
+    char request_id[37];
+    NewUuid(request_id);
+    HeaderView headers[3];
+    size_t n = 0;
+    headers[n].key = StringView("x-request-id");
+    headers[n++].value = StringView(request_id);
+    headers[n].key = StringView("x-app-id");
+    headers[n++].value = StringView(kAppId);
+    if (req.body_len) {
+      headers[n].key = StringView("Content-Type");
+      headers[n++].value = StringView(req.content_type ? req.content_type : "application/json");
+    }
+    const uint8_t* body = static_cast<const uint8_t*>(req.body);
+    // 小 body 随请求头一起发；大的在请求之后按块发（每块 ≤ 8 KB）。
+    bool inline_body = req.body_len + std::strlen(req.path) + 512 <= kBodyChunkMax;
+    ApplicationRequestView view;
+    view.verb = StringView(req.method);
+    view.path = StringView(req.path);
+    view.headers = Span<const HeaderView>(headers, n);
+    view.end_body = inline_body;
+    if (inline_body) view.body = ConstByteSpan(body, req.body_len);
+    auto r = ns_.StartOutboundApplicationRequest(req_service_, req_stream_, view,
+                                                 ByteSpan(out_svc_, kOutScratch),
+                                                 ByteSpan(out_env_, kOutScratch));
+    if (!r.ok()) {
+      ML_LOGW("request refused locally: %s", r.status().str());
+      return 0;
+    }
+    if (!Flush()) return -1;
+    for (size_t off = 0; !inline_body && off < req.body_len;) {
+      size_t part = req.body_len - off;
+      if (part > kBodyChunkMax) part = kBodyChunkMax;
+      if (!SendBodyChunk(req_service_, req_stream_, body + off, part, off + part == req.body_len)) {
+        return -1;
+      }
+      off += part;
+    }
+    return 1;
+  }
+
+  // ---- 入站：一条 WebSocket 二进制消息 ----------------------------------------
+
+  void OnBinary(size_t size) {
+    HeaderView headers[kMaxHeaders];
+    ClientSessionInboundResult r = ns_.ProcessInboundWebSocketPayload(
+        ConstByteSpan(msg_, size), ByteSpan(plain_, kWsMessageMax), ByteSpan(reasm_, kReassemblyMax),
+        Span<HeaderView>(headers, kMaxHeaders));
+    if (r.frame_status == InboundFrameStatus::NeedMore && r.ok()) return;  // 分片还没到齐
+    if (r.frame_status != InboundFrameStatus::Complete || !r.ok()) {
+      // 解密失败、协议违例，或消息大到放不进重组缓冲：这条连接不能再用。
+      ML_LOGW("inbound frame rejected: %s", r.status.str());
+      End(Outcome::kClosed);
+      return;
+    }
+    const ServiceFrameView& frame = r.frame;
+    if (frame.stream_id != kControlStream) {
+      OnRequestFrame(frame);
+      return;
+    }
+    ConstByteSpan data;
+    bool ended = false;
+    if (frame.kind == ServiceFrameKind::Reset) {
+      ML_LOGW("control stream reset by the VM");
+      End(Outcome::kClosed);
+      return;
+    } else if (frame.kind == ServiceFrameKind::Response) {
+      int status = frame.response.status;
+      if (status < 200 || status > 299) {
+        ML_LOGW("%s refused: HTTP %d", kControlPath, status);
+        End(status == 403 ? Outcome::kForbidden : Outcome::kClosed);
+        return;
+      }
+      data = frame.response.body;
+      ended = frame.response.end_body;
+    } else if (frame.kind == ServiceFrameKind::BodyChunk) {
+      data = frame.body_chunk.data;
+      ended = frame.body_chunk.end_body;
+    } else {
+      return;
+    }
+    size_t skipped = control_.skipped();
+    if (!control_.Feed(data.data(), data.size(), OnControlThunk, this)) {
+      ML_LOGE("out of memory for a control message");
+      End(Outcome::kClosed);
+      return;
+    }
+    if (control_.skipped() != skipped) ML_LOGW("skipped an oversized control message");
+    if (!done_ && ended) {
+      ML_LOGI("control stream ended by the VM");
+      End(Outcome::kClosed);
+    }
+  }
+
+  // ---- 主流程 ----------------------------------------------------------------
+
+  bool ShouldStop() {
+    SessionHost::Control c = sp_.host->PollControl();
+    if (c == SessionHost::kContinue) return false;
+    End(c == SessionHost::kStop ? Outcome::kStopped : Outcome::kKicked);
+    return true;
+  }
+
+  Outcome Finished(Outcome fallback) { return done_ ? outcome_ : fallback; }
+
+  Outcome RunInner() {
+    if (!Alloc()) {
+      ML_LOGE("out of memory for session buffers");
+      return Outcome::kClosed;
+    }
+    dec_.Reset(msg_, kWsMessageMax);
+    const Endpoint& ep = sp_.endpoint;
+    conn_ = p_.Connect(ep.host.c_str(), ep.port, ep.tls, kConnectTimeoutMs);
+    if (!conn_) {
+      ML_LOGW("could not connect to the Muse");
+      return Outcome::kClosed;
+    }
+    last_rx_ = last_tx_ = p_.NowMs();
+    Outcome refused;
+    if (!Upgrade(refused)) return Finished(refused);
+    if (!Handshake()) return Finished(Outcome::kClosed);
+    ML_LOGI("Noise session established");
+    if (!OpenControlStream() || !SendRegister()) return Outcome::kClosed;
+
+    bool heartbeat_sent = false;
+    uint64_t last_heartbeat = 0;
+    uint64_t last_ping = 0;
+    while (!done_) {
+      if (ShouldStop()) break;
+      if (!PumpRequest()) return Finished(Outcome::kClosed);
+
+      WsEvent ev;
+      Rx rx = Next(kPollMs, ev);
+      if (rx == Rx::kDead) return Finished(Outcome::kClosed);
+      if (rx == Rx::kEvent && ev.kind == WsEvent::kBinary) OnBinary(ev.size);
+      if (done_) break;
+      // 加密失败会让 Noise 会话永久失效；WebSocket ping 仍可能成功，所以每轮查一次。
+      if (!ns_.isEstablished()) {
+        ML_LOGW("Noise session broke; reconnecting");
+        return Outcome::kClosed;
+      }
+
+      uint64_t now = p_.NowMs();
+      if (now - last_rx_ >= kRxIdleTimeoutMs) {
+        ML_LOGW("nothing received for %us; reconnecting", (unsigned)((now - last_rx_) / 1000));
+        return Outcome::kClosed;
+      }
+      if (heartbeat_enabled_ && (!heartbeat_sent || now - last_heartbeat >= kHeartbeatMs)) {
+        static const char kHeartbeat[] = "{\"method\":\"link.heartbeat\"}";
+        if (!SendControl(kHeartbeat, sizeof(kHeartbeat) - 1)) return Outcome::kClosed;
+        heartbeat_sent = true;
+        last_heartbeat = now;
+      }
+      // 保活：自己这么久没发过东西，或这么久没收到东西（pong 能证明下行还通）。
+      bool tx_idle = now - last_tx_ >= kKeepaliveMs;
+      bool rx_idle = now - last_rx_ >= kKeepaliveMs && now - last_ping >= kKeepaliveMs;
+      if (tx_idle || rx_idle) {
+        if (!WsSend(kWsPing, 0)) return Outcome::kClosed;
+        last_ping = now;
+      }
+    }
+    return outcome_;
+  }
+
+  Platform& p_;
+  const SessionParams& sp_;
+  ClientSession ns_;
+  Conn* conn_ = nullptr;
+  WsDecoder dec_;
+  ControlDecoder control_;
+
+  uint8_t* tx_ = nullptr;       // 帧头余量 + 出站 WebSocket 负载
+  uint8_t* out_svc_ = nullptr;  // 出站 service 帧 scratch
+  uint8_t* out_env_ = nullptr;  // 出站请求信封；Flush() 完成前不能动
+  uint8_t* chunk_ = nullptr;    // 控制消息切块
+  uint8_t* rx_ = nullptr;       // 从连接读到的原始字节
+  uint8_t* msg_ = nullptr;      // 一条入站 WebSocket 消息（密文）
+  uint8_t* plain_ = nullptr;    // 解密后的传输帧；单帧消息的视图指向这里
+  uint8_t* reasm_ = nullptr;    // 多帧消息重组；多帧消息的视图指向这里
+  size_t rx_pos_ = 0;
+  size_t rx_len_ = 0;
+
+  char register_id_[37] = {};
+  uint64_t registered_at_ = 0;
+  bool heartbeat_enabled_ = false;
+  uint64_t last_rx_ = 0;
+  uint64_t last_tx_ = 0;
+  int64_t next_stream_ = kRequestStreamBase;
+  int64_t req_stream_ = 0;
+  ServiceType req_service_ = ServiceType::Daemon;
+  bool done_ = false;
+  Outcome outcome_ = Outcome::kClosed;
+};
+
+}  // namespace
+
+SessionResult RunSession(Platform& platform, const SessionParams& params) {
+  // 会话对象（含 Noise 状态）放堆上，不占任务栈。
+  Session* session = new (std::nothrow) Session(platform, params);
+  if (!session) return SessionResult();
+  SessionResult result = session->Run();
+  delete session;
+  return result;
+}
+
+}  // namespace ml

@@ -69,3 +69,7 @@ tools/elf_app/imaging/icon.pbm
 /tools/elf_app/mp3_player_470_test.zip
 /tools/elf_app/mp3_player/music/test-01.mp3
 /tools/elf_app/mp3_player/music/test-02.mp3
+!components/muse_link
+!components/noise_core
+!components/secure_random
+!components/mg_link_setup
