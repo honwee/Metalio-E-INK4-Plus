@@ -447,6 +447,11 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(MUSE_UNPAIR_DONE, "已解除配对", "Unpaired") \
     X(MUSE_URGENT_FMT, "Muse：%s", "Muse: %s") \
     X(MUSE_BUSY, "系统繁忙，请稍后重试", "Busy. Try again shortly.") \
+    X(MUSE_EMPTY_CONNECTED, "已连接，等待 Muse 推送", "Connected. Waiting for Muse to push.") \
+    X(MUSE_EMPTY_CONNECTING, "正在连接 Muse…", "Connecting to Muse…") \
+    X(MUSE_EMPTY_WAITING, "连接中断，等待重连…", "Disconnected. Waiting to reconnect…") \
+    X(MUSE_KEEP_ONLINE, "保持在线", "Stay online") \
+    X(MUSE_KEEP_ONLINE_HINT, "开启后，停在 Muse 页面时保持联网且不会自动待机，可随时收到推送，耗电明显增加；按电源键仍可手动待机。关闭后，无操作一段时间会自动待机，待机期间收不到推送。", "When on, the device stays connected and does not auto-standby while the Muse page is open, so pushes arrive at any time. This uses noticeably more battery; the power key still enters standby. When off, the device goes to standby after a period of inactivity and receives no pushes while in standby.") \
     X(PHONE_END_CALL, "结束", "End") \
     X(PHONE_COLLAPSE_KEYPAD, "收起键盘", "Hide keypad") \
     X(PHONE_PREPARING, "正在检查网络…", "Checking network…")                                                                                                                               \

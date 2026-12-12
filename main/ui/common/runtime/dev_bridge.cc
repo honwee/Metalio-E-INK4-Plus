@@ -324,6 +324,54 @@ static void HandleMusePair(const cJSON* root) {
     ReplyMuseStatus("muse_pair", ok, detail);
 }
 
+// {"cmd":"muse_req","method":"GET","path":"/chat/history?limit=1","body":"…","timeout_ms":20000}
+// 探测用：在当前 Muse 会话上向 VM 的 daemon 发一个请求，回显状态码与正文前 1500 字节。
+// 正文是任意 UTF-8 / JSON，按 base64 分行（@DEVS）输出，最后一行 muse_req_end。
+// 在串口读取任务里同步等待（不是会话任务），等待期间调试通道不处理别的命令。
+static void HandleMuseRequest(const cJSON* root) {
+    static constexpr size_t kRespCap = 128 * 1024;  // 接收上限：超过则会话层报 too_large
+    static constexpr size_t kEchoMax = 1500;
+    const cJSON* method = cJSON_GetObjectItemCaseSensitive(root, "method");
+    const cJSON* path = cJSON_GetObjectItemCaseSensitive(root, "path");
+    const cJSON* body = cJSON_GetObjectItemCaseSensitive(root, "body");
+    const cJSON* timeout = cJSON_GetObjectItemCaseSensitive(root, "timeout_ms");
+    if (!cJSON_IsString(method) || !cJSON_IsString(path) || path->valuestring[0] != '/') {
+        ReplyStatus("muse_req", false, "need_method_and_path");
+        return;
+    }
+    auto* resp = static_cast<char*>(heap_caps_malloc(kRespCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!resp) {
+        ReplyStatus("muse_req", false, "no_memory");
+        return;
+    }
+    const uint32_t timeout_ms =
+        cJSON_IsNumber(timeout) && timeout->valueint >= 1000 && timeout->valueint <= 60000 ? timeout->valueint : 20000;
+    int status = 0;
+    size_t length = 0;
+    const int64_t started = esp_timer_get_time();
+    const int error = MuseServiceRequest(method->valuestring, path->valuestring,
+                                         cJSON_IsString(body) ? body->valuestring : nullptr, timeout_ms, &status, resp,
+                                         kRespCap, &length);
+    static const char* const kErrors[] = {"ok",        "invalid_config", "register_too_large", "busy",  "no_memory",
+                                          "not_connected", "timeout",    "too_large",          "failed"};
+    const char* detail = error >= 0 && error < static_cast<int>(sizeof(kErrors) / sizeof(kErrors[0])) ? kErrors[error] : "?";
+    const size_t shown = length < kEchoMax ? length : kEchoMax;
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"muse_req\",\"ok\":%s,\"detail\":\"%s\",\"err\":%d,\"status\":%d,\"len\":%u,\"shown\":%u,"
+             "\"ms\":%u,\"enc\":\"b64\"}",
+             error == 0 ? "true" : "false", detail, error, status, static_cast<unsigned>(length),
+             static_cast<unsigned>(shown), static_cast<unsigned>((esp_timer_get_time() - started) / 1000));
+    Reply(s_json);
+    for (size_t offset = 0; offset < shown;) {
+        const size_t part = shown - offset < sizeof(s_stage) ? shown - offset : sizeof(s_stage);
+        memcpy(s_stage, resp + offset, part);
+        FlushStage(part);
+        offset += part;
+    }
+    heap_caps_free(resp);
+    Reply("{\"cmd\":\"muse_req_end\",\"ok\":true}");
+}
+
 static bool HandleLine(const char* line) {
     // 兼容 Muse SDK 主机工具的确认指令
     if (!strcmp(line, ">pair.confirm")) {
@@ -401,6 +449,8 @@ static bool HandleLine(const char* line) {
         HandleMusePair(root);
     } else if (!strcmp(name, "muse_push")) {
         HandleMusePush(root);
+    } else if (!strcmp(name, "muse_req")) {
+        HandleMuseRequest(root);
     } else if (!strcmp(name, "muse_unpair")) {
         // 清凭据在存储任务里做（这里是 PSRAM 栈，不能碰 NVS）
         const bool ok = MuseUnpair();

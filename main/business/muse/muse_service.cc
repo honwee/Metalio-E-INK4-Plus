@@ -8,12 +8,16 @@
 #include <string>
 #include <cJSON.h>
 #include <esp_app_desc.h>
+#include <esp_event.h>
 #include <esp_log.h>
+#include <esp_netif.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include "boards/common/board/board.h"
 #include "business/muse/muse_inbox.h"
 #include "business/muse/muse_store.h"
+#include "infra/storage/settings.h"
 #include "infra/tasks/task_create.h"
 #include "muse_link.h"
 #include "sysmgmt/power/power_lifecycle.h"
@@ -24,6 +28,9 @@ static constexpr uint32_t kTaskStackBytes = 12 * 1024;  // 内部 RAM；TLS 握�
 static constexpr const char* kModelId = "metalio-ink4-plus";
 static constexpr const char* kModelName = "Metalio E-Ink4 Plus";
 static constexpr const char* kDisplayName = "Metalio";
+static constexpr const char* kPrefsNamespace = "muse";       // 与凭据同一个命名空间，键不同
+static constexpr const char* kKeepOnlineKey = "keep_online";
+static constexpr int64_t kNetworkKickMinIntervalUs = 15LL * 1000000;  // 联网事件触发重连的最小间隔
 
 // device.guide：给 Muse 读的使用说明（Markdown，≤4096 字节）。
 static const char kGuide[] =
@@ -80,6 +87,10 @@ static std::atomic<int> s_last_error{0};
 static std::atomic<uint32_t> s_pushes{0};
 static std::atomic<TaskHandle_t> s_task{nullptr};
 static uint32_t s_loaded_generation = 0;  // 只在会话任务里读写
+static std::atomic<bool> s_keep_online{true};          // 「保持在线」开关的内存值
+static std::atomic<bool> s_keep_online_touched{false}; // 用户已在本次开机改过：开机读盘不再覆盖
+static std::atomic<int> s_keep_online_pending{-1};     // 待落盘的值；-1 = 没有
+static std::atomic<int64_t> s_last_network_kick_us{0};
 
 MusePushResult MusePushFromJson(const char* params_json, uint32_t* id) {
     std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_Parse(params_json ? params_json : "{}"), cJSON_Delete);
@@ -230,9 +241,37 @@ static void LinkState(muse_link_state_t, void*) {
 
 // ---- 服务任务 ---------------------------------------------------------------------
 
+// 网络从无到有（Wi-Fi 拿到 IP、蜂窝数据网卡拿到 IP）：会话正在退避等待时立即重连。
+// 在系统事件任务里执行，只读写原子量。已注册或正在连接的会话不打断（kick 会放弃当前会话）。
+static void OnGotIp(void*, esp_event_base_t, int32_t, void*) {
+    if (muse_link_get_state() != MUSE_LINK_STATE_WAITING) {
+        return;
+    }
+    const int64_t now = esp_timer_get_time();
+    const int64_t last = s_last_network_kick_us.load();
+    // kick 会清掉退避（含 token 被拒后的下限）：限个频，免得网络反复通断时连着去撞服务器
+    if (last != 0 && now - last < kNetworkKickMinIntervalUs) {
+        return;
+    }
+    s_last_network_kick_us.store(now);
+    ESP_LOGI(kTag, "operation=network_ready action=kick");
+    muse_link_kick();
+}
+
+// 会话任务（内部 RAM 栈）里读一次开关
+static void LoadPrefs() {
+    Settings settings(kPrefsNamespace, false);
+    const bool enabled = settings.GetBool(kKeepOnlineKey, true);
+    if (!s_keep_online_touched.load()) {
+        s_keep_online.store(enabled);
+    }
+    ESP_LOGI(kTag, "operation=load_prefs keep_online=%d", s_keep_online.load());
+}
+
 static void MuseTask(void*) {
     static std::string api_url, noise_host, node_id, sdk_token, firmware;
     firmware = esp_app_get_description()->version;
+    LoadPrefs();
     for (;;) {
         s_restart.store(false);
         MuseStoreRefreshSdConfig();
@@ -294,6 +333,13 @@ void MuseServiceStart() {
         return;
     }
     s_task.store(handle);
+    // Wi-Fi 与蜂窝（UART 以太网卡）拿到 IP 的事件；注册失败只是少了「立即重连」，退避到点仍会重连
+    const esp_err_t wifi = esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, OnGotIp, nullptr, nullptr);
+    const esp_err_t cell = esp_event_handler_instance_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, OnGotIp, nullptr, nullptr);
+    if (wifi != ESP_OK || cell != ESP_OK) {
+        ESP_LOGW(kTag, "operation=start stage=ip_events wifi=0x%x cell=0x%x", static_cast<unsigned>(wifi),
+                 static_cast<unsigned>(cell));
+    }
 }
 
 void MuseServiceReload() {
@@ -403,6 +449,43 @@ bool MuseDevInjectCredentials(const char* access_token, const char* refresh_toke
     return false;
 }
 #endif
+
+bool MuseKeepOnlineEnabled() {
+    return s_keep_online.load();
+}
+
+void MuseSetKeepOnline(bool enabled) {
+    s_keep_online_touched.store(true);
+    s_keep_online.store(enabled);
+    s_keep_online_pending.store(enabled ? 1 : 0);
+    // NVS 只能在内部 RAM 栈的任务里写；连点几次时各次任务都取「最新待写值」，最后落盘的一定是最新的
+    if (!TaskExecutor::Schedule(
+            [] {
+                const int value = s_keep_online_pending.exchange(-1);
+                if (value < 0) {
+                    return;
+                }
+                Settings settings(kPrefsNamespace, true);
+                if (!settings.SetBool(kKeepOnlineKey, value != 0) || !settings.Commit()) {
+                    ESP_LOGE(kTag, "operation=save_prefs result=failed");
+                }
+            },
+            TaskDomain::Storage)) {
+        ESP_LOGW(kTag, "operation=save_prefs stage=schedule result=unavailable");
+    }
+}
+
+int MuseServiceRequest(const char* method, const char* path, const char* body, uint32_t timeout_ms, int* status_out,
+                       char* resp, size_t resp_cap, size_t* resp_len) {
+    muse_link_request_t request = {};
+    request.method = method;
+    request.path = path;
+    request.body = body;
+    request.body_len = body ? std::strlen(body) : 0;
+    request.gadget_api = false;  // daemon 服务
+    request.timeout_ms = timeout_ms;
+    return static_cast<int>(muse_link_request(&request, status_out, resp, resp_cap, resp_len));
+}
 
 void MuseSetPageForeground(bool foreground) {
     s_foreground.store(foreground);

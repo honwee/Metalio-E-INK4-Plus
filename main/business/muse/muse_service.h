@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include "sdkconfig.h"
 
@@ -57,6 +58,27 @@ bool MuseUnpair();
  */
 bool MuseDevInjectCredentials(const char* access_token, const char* refresh_token);
 #endif
+
+/**
+ * @brief 「保持在线」开关（NVS 命名空间 muse，键 keep_online，默认开）。只读内存里的值，任意任务可调；
+ *        开机后由会话任务读出，读出之前返回默认值。
+ */
+bool MuseKeepOnlineEnabled();
+
+/** @brief 改「保持在线」开关：内存里立即生效，落盘在存储任务里做。可在 UI 任务调用。 */
+void MuseSetKeepOnline(bool enabled);
+
+/**
+ * @brief 在当前会话上向 Muse 的 VM 发一个 HTTP 请求并等完整响应（同步，最长 timeout_ms）。
+ *        请求头 x-request-id、x-app-id（以及有 body 时的 Content-Type）由会话层自动带上。
+ *        不能在会话任务（命令 handler、凭据回调）里调用。
+ * @param body 可为空；非空时按 application/json 发送
+ * @param status_out HTTP 状态码
+ * @param resp 响应体缓冲（不补结尾 0），实际长度写入 resp_len
+ * @return muse_link_err_t 的数值；0 表示成功
+ */
+int MuseServiceRequest(const char* method, const char* path, const char* body, uint32_t timeout_ms, int* status_out,
+                       char* resp, size_t resp_cap, size_t* resp_len);
 
 /** @brief 界面报告 Muse 页面是否在前台（供 ink.status 与紧急提示判断）。 */
 void MuseSetPageForeground(bool foreground);

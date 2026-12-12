@@ -6,6 +6,7 @@
 #include <cstring>
 #include <ctime>
 #include <new>
+#include <optional>
 #include <string>
 #include <esp_app_desc.h>
 #include <esp_log.h>
@@ -17,6 +18,7 @@
 #include "business/muse/muse_service.h"
 #include "business/muse/muse_store.h"
 #include "infra/storage/sd_paths.h"
+#include "sysmgmt/power/policy/power_policy.h"
 #include "sysmgmt/power/standby_presentation.h"
 #include "ui/apps/settings/settings_common.h"
 #include "ui/common/drawing/font/ui_fonts.h"
@@ -63,6 +65,10 @@ struct MuseUi {
     lv_obj_t* footer = nullptr;        // 阅读视图的底栏（历史、设置）
     lv_obj_t* scroll = nullptr;        // 当前视图里可分页滚动的视口，没有则为空
     lv_obj_t* pair_dynamic = nullptr;  // 配对视图里随状态重建的部分
+    lv_obj_t* empty_status = nullptr;  // 空收件箱视图里的连接状态，随状态只改这一个标签
+    lv_obj_t* about_state = nullptr;   // 设置视图「连接状态」行右侧的标签
+    lv_obj_t* about_vm = nullptr;      // 设置视图「当前 Muse」行右侧的标签
+    lv_obj_t* keep_online = nullptr;   // 设置视图「保持在线」开关
     lv_coord_t content_top = 0;
     lv_coord_t content_h = 0;          // 不含底栏时的内容高度
     lv_coord_t view_h = 0;             // 当前视图实际可用的高度
@@ -82,7 +88,14 @@ static uint32_t s_pair_sequence = UINT32_MAX;
 static bool s_pair_wanted = false;      // 配对视图在前台，需要配对任务在跑
 static MuseLinkState s_about_state = MuseLinkState::NotStarted;
 static bool s_about_paired = false;
+static std::string s_about_vm;
 static std::string s_status_text;
+static const char* s_empty_text = nullptr;  // 空收件箱视图当前显示的状态文案
+// 页面在前台时向电源策略声明的需求，只在 UI 任务里增减：
+// 联网需求使空闲时不停网（Wi-Fi 与蜂窝都一样）；「保持在线」打开时再加一条禁止无操作自动待机。
+static std::optional<PowerNeedHold> s_network_hold;
+static std::optional<PowerNeedHold> s_awake_hold;
+static bool s_power_paused = false;         // 系统正在待机（PauseApplications 到 ResumeApplications 之间）
 
 static void ShowView(MuseView view);
 
@@ -95,6 +108,25 @@ static void RequestView(MuseView view) {
             }
         })) {
         ESP_LOGW(kTag, "operation=switch_view stage=schedule result=unavailable");
+    }
+}
+
+// 按「页面是否在前台、是否待机、开关」对齐两条电源需求；重复调用无副作用。
+// 待机前必须全部归还：还持有联网需求时，待机任务会一直等它（最后放弃入睡）。
+// 顺序有讲究：禁待机需求的增减会在当前任务里同步执行待处理的网络动作，联网需求的增减则交给网络任务。
+// 所以申请时先禁待机、后联网，归还时也先禁待机、后联网，让恢复或暂停网络的动作不落在 UI 任务上。
+static void SyncPowerHolds() {
+    const bool foreground = s_ui.screen != nullptr && !s_power_paused;
+    const bool awake = foreground && MuseKeepOnlineEnabled();
+    if (awake && !s_awake_hold) {
+        s_awake_hold.emplace(PowerNeed::StandbyInhibit);
+    } else if (!awake) {
+        s_awake_hold.reset();
+    }
+    if (foreground && !s_network_hold) {
+        s_network_hold.emplace(PowerNeed::ForegroundNetwork);
+    } else if (!foreground) {
+        s_network_hold.reset();
     }
 }
 
@@ -260,10 +292,27 @@ static void BuildGuide(MuseLinkState state) {
                  UiSx(240), kButtonH);
 }
 
-static void BuildEmpty() {
+// 已配对但收件箱为空时的一句连接状态
+static const char* EmptyStatusText(MuseLinkState state) {
+    switch (state) {
+        case MuseLinkState::Connected:
+            return LangString_MUSE_EMPTY_CONNECTED;
+        case MuseLinkState::Connecting:
+            return LangString_MUSE_EMPTY_CONNECTING;
+        case MuseLinkState::Waiting:
+            return LangString_MUSE_EMPTY_WAITING;
+        default:
+            return StateText(state);
+    }
+}
+
+static void BuildEmpty(MuseLinkState state) {
     lv_obj_t* column = CreateColumn(false);
     lv_obj_set_flex_align(column, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    CreateText(column, LangString_MUSE_EMPTY, UiFontRole::Body, LV_TEXT_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(column, UiSy(20), 0);
+    s_empty_text = EmptyStatusText(state);
+    s_ui.empty_status = CreateText(column, s_empty_text, UiFontRole::Emphasis, LV_TEXT_ALIGN_CENTER);
+    CreateText(column, LangString_MUSE_EMPTY, UiFontRole::Caption, LV_TEXT_ALIGN_CENTER);
 }
 
 static void BuildMessage(const MuseMessage& message) {
@@ -305,7 +354,7 @@ static void BuildReader() {
             break;
         case ReaderKind::Empty:
         default:
-            BuildEmpty();
+            BuildEmpty(target.state);
             break;
     }
 }
@@ -563,17 +612,29 @@ static void OnUnpairClicked(lv_event_t*) try {
     ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
 }
 
+static void OnKeepOnlineChanged(lv_event_t* event) {
+    const bool enabled = lv_obj_has_state(lv_event_get_current_target_obj(event), LV_STATE_CHECKED);
+    if (MuseKeepOnlineEnabled() == enabled) {
+        return;
+    }
+    MuseSetKeepOnline(enabled);
+    SyncPowerHolds();
+}
+
 static void BuildAbout() {
     const MuseServiceStatus status = MuseServiceGetStatus();
     const MuseStoreInfo info = MuseStoreGetInfo();
     s_about_state = status.state;
     s_about_paired = info.paired;
+    s_about_vm = status.vm_name[0] != '\0' ? status.vm_name : "-";
     lv_obj_t* column = CreateColumn(true);
     lv_obj_set_style_pad_row(column, UiSy(18), 0);
     lv_obj_t* group = SettingsCreateListGroup(column);
-    SettingsCreateListRow(group, LangString_MUSE_ABOUT_STATE, StateText(status.state), nullptr, 0, false);
-    SettingsCreateListRow(group, LangString_MUSE_ABOUT_VM, status.vm_name[0] != '\0' ? status.vm_name : "-", nullptr, 0,
-                          false);
+    // 不带箭头的行：第二个子控件是右侧的值标签，连接状态变化时只改它
+    lv_obj_t* state_row = SettingsCreateListRow(group, LangString_MUSE_ABOUT_STATE, StateText(status.state), nullptr, 0, false);
+    s_ui.about_state = lv_obj_get_child(state_row, 1);
+    lv_obj_t* vm_row = SettingsCreateListRow(group, LangString_MUSE_ABOUT_VM, s_about_vm.c_str(), nullptr, 0, false);
+    s_ui.about_vm = lv_obj_get_child(vm_row, 1);
     const std::string node_id = info.paired ? std::string(info.node_id) : MuseStoreDefaultNodeId();
     SettingsCreateListRow(group, LangString_MUSE_ABOUT_NODE, node_id.c_str(), nullptr, 0, false);
     SettingsCreateListRow(group, LangString_MUSE_ABOUT_FIRMWARE, esp_app_get_description()->version, nullptr, 0, false);
@@ -584,6 +645,11 @@ static void BuildAbout() {
     if (info.paired) {
         SettingsCreateListRow(actions, LangString_MUSE_ABOUT_UNPAIR, "", OnUnpairClicked);
     }
+
+    lv_obj_t* power = SettingsCreateSection(column);
+    s_ui.keep_online = SettingsCreateToggle(SettingsCreateListGroup(power), LangString_MUSE_KEEP_ONLINE, OnKeepOnlineChanged);
+    lv_obj_set_state(s_ui.keep_online, LV_STATE_CHECKED, MuseKeepOnlineEnabled());
+    SettingsCreateSectionHint(power, LangString_MUSE_KEEP_ONLINE_HINT);
 }
 
 // ---- 视图切换与页面外壳 -----------------------------------------------------------
@@ -614,6 +680,10 @@ static void ShowView(MuseView view) try {
     lv_obj_clean(s_ui.content);
     s_ui.scroll = nullptr;
     s_ui.pair_dynamic = nullptr;
+    s_ui.empty_status = nullptr;
+    s_ui.about_state = nullptr;
+    s_ui.about_vm = nullptr;
+    s_ui.keep_online = nullptr;
     s_view = view;
     lv_label_set_text(s_ui.title, ViewTitle(view));
     const bool footer = view == MuseView::Reader;
@@ -653,7 +723,9 @@ static void Poll() try {
     if (s_ui.screen == nullptr) {
         return;
     }
+    SyncPowerHolds();  // 开关的开机读盘晚于进页面时，在这里补齐
     const MuseServiceStatus status = MuseServiceGetStatus();
+    // 连接状态只改对应的那个标签（文案真的变了才改），不重建视图：墨水屏上重建就是一次大面积刷新
     std::string text = StatusText(status);
     if (text != s_status_text) {
         s_status_text = std::move(text);
@@ -673,6 +745,9 @@ static void Poll() try {
         case MuseView::Reader:
             if (ReaderOutdated()) {
                 ShowView(MuseView::Reader);
+            } else if (s_ui.empty_status != nullptr && EmptyStatusText(status.state) != s_empty_text) {
+                s_empty_text = EmptyStatusText(status.state);
+                lv_label_set_text(s_ui.empty_status, s_empty_text);
             }
             break;
         case MuseView::History: {
@@ -685,11 +760,26 @@ static void Poll() try {
         case MuseView::Pairing:
             PollPairing();
             break;
-        case MuseView::About:
-            if (status.state != s_about_state || MuseStoreGetInfo().paired != s_about_paired) {
-                ShowView(MuseView::About);
+        case MuseView::About: {
+            if (MuseStoreGetInfo().paired != s_about_paired) {
+                ShowView(MuseView::About);  // 可用的操作变了（多出或少了「解除配对」），需要重建
+                break;
+            }
+            if (status.state != s_about_state && s_ui.about_state != nullptr) {
+                s_about_state = status.state;
+                lv_label_set_text(s_ui.about_state, StateText(status.state));
+            }
+            const char* vm = status.vm_name[0] != '\0' ? status.vm_name : "-";
+            if (s_ui.about_vm != nullptr && s_about_vm != vm) {
+                s_about_vm = vm;
+                lv_label_set_text(s_ui.about_vm, vm);
+            }
+            if (s_ui.keep_online != nullptr &&
+                lv_obj_has_state(s_ui.keep_online, LV_STATE_CHECKED) != MuseKeepOnlineEnabled()) {
+                lv_obj_set_state(s_ui.keep_online, LV_STATE_CHECKED, MuseKeepOnlineEnabled());
             }
             break;
+        }
     }
 } catch (const std::bad_alloc&) {
     ESP_LOGE(kTag, "operation=poll result=no_memory");
@@ -698,12 +788,16 @@ static void Poll() try {
 static void OnPower(UiPagePowerEvent event) {
     if (event == UiPagePowerEvent::PauseApplications) {
         MuseSetPageForeground(false);
+        s_power_paused = true;
+        SyncPowerHolds();  // 进待机：归还联网与禁待机需求（电源键手动待机也走这里）
         if (s_view == MuseView::Pairing) {
             // 进待机前停掉蓝牙（配对任务自己也会发现待机并停止）；唤醒后轮询会重新发起配对
             MusePairCancel();
         }
     } else if (event == UiPagePowerEvent::ResumeApplications) {
         MuseSetPageForeground(s_ui.screen != nullptr);
+        s_power_paused = false;
+        SyncPowerHolds();
     }
 }
 
@@ -715,6 +809,7 @@ static void OnLeave() {
     MuseSetPageForeground(false);
     s_ui = {};
     s_status_text.clear();
+    SyncPowerHolds();  // 页面已不在：归还全部电源需求
 }
 
 static bool PageBy(int delta) {
@@ -861,6 +956,9 @@ lv_obj_t* MuseScreen::Create() {
     // 进入页面时已有的推送不算「新到达」；阅读视图默认就是最新一条
     s_seen_arrival = MuseInboxLatestArrivalId();
     MuseSetPageForeground(true);
+    // 待机期间重建页面（例如换语言）时不抢在唤醒之前申请
+    s_power_paused = StandbyPresentation::IsActive();
+    SyncPowerHolds();
     ShowView(MuseView::Reader);
 
     VkKeyScreenDesc keys{MuseScreen::Create, OnVkKey};

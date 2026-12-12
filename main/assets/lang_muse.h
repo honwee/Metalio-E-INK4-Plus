@@ -51,3 +51,8 @@ extern const char* LangString_MUSE_UNPAIR_CONFIRM;
 extern const char* LangString_MUSE_UNPAIR_DONE;
 extern const char* LangString_MUSE_URGENT_FMT;
 extern const char* LangString_MUSE_BUSY;
+extern const char* LangString_MUSE_EMPTY_CONNECTED;
+extern const char* LangString_MUSE_EMPTY_CONNECTING;
+extern const char* LangString_MUSE_EMPTY_WAITING;
+extern const char* LangString_MUSE_KEEP_ONLINE;
+extern const char* LangString_MUSE_KEEP_ONLINE_HINT;
