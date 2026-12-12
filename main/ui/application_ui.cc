@@ -3,9 +3,7 @@
 #include "sdkconfig.h"
 #include "config.h"
 #include "assets/lang_config.h"
-#include "assets/lang_app_store.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
-#include "ui/apps/app_store/app_store_screen.h"
 #include "ui/apps/assistant/assistant_screen.h"
 #include "ui/apps/cloud/cloud_screen.h"
 #include "ui/apps/settings/settings_screen.h"
@@ -56,7 +54,6 @@ static const UiApplicationEntry kApplications[] = {
     {UiAppId::Wallpaper, "A:ic_app_home_wallpaper.spng", &LangString_HOME_APP_WALLPAPER, WallpaperScreen::Create},
     {UiAppId::Cloud, "A:ic_app_home_cloud.spng", &LangString_HOME_APP_CLOUD, CloudScreen::Create},
     {UiAppId::Settings, "A:ic_app_home_setting.spng", &LangString_HOME_APP_SETTINGS, SettingsScreen::Create},
-    {UiAppId::Store, "A:ic_app_home_cloud.spng", &LangString_STORE_TITLE, AppStoreScreen::Create},
     #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     {UiAppId::Phone, "A:ic_app_home_phone.spng", &LangString_HOME_APP_PHONE, PhoneScreen::Create},
     #endif
@@ -151,7 +148,6 @@ static bool IsPageWaveVisible() {
 }
 
 static void PrepareApplicationNavigation() {
-    AppStoreScreen::PrepareNavigation();
     ReleaseReaderForSystemHome();
 }
 

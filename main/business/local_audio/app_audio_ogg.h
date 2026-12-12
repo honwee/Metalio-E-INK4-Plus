@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
-#include "app_api.h"
+#include "app_audio_types.h"
 
 class AppAudioOggReader {
 public:

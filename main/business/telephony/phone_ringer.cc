@@ -7,7 +7,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include "boards/common/haptics/vibration.h"
-#include "business/app_store/app_audio_player.h"
+#include "business/local_audio/app_audio_player.h"
 #include "phone_ringer.h"
 #include "ringtone_preferences.h"
 
@@ -95,7 +95,7 @@ void PhoneRingerStart() {
         return;
     }
     try {
-        s_player = AppAudioCreate({});
+        s_player = AppAudioCreate();
         AppAudioSetForeground(s_player, true);
         xz_app_audio_config_t config{};
         config.struct_size = sizeof(config);

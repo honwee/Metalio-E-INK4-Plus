@@ -3,7 +3,6 @@
 #include <string>
 #include "cloudzao_endpoints.h"
 
-inline const char* const kApiDefaultAppStoreUrl = cloudzao_app_store_url;
 inline const char* const kApiHost = cloudzao_host;
 inline const char* const kApiDefaultOtaUrl = cloudzao_ota_url;
 inline const char* const kApiBookToolsUrl = cloudzao_book_tools_url;

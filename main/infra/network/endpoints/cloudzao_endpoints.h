@@ -6,8 +6,6 @@ extern "C" {
 
 extern const char cloudzao_log_upload_host[];
 extern const char cloudzao_path_device_logs[];
-extern const char cloudzao_app_store_url[];                        // 应用商店默认 API 基址
-extern const char cloudzao_app_store_bug_reports_url[];            // 应用问题反馈地址，%s 为应用 ID
 extern const char cloudzao_host[];                                 // 业务 API 基址
 extern const char cloudzao_ota_url[];                              // OTA 检查地址
 extern const char yunxin_ota_url[];                                // 云信 OTA 检查地址

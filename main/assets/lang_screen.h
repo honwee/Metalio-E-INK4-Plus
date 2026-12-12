@@ -2,6 +2,8 @@
 
 extern const char* LangString_SETTINGS_STORAGE_USB_CAMERA_RESTART;
 extern const char* LangString_TOUCH_MISSING_HINT;
+extern const char* LangString_STORE_CONFIRM;
+extern const char* LangString_STORE_BUSY;
 extern const char* LangString_YUNXIN_BINDING_OPEN_AI;
 extern const char* LangString_YUNXIN_BINDING_CHECKING;
 extern const char* LangString_YUNXIN_BINDING_SCAN;

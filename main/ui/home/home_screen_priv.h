@@ -73,9 +73,6 @@ constexpr int kBayerThreshold = 2;
 struct AppEntry {
     const char* icon_path;
     lv_obj_t* (*create)();
-    std::string installed_id;       // 已安装应用 ID；内置应用为空
-    std::string installed_name;     // 已安装应用中文名
-    std::string installed_name_en;  // 已安装应用英文名
     UiAppId builtin_id = UiAppId::None; // 内置应用经统一入口打开，保留独立页面快捷入口
 };
 
@@ -87,7 +84,7 @@ extern std::vector<AppEntry> kSlashApps;
 extern int kTotalApps;
 extern int kSlashAppCount;
 
-/** @brief 按当前语言获取内置或已安装应用名 */
+/** @brief 按当前语言获取内置应用名 */
 const char* Home_AppLabel(const AppEntry& entry);
 extern lv_obj_t* Home_apps;
 extern lv_obj_t* Home_page_lbl;

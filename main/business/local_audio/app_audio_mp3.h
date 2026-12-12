@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <vector>
 #include <minimp3_ex.h>
-#include "app_api.h"
+#include "app_audio_types.h"
 
 class AppAudioMp3Reader {
 public:

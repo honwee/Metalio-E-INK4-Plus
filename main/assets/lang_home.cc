@@ -7,7 +7,6 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include "sysmgmt/tasks/task_executor.h"
-#include "assets/lang_app_store.h"
 #include "assets/lang_bluetooth.h"
 #include "assets/lang_charging.h"
 #include "assets/lang_config.h"
@@ -33,86 +32,8 @@ static bool s_language_writer = false;            // 同时只运行一个语言
       "USB camera is in use. Restart before using USB disk.")                                                                                                                              \
     X(TOUCH_MISSING_HINT, "未检测到触摸屏，请关机后检查连接。",                                                                                                                            \
       "Touchscreen not detected. Power off and check the connection.")                                                                                                                     \
-    X(STORE_READING_INSTALLED, "正在读取已安装应用…", "Reading installed apps…")                                                                                                           \
-    X(STORE_FETCHING, "正在获取商店应用…", "Fetching store apps…")                                                                                                                         \
-    X(STORE_FETCHING_DETAIL, "正在获取应用详情…", "Fetching app details…")                                                                                                                 \
-    X(STORE_REFRESHED, "应用列表已更新", "App list updated")                                                                                                                               \
-    X(STORE_OFFLINE_INSTALLED, "无法连接应用商店，已安装应用仍可使用",                                                                                                                     \
-      "Cannot connect to App Store. Installed apps are still available.")                                                                                                                  \
-    X(STORE_NO_INSTALLED, "暂无已安装应用", "No installed apps")                                                                                                                           \
-    X(STORE_EMPTY, "暂无可用应用", "No apps available")                                                                                                                                    \
-    X(STORE_QUEUED, "等待安装", "Queued")                                                                                                                                                  \
-    X(STORE_CANCELLING, "正在取消", "Cancelling")                                                                                                                                          \
-    X(STORE_CANCELLED, "已取消安装", "Installation cancelled")                                                                                                                             \
-    X(STORE_VERIFYING, "正在校验…", "Verifying…")                                                                                                                                          \
-    X(STORE_INSTALLING, "正在安装…", "Installing…")                                                                                                                                        \
-    X(STORE_REMOVING, "正在删除应用…", "Uninstalling app…")                                                                                                                                \
-    X(STORE_INSTALLED_DONE, "应用已安装", "App installed")                                                                                                                                 \
-    X(STORE_UPDATED, "应用已更新", "App updated")                                                                                                                                          \
-    X(STORE_REMOVED, "应用已删除", "App uninstalled")                                                                                                                                      \
-    X(STORE_CAT_OFFICIAL, "官方推荐", "Official")                                                                                                                                          \
-    X(STORE_CAT_RECOMMEND, "推荐", "Recommended")                                                                                                                                          \
-    X(STORE_CAT_GAME, "游戏", "Games")                                                                                                                                                     \
-    X(STORE_CAT_OFFICE, "办公", "Office")                                                                                                                                                  \
-    X(STORE_CAT_PUZZLE, "益智", "Puzzle")                                                                                                                                                  \
-    X(STORE_CAT_FOCUS, "专注", "Focus")                                                                                                                                                    \
-    X(STORE_CAT_TREND, "潮流", "Trend")                                                                                                                                                    \
-    X(STORE_SEARCH_HINT, "搜索应用名称", "Search app name")                                                                                                                            \
-    X(STORE_DETAILS, "应用详情", "App details")                                                                                                                                            \
-    X(STORE_VERSION, "当前版本", "Version")                                                                                                                                                \
-    X(STORE_SIZE, "应用大小", "App size")                                                                                                                                                  \
-    X(STORE_CATEGORY, "类别", "Category")                                                                                                                                                  \
-    X(STORE_LANGUAGE, "语言", "Languages")                                                                                                                                                 \
-    X(STORE_LANGUAGE_ZH, "简体中文", "Simplified Chinese")                                                                                                                                 \
-    X(STORE_LANGUAGE_EN, "英语", "English")                                                                                                                                                \
-    X(STORE_DESCRIPTION, "应用描述", "Description")                                                                                                                                        \
-    X(STORE_RELEASE_NOTES, "更新说明", "Release notes")                                                                                                                                    \
-    X(STORE_PROVIDER, "提供者", "Provider")                                                                                                                                                \
-    X(STORE_LAST_UPDATED, "最近更新", "Last updated")                                                                                                                                      \
-    X(STORE_NOT_PROVIDED, "未提供", "Not provided")                                                                                                                                        \
-    X(STORE_LOCATION, "存储位置", "Storage")                                                                                                                                               \
-    X(STORE_CHECKING, "正在检查", "Checking")                                                                                                                                              \
-    X(STORE_CANCEL, "取消", "Cancel")                                                                                                                                                      \
-    X(STORE_NO_MATCH, "暂无符合条件的应用", "No matching apps")                                                                                                                            \
-    X(STORE_TITLE, "应用商店", "App Store")                                                                                                                                                \
-    X(STORE_INSTALL, "安装", "Install")                                                                                                                                                    \
-    X(STORE_UPDATE, "更新", "Update")                                                                                                                                                      \
-    X(STORE_CHECK_UPDATE, "检查更新", "Check for updates")                                                                                                                                 \
-    X(STORE_UPDATE_CONFIRM_FMT, "发现新版本 %s\n是否更新？", "New version available: %s\nUpdate this app?")                                                                                \
     X(STORE_CONFIRM, "确认", "Confirm")                                                                                                                                                    \
-    X(STORE_RUN, "打开", "Open")                                                                                                                                                           \
-    X(STORE_REMOVE, "删除应用", "Uninstall")                                                                                                                                               \
-    X(STORE_FEEDBACK, "反馈", "Feedback")                                                                                                                                                  \
-    X(STORE_FEEDBACK_TITLE, "应用反馈", "App feedback")                                                                                                                                    \
-    X(STORE_FEEDBACK_HINT, "描述这个应用的问题", "Describe the problem with this app")                                                                                                     \
-    X(STORE_FEEDBACK_SENDING, "正在提交反馈…", "Sending feedback…")                                                                                                                         \
-    X(STORE_FEEDBACK_DONE, "反馈已提交", "Feedback sent")                                                                                                                                  \
-    X(STORE_FEEDBACK_EMPTY, "请先输入反馈内容", "Enter feedback first")                                                                                                                    \
-    X(STORE_FEEDBACK_LIMIT, "最多300字", "Up to 300 characters")                                                                                                                      \
-    X(STORE_LOADING, "正在读取应用…", "Loading apps…")                                                                                                                                     \
     X(STORE_BUSY, "正在处理，请稍候…", "Working. Please wait…")                                                                                                                            \
-    X(STORE_DOWNLOAD_BUSY, "正在下载中，请稍后再试", "Download in progress. Please try again later.")                                                                                      \
-    X(STORE_CURRENT, "已是最新版本", "Already up to date")                                                                                                                                 \
-    X(STORE_REMOVE_CONFIRM, "确认删除此应用？本机安装文件将被删除，可从商店重新安装。",                                                                                                    \
-      "Uninstall this app? Local installation files will be deleted. You can install it again from the Store.")                                                                            \
-    X(STORE_SD_ERROR, "SD 卡不可用或写入失败，请检查 SD 卡及 USB 模式",                                                                                                                    \
-      "SD card unavailable or write failed. Check the card and USB mode.")                                                                                                                 \
-    X(STORE_FORBIDDEN, "设备未绑定或归属异常，请检查设备绑定", "Device binding unavailable. Check device binding.")                                                                        \
-    X(STORE_UNAVAILABLE, "应用版本不可用，请刷新列表", "App version unavailable. Refresh the list.")                                                                                       \
-    X(STORE_CATALOG_EXPIRED, "应用列表已过期，请刷新", "App list expired. Refresh the list.")                                                                                              \
-    X(STORE_WITHDRAWN, "此版本已下架，请刷新列表", "This version was withdrawn. Refresh the list.")                                                                                        \
-    X(STORE_PACKAGE_CHANGED, "下载信息已变化，请重新安装", "Download information changed. Install again.")                                                                                 \
-    X(STORE_RANGE_ERROR, "下载进度无效，请重新安装", "Download progress invalid. Install again.")                                                                                          \
-    X(STORE_UNSUPPORTED, "设备或固件不兼容，请检查固件版本", "Device or firmware incompatible. Check firmware.")                                                                           \
-    X(STORE_SERVICE_BUSY, "服务繁忙，请稍后重试", "Service busy. Try again later.")                                                                                                        \
-    X(STORE_NETWORK_ERROR, "无法连接应用商店，请检查网络", "Cannot connect to App Store. Check the network.")                                                                              \
-    X(STORE_VERIFY_ERROR, "应用文件校验失败，请重新下载", "App file verification failed. Download it again.")                                                                              \
-    X(STORE_MEMORY_ERROR, "可用内存不足，请关闭其他功能后重试",                                                                                                                            \
-      "Not enough memory. Close other features and try again.")                                                                                                                            \
-    X(STORE_RUN_ERROR, "应用加载失败，请检查应用与固件的兼容性",                                                                                                                           \
-      "App could not load. Check app and firmware compatibility.")                                                                                                                         \
-    X(STORE_INVALID, "应用目录无效或接口版本不兼容", "Invalid app catalog or incompatible API version.")                                                                                   \
-    X(STORE_SERVER_ERROR, "应用商店地址无效，请检查服务配置", "Invalid store address. Check service settings.")                                                                            \
     X(YUNXIN_BINDING_OPEN_AI, "请前往网易AI扫码绑定设备", "Open NetEase AI and scan the code to link your device.")                                                                        \
     X(YUNXIN_BINDING_CHECKING, "正在检查设备绑定，请稍候…", "Checking device link. Please wait...")                                                                                        \
     X(YUNXIN_BINDING_SCAN, "请使用小程序扫码绑定设备\n完成绑定后即可使用此功能",                                                                                                           \

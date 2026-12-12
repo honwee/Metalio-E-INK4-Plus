@@ -272,9 +272,6 @@ set(APP_SOURCE_GLOB_FLAGS)
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     set(APP_SOURCE_GLOB_FLAGS CONFIGURE_DEPENDS)
 endif()
-file(GLOB APP_STORE_SRCS ${APP_SOURCE_GLOB_FLAGS} "${CMAKE_CURRENT_SOURCE_DIR}/business/app_store/*.cc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/app_store/*.cc")
-
 file(GLOB HOME_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/home/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/home/pixel/*.cc"
@@ -352,6 +349,7 @@ file(GLOB FEATURE_SERVICE_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/business/cloud/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/weather/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/haptics/*.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/business/local_audio/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/network/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/ime/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/transfer/*.cc"
@@ -469,7 +467,6 @@ idf_component_register(
         ${READER_SRCS}
         ${OTA_UI_SRCS}
         ${HOME_SCREEN_SRCS}
-        ${APP_STORE_SRCS}
         ${SETTINGS_SCREEN_SRCS}
         ${BLUETOOTH_SCREEN_SRCS}
         ${NETWORK_SCREEN_SRCS}
@@ -525,7 +522,7 @@ idf_component_register(
     LDFRAGMENTS "boards/common/bus/i2c/i2c_critical.lf"
     PRIV_REQUIRES
         esp_driver_usb_serial_jtag
-        bt elf_loader minimp3 espressif__zlib espressif__freetype espressif__esp_new_jpeg
+        bt minimp3 espressif__zlib espressif__freetype espressif__esp_new_jpeg
         esp-wifi-connect esp-ml307 espressif__cjson noise_core secure_random muse_link muse_pair 78__esp-opus-encoder 78__esp-opus
 )
 

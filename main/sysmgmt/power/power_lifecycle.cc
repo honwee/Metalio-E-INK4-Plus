@@ -6,12 +6,9 @@
 #include <freertos/idf_additions.h>
 #include <freertos/task.h>
 #include <wifi_station.h>
-#include "business/app_store/app_network.h"
-#include "business/app_store/app_files.h"
 #include "infra/tasks/task_create.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
 #include "business/network/wifi_setup.h"
-#include "business/app_store/app_camera_preview.h"
 #include "sysmgmt/system_state.h"
 #include "sysmgmt/audio/audio_runtime.h"
 #include "power_lifecycle.h"
@@ -78,10 +75,10 @@ static void NotifyNetworkChanged() {
 static void PowerOffTask(void*) {
     TtfConvertCancel();
     const int64_t font_deadline = esp_timer_get_time() + 30000000;
-    while ((TtfConvertBusy() || AppCameraPreviewBusy() || AppNetworkBusy() || AppFilesBusy()) && esp_timer_get_time() < font_deadline) {
+    while (TtfConvertBusy() && esp_timer_get_time() < font_deadline) {
         vTaskDelay(pdMS_TO_TICKS(20));
     }
-    esp_err_t result = (TtfConvertBusy() || AppCameraPreviewBusy() || AppNetworkBusy() || AppFilesBusy()) ? ESP_ERR_TIMEOUT : power_hw_prepare_power_off();
+    esp_err_t result = TtfConvertBusy() ? ESP_ERR_TIMEOUT : power_hw_prepare_power_off();
     if (result == ESP_OK) {
         power_hw_pa_set(false);
         const auto sd = power_hw_sd_restore();
@@ -295,15 +292,6 @@ bool PowerLifecycleIsPoweringOff() {
 }
 
 const char* PowerLifecyclePendingStandbyWork() {
-    if (AppFilesBusy()) {
-        return "app_files";
-    }
-    if (AppNetworkBusy()) {
-        return "app_network";
-    }
-    if (AppCameraPreviewBusy()) {
-        return "camera_drain";
-    }
     if (!SdAccessIsIdle()) {
         return "sd_drain";
     }

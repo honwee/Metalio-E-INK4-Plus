@@ -7,8 +7,7 @@
 #include <esp_log.h>
 #include "assets/lang_cellular.h"
 #include "assets/lang_config.h"
-#include "business/app_store/app_audio_player.h"
-#include "business/app_store/app_store.h"
+#include "business/local_audio/app_audio_player.h"
 #include "business/telephony/ringtone_preferences.h"
 #include "infra/storage/key_bindings.h"
 #include "sysmgmt/tasks/task_executor.h"
@@ -88,8 +87,7 @@ static void StartPreview(const std::string& basename) {
     if (relative.empty()) {
         return;
     }
-    AppStoreItem item {};
-    s_preview = AppAudioCreate(item);
+    s_preview = AppAudioCreate();
     if (!s_preview) {
         ESP_LOGE(kTag, "operation=preview stage=create result=no_memory");
         return;

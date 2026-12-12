@@ -5,7 +5,7 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "lvgl.h"
-#include "assets/lang_app_store.h"
+#include "assets/lang_screen.h"
 #include "a2ui_render.h"
 #include "a2ui_image.h"
 #include "a2ui_internal.h"

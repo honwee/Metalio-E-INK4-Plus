@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
-#include "app_api.h"
+#include "app_audio_types.h"
 
 struct AppAudioWav {
     uint64_t offset = 0; // PCM 起始字节

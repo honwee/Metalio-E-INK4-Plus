@@ -248,7 +248,7 @@ void HomePixel_Build(lv_obj_t* screen, lv_coord_t status_height) {
     lv_obj_set_style_text_align(s.date, LV_TEXT_ALIGN_CENTER, 0);
 
     const int panel_width = X(700);
-    static const AppEntry recent_app = {nullptr, BookScreen::CreateLatest, {}, {}, {}, UiAppId::Book};
+    static const AppEntry recent_app = {nullptr, BookScreen::CreateLatest, UiAppId::Book};
     auto* reading = Card(X(64), Y(454), panel_width, Y(144), recent_app);
     BlackTab(reading, LangString_BOOK_RECENT, false);
     s.recent = Text(reading, LangString_BOOK_NO_RECENT, X(30), Y(48), TextFont(), X(490));

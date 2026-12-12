@@ -8,8 +8,7 @@ enum class UiAppId : uint8_t {
     Wallpaper, // 壁纸
     Cloud, // 传输
     Settings, // 设置
-    Store, // 应用商店
-    Phone, // 电话
+    Phone = 7, // 电话；6 原为已移除的应用商店，数值保持不变
 };
 
 struct UiAppInfo {

@@ -100,8 +100,7 @@ def check(root, databases=()):
         text = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*',
                       lambda m: "\n" * m[0].count("\n") if m[0].startswith("/") else m[0],
                       text, flags=re.DOTALL)
-        # ELF networking reports actual allocation failures instead of applying firmware debug headroom.
-        if source.as_posix() not in {"infra/tasks/task_create.cc", "business/app_store/app_network.cc"}:
+        if source.as_posix() != "infra/tasks/task_create.cc":
             for match in re.finditer(r'\bxTaskCreate(?:PinnedToCoreWithCaps|PinnedToCore|WithCaps)?\s*\(', text):
                 line = text.count("\n", 0, match.start()) + 1
                 errors.append(f"main/{source.as_posix()}:{line}: dynamic tasks must use FirmwareCreateTask")

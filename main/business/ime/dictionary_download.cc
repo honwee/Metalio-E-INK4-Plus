@@ -14,7 +14,6 @@
 #include "dictionary_download.h"
 #include "assets/lang_config.h"
 #include "assets/lang_screen.h"
-#include "assets/lang_app_store.h"
 #include "boards/common/board/board.h"
 #include "boards/common/storage/sd_access.h"
 #include "infra/diagnostics/firmware_memory.h"

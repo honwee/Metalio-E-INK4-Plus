@@ -140,7 +140,6 @@ static const ConfigField kFields[] = {
     CFG_INT("chat_cloud", "provider", BOARD_CHAT_PROVIDER_DEFAULT, 0, 2),
     CFG_BOOL("chat_cloud", "yx_tts", true),
     CFG_TEXT("ota", "skip_ver", "", 0),
-    CFG_TEXT("app_store", "server", "", 0),
     CFG_SCREEN("full_refresh_n", BOARD_DISPLAY_PARTIALS_PER_FULL, 1, INT32_MAX - 2),
 #if CONFIG_IDF_TARGET_ESP32S31
     CFG_SCREEN("refresh_profile", BOARD_REFRESH_PROFILE_DEFAULT, 0, 2),
