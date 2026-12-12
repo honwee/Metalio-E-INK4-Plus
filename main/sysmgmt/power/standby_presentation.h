@@ -32,6 +32,18 @@ public:
     /** @brief 待机内容是否已就绪（经典页：至少完成一帧 flush；壁纸：解码就绪） */
     static bool IsPaintReady();
 
+    /**
+     * @brief 本次待机画面是否由待机壁纸提供（已选壁纸，且没有被「Muse 简报」样式取代）。
+     *        显示适配层据此决定进待机时冻结 flush 还是让 LVGL 把待机页画进帧缓冲。
+     */
+    static bool UsesWallpaper();
+
+    /**
+     * @brief 「Muse 简报」待机样式：内存里有更新的一期时重画待机画面；须在 LVGL 线程调用。
+     * @return 重画了返回 true；之后等 IsPaintReady() 再 EnterEpdSleep() 上墨。面板唤醒与 flush 解冻由调用方负责。
+     */
+    static bool RefreshMuseBrief();
+
     /** @brief LVGL flush 末包完成时调用（供 epdiy flush_cb） */
     static void NotifyFlushCompleted();
 

@@ -9,6 +9,7 @@
 #include "ui/common/widgets/screen_frontlight.h"
 #include "ui/apps/standby/standby_screen.h"
 #include "ui/apps/standby/standby_classic.h"
+#include "ui/apps/standby/standby_muse.h"
 #include "sysmgmt/power/standby_wallpaper.h"
 #include "business/wallpaper/wallpaper_active.h"
 #include "sysmgmt/power/power_lifecycle.h"
@@ -23,12 +24,13 @@
 static constexpr const char* TAG = "StandbyScreen";
 static constexpr const char* kScreenId = "standby";
 
-enum class StandbyVariant : uint8_t { None = 0, Classic = 1, Wallpaper = 2 };
+enum class StandbyVariant : uint8_t { None = 0, Classic = 1, Wallpaper = 2, MuseBrief = 3 };
 
 static bool s_as_overlay = false;
 static lv_obj_t* s_overlay_root = nullptr;
 static lv_obj_t* s_underlying_scr = nullptr;
 static StandbyVariant s_variant = StandbyVariant::None;
+static int s_restore_orient = -1;  // 简报样式进待机前的方向，退出时还原；-1 = 不需要还原
 static std::atomic<uint32_t> s_paint_token{0};
 static std::atomic<uint32_t> s_paint_flushed{0};
 static SemaphoreHandle_t s_park_done = nullptr;
@@ -65,6 +67,27 @@ static void EnsureStandbyPortrait() {
     }
 }
 
+// 简报样式：全屏，方向跟随「简报方向」设置；记下原方向，退出待机时还原给底层页面
+static void EnterMuseBriefOrient() {
+    s_restore_orient = DisplayUiGetOrient();
+    DisplayUiSetFullScreen(true);
+    if (DisplayUiSetOrient(StandbyMuse_Orient())) {
+        if (auto* disp = LVAdapterDisplay::Instance()) {
+            disp->RequestFullOnNextCommit();
+        }
+    }
+}
+
+static void RestoreOrientAfterMuseBrief() {
+    const int orient = s_restore_orient;
+    s_restore_orient = -1;
+    if (orient >= 0 && DisplayUiSetOrient(orient)) {
+        if (auto* disp = LVAdapterDisplay::Instance()) {
+            disp->RequestFullOnNextCommit();
+        }
+    }
+}
+
 static void ClearStatusBindings() {
     if (auto* disp = LVAdapterDisplay::Instance()) {
         disp->BindStatusWidgets(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
@@ -80,12 +103,19 @@ static void TeardownVariant() {
         StandbyClassic_Teardown();
     } else if (s_variant == StandbyVariant::Wallpaper) {
         StandbyWallpaper_Teardown();
+    } else if (s_variant == StandbyVariant::MuseBrief) {
+        StandbyMuse_Teardown();
     }
     s_variant = StandbyVariant::None;
 }
 
-static void MountVariant(lv_obj_t* root, bool as_overlay) {
-    if (PreferWallpaperVariant()) {
+// muse_brief：调用方已判定简报样式可用并切好了方向
+static void MountVariant(lv_obj_t* root, bool as_overlay, bool muse_brief = false) {
+    if (muse_brief) {
+        s_variant = StandbyVariant::MuseBrief;
+        ESP_LOGI(TAG, "variant=muse_brief orient=%d", DisplayUiGetOrient());
+        StandbyMuse_Build(root);
+    } else if (PreferWallpaperVariant()) {
         s_variant = StandbyVariant::Wallpaper;
         ESP_LOGI(TAG, "variant=wallpaper");
         StandbyWallpaper_Build(root);
@@ -103,6 +133,7 @@ static void TeardownHostState() {
     TeardownVariant();
     WallpaperFrame_Clear();
     DisplayUiSetFullScreen(false);
+    RestoreOrientAfterMuseBrief();
     PowerLifecycleSetStandby(false);
     s_as_overlay = false;
     s_overlay_root = nullptr;
@@ -157,7 +188,12 @@ void StandbyPresentation::Show() {
     }
     PowerLifecyclePrepareStandbyOverlay();
     ESP_LOGI(TAG, "show overlay on screen=%p", static_cast<void*>(under));
-    if (!PreferWallpaperVariant()) {
+    // 有简报且用户没关：用简报样式；否则沿用原来的选择（壁纸或经典页）
+    const bool muse_brief = StandbyMuse_Available();
+    s_restore_orient = -1;
+    if (muse_brief) {
+        EnterMuseBriefOrient();
+    } else if (!PreferWallpaperVariant()) {
         EnsureStandbyPortrait();
     }
 
@@ -179,7 +215,7 @@ void StandbyPresentation::Show() {
     s_paint_token.fetch_add(1, std::memory_order_relaxed);
     s_paint_flushed.store(0, std::memory_order_relaxed);
 
-    MountVariant(overlay, true);
+    MountVariant(overlay, true, muse_brief);
     lv_obj_move_foreground(overlay);
     lv_obj_add_event_cb(overlay, OnOverlayDeleted, LV_EVENT_DELETE, nullptr);
 
@@ -225,6 +261,8 @@ void StandbyPresentation::Dismiss() {
     s_underlying_scr = nullptr;
 
     DisplayUiSetFullScreen(false);
+    // 简报样式可能把方向切成了横屏：先还原，底层页面在恢复事件里按自己的需要再调整
+    RestoreOrientAfterMuseBrief();
     PowerLifecycleResumeStandbyActivities();
     // 勿在此 FullRefresh：会堵 LVGL 数秒，浅醒后侧键同步易把仍按下的电源当成已满长按→关机图
     // 底层下一帧落墨后再开前光（见 RequestRestoreFrontlightAfterCommit）
@@ -271,6 +309,24 @@ bool StandbyPresentation::IsPaintReady() {
     // 经典页：须等至少一帧 flush 落地，避免 standby_lp 过早 Park 在 CPU0 上再次刷屏
     const uint32_t tok = s_paint_token.load(std::memory_order_relaxed);
     return tok != 0 && s_paint_flushed.load(std::memory_order_relaxed) == tok;
+}
+
+bool StandbyPresentation::UsesWallpaper() {
+    return s_variant != StandbyVariant::MuseBrief && Wallpaper_HasStandbySelection();
+}
+
+bool StandbyPresentation::RefreshMuseBrief() {
+    if (!PowerLifecycleIsStandby() || s_variant != StandbyVariant::MuseBrief) {
+        return false;
+    }
+    // 先换绘制令牌：IsPaintReady 要等这次重画的帧 flush 完才为真
+    const uint32_t token = s_paint_token.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (!StandbyMuseBriefRefresh()) {
+        s_paint_flushed.store(token, std::memory_order_relaxed);  // 没有重画：仍算已就绪
+        return false;
+    }
+    s_paint_flushed.store(0, std::memory_order_relaxed);
+    return true;
 }
 
 void StandbyPresentation::NotifyFlushCompleted() {

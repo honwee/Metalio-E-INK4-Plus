@@ -24,6 +24,7 @@
 #include "boards/common/input/input.h"
 #include "boards/common/storage/sd_access.h"
 #include "business/diagnostics/panel_vcom.h"
+#include "business/muse/muse_briefs.h"
 #include "business/muse/muse_inbox.h"
 #include "business/muse/muse_pairing.h"
 #include "business/muse/muse_service.h"
@@ -46,6 +47,7 @@ static char s_line[1100];
 static char s_json[900];
 static uint8_t s_stage[720];
 static constexpr size_t kPushMaxBytes = 16 * 1024;  // 分块注入推送时的累积上限（超过正文上限，便于测拒绝路径）
+static constexpr size_t kBriefMaxBytes = 32 * 1024; // 分块注入简报时的累积上限（超过 24KB 的整包上限，便于测拒绝路径）
 
 static void WriteRaw(const char* data, size_t length) {
     // 与标准日志共用输出锁，保证一行不被日志打断。
@@ -229,7 +231,8 @@ static void ReplyMuseStatus(const char* cmd, bool ok, const char* detail) {
              "\"retry_in_s\":%u,\"registered_for_s\":%u,\"sessions\":%u,\"invokes\":%u,\"pushes\":%u,\"run_error\":%d,"
              "\"dev_override\":%s,\"sdk_token\":%s,\"sd_read_ok\":%s,\"link_stack_free\":%u,"
              "\"pair\":\"%s\",\"pair_error\":\"%s\",\"pair_running\":%s,\"pair_name\":\"%s\",\"pair_stack_free\":%u,"
-             "\"unread\":%u,\"inbox\":%u,\"foreground\":%s,\"cred_bytes\":%u,\"nvs_free_entries\":%u,\"bench\":%s}",
+             "\"unread\":%u,\"inbox\":%u,\"briefs\":%u,\"name_bytes\":%u,\"foreground\":%s,\"cred_bytes\":%u,"
+             "\"nvs_free_entries\":%u,\"bench\":%s}",
              cmd, ok ? "true" : "false", detail, MuseLinkStateName(link.state), store.paired ? "true" : "false",
              store.paired ? store.node_id : MuseStoreDefaultNodeId().c_str(), vm, static_cast<unsigned>(link.retry_in_s),
              static_cast<unsigned>(link.registered_for_s), static_cast<unsigned>(link.sessions),
@@ -238,7 +241,8 @@ static void ReplyMuseStatus(const char* cmd, bool ok, const char* detail) {
              sd.read_ok ? "true" : "false", static_cast<unsigned>(link.stack_free_bytes), MusePairPhaseName(pair.phase),
              MusePairErrorName(pair.error), pair.running ? "true" : "false", pair.device_name,
              static_cast<unsigned>(pair.stack_free_bytes), static_cast<unsigned>(MuseInboxUnreadCount()),
-             static_cast<unsigned>(MuseInboxGet()->size()), MuseIsPageForeground() ? "true" : "false",
+             static_cast<unsigned>(MuseInboxGet()->size()), static_cast<unsigned>(MuseBriefsGet()->size()),
+             static_cast<unsigned>(strlen(link.muse_name)), MuseIsPageForeground() ? "true" : "false",
              static_cast<unsigned>(store.blob_bytes), static_cast<unsigned>(store.nvs_free_entries),
 #if CONFIG_MUSE_PAIR_BENCH
              "true"
@@ -300,6 +304,71 @@ static void HandleMusePush(const cJSON* root) try {
     Reply(s_json);
 } catch (const std::bad_alloc&) {
     ReplyStatus("muse_push", false, "no_memory");
+}
+
+// {"cmd":"muse_brief","json":"…"}：json 是 ink.brief 参数对象的 JSON 文本（作为字符串传）。
+// 和 muse_push 一样分多行发：前面的行带 "more":true 只累积，最后一行不带 more 才真正注入，
+// 走与 ink.brief 相同的业务路径（同样的校验与上限）。
+static void HandleMuseBrief(const cJSON* root) try {
+    static std::string pending;
+    const cJSON* json = cJSON_GetObjectItemCaseSensitive(root, "json");
+    if (cJSON_IsString(json)) {
+        if (pending.size() + strlen(json->valuestring) > kBriefMaxBytes) {
+            pending.clear();
+            ReplyStatus("muse_brief", false, "too_long");
+            return;
+        }
+        pending.append(json->valuestring);
+    }
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "more"))) {
+        snprintf(s_json, sizeof(s_json), "{\"cmd\":\"muse_brief\",\"ok\":true,\"detail\":\"more\",\"bytes\":%u}",
+                 static_cast<unsigned>(pending.size()));
+        Reply(s_json);
+        return;
+    }
+    std::string error;
+    MuseBriefPushInfo info;
+    const size_t bytes = pending.size();
+    const bool ok = MuseBriefPushFromJson(pending.c_str(), error, &info);
+    pending.clear();
+    // 错误原因是给 Muse 看的英文句子：去掉会破坏这一行 JSON 的字符后原样回显
+    for (char& c : error) {
+        if (c == '"' || c == '\\' || static_cast<unsigned char>(c) < 0x20) {
+            c = '\'';
+        }
+    }
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"muse_brief\",\"ok\":%s,\"detail\":\"%.200s\",\"bytes\":%u,\"id\":%u,\"brief\":%u,"
+             "\"sections\":%u,\"items\":%u,\"unread\":%u,\"briefs\":%u}",
+             ok ? "true" : "false", ok ? "ok" : error.c_str(), static_cast<unsigned>(bytes),
+             static_cast<unsigned>(info.id), static_cast<unsigned>(info.brief_id), static_cast<unsigned>(info.sections),
+             static_cast<unsigned>(info.items), static_cast<unsigned>(MuseInboxUnreadCount()),
+             static_cast<unsigned>(MuseBriefsGet()->size()));
+    Reply(s_json);
+} catch (const std::bad_alloc&) {
+    ReplyStatus("muse_brief", false, "no_memory");
+}
+
+// {"cmd":"muse_pref","standby_brief":0|1,"orient":-1..2}：查看或修改「待机显示简报」「简报方向」。
+// 只改内存并把落盘交给存储任务（这里是 PSRAM 栈，不能碰 NVS）。
+static void HandleMusePref(const cJSON* root) {
+    const cJSON* standby = cJSON_GetObjectItemCaseSensitive(root, "standby_brief");
+    const cJSON* orient = cJSON_GetObjectItemCaseSensitive(root, "orient");
+    if (cJSON_IsNumber(standby)) {
+        MuseSetStandbyBriefPref(standby->valueint != 0);
+    }
+    if (cJSON_IsNumber(orient)) {
+        MuseSetBriefOrientPref(orient->valueint);
+        if (orient->valueint >= 0) {
+            MuseSetBriefLastOrient(orient->valueint);
+        }
+    }
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"muse_pref\",\"ok\":true,\"standby_brief\":%d,\"orient\":%d,\"last_orient\":%d,"
+             "\"keep_online\":%s}",
+             MuseStandbyBriefPref(), MuseBriefOrientPref(), MuseBriefLastOrient(),
+             MuseKeepOnlineEnabled() ? "true" : "false");
+    Reply(s_json);
 }
 
 static void HandleMusePair(const cJSON* root) {
@@ -449,6 +518,10 @@ static bool HandleLine(const char* line) {
         HandleMusePair(root);
     } else if (!strcmp(name, "muse_push")) {
         HandleMusePush(root);
+    } else if (!strcmp(name, "muse_brief")) {
+        HandleMuseBrief(root);
+    } else if (!strcmp(name, "muse_pref")) {
+        HandleMusePref(root);
     } else if (!strcmp(name, "muse_req")) {
         HandleMuseRequest(root);
     } else if (!strcmp(name, "muse_unpair")) {

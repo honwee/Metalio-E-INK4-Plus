@@ -4,7 +4,10 @@
 #include "boards/common/power/cx25601n/charger_control.h"
 #include "ui/apps/settings/settings_tabs.h"
 #include "assets/lang_config.h"
+#include "assets/lang_muse.h"
+#include "business/muse/muse_service.h"
 #include "ui/apps/settings/settings_common.h"
+#include "ui/apps/standby/standby_muse.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 
@@ -198,6 +201,17 @@ void SettingsPowerTab_Build(lv_obj_t* page) {
     char hint[128];
     std::snprintf(hint, sizeof(hint), LangString_SETTINGS_POWER_STANDBY_HINT, duration);
     SettingsCreateSectionHint(standby, hint);
+    // 待机样式「Muse 简报」：与 Muse 设置视图里的是同一个开关；关闭即恢复原来的待机样式（壁纸或经典页）
+    auto* standby_brief = SettingsCreateToggle(SettingsCreateListGroup(standby), LangString_MUSE_STANDBY_BRIEF,
+                                               [](lv_event_t* event) {
+                                                   const bool enabled = lv_obj_has_state(
+                                                       lv_event_get_current_target_obj(event), LV_STATE_CHECKED);
+                                                   if (StandbyMuse_Enabled() != enabled) {
+                                                       MuseSetStandbyBriefPref(enabled);
+                                                   }
+                                               });
+    lv_obj_set_state(standby_brief, LV_STATE_CHECKED, StandbyMuse_Enabled());
+    SettingsCreateSectionHint(standby, LangString_MUSE_STANDBY_BRIEF_HINT);
     RefreshOptions();
 }
 

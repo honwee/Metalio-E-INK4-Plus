@@ -1,6 +1,8 @@
 #include "business/muse/muse_service.h"
 
+#include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -14,12 +16,16 @@
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <mutex>
 #include "boards/common/board/board.h"
+#include "business/muse/muse_brief.h"
+#include "business/muse/muse_briefs.h"
 #include "business/muse/muse_inbox.h"
 #include "business/muse/muse_store.h"
 #include "infra/storage/settings.h"
 #include "infra/tasks/task_create.h"
 #include "muse_link.h"
+#include "sysmgmt/power/policy/power_policy.h"
 #include "sysmgmt/power/power_lifecycle.h"
 #include "sysmgmt/tasks/task_executor.h"
 
@@ -36,46 +42,63 @@ static constexpr int64_t kNetworkKickMinIntervalUs = 15LL * 1000000;  // 联网�
 static const char kGuide[] =
     "# Metalio E-Ink4 Plus\n"
     "\n"
-    "A pocket e-ink reader that usually sits on the user's desk. Screen: 4.7-inch black-and-white "
-    "e-paper, portrait, about 680x1212 px. It refreshes slowly, keeps showing the last page without "
-    "power, and has no color, no animation and no images in pushed messages. The user reads it at a "
-    "glance, like a paper note.\n"
+    "A pocket e-ink reader on the user's desk. 4.7-inch black-and-white e-paper, about 680x1212 px "
+    "(portrait or landscape). Slow refresh, no color, no images. It keeps the last page without power and "
+    "shows the latest briefing on its standby screen. The user reads it at a glance, like a newspaper page.\n"
     "\n"
     "## Commands\n"
-    "- `ink.push`: put one message on the device. It goes into the device's Muse inbox (latest 30 kept) "
-    "and is shown full-screen while the Muse page is open; otherwise it is counted as unread. Good for "
-    "briefings, intelligence digests, daily summaries and reminders worth keeping on a desk display "
-    "(简报、情报摘要、每日总结、提醒).\n"
-    "- `ink.status`: battery, whether the Muse page is in the foreground, unread count. Call it when you "
-    "need to know whether a push will be seen right now.\n"
+    "- `ink.brief`: a structured briefing, laid out as a newspaper-style board: each section is a bordered "
+    "card, each item one line \"title | summary\"; the user taps an item to read its body. USE THIS for every "
+    "periodic digest (定时简报、聚合简报、日报、情报摘要). Latest 12 kept.\n"
+    "- `ink.push`: one plain-text message (latest 30 kept). For ordinary notes and reminders (普通消息、提醒), "
+    "not for digests.\n"
+    "- `ink.status`: battery, whether the Muse page is in the foreground, unread count.\n"
+    "\n"
+    "## ink.brief fields\n"
+    "- `title`: name of the briefing, at most 12 Chinese characters, e.g. \"聚合简报\". No date in it.\n"
+    "- `issue` (optional): issue or time label, e.g. \"12-12 23:58\".\n"
+    "- `sections`: 1 to 8 sections, each {\"name\": 2-4 Chinese characters, \"items\": 1 to 12 items}. At most "
+    "40 items in total. Most important section first.\n"
+    "- item `title`: REQUIRED. A short headline, at most 20 Chinese characters (标题不超过 20 个汉字; hard "
+    "limit 40 characters). A phrase, not a full sentence; no trailing punctuation.\n"
+    "- item `summary` (optional): ONE short sentence, at most 24 Chinese characters (一句话不超过 24 个汉字; "
+    "hard limit 48). Shown after the title on the board. Do not repeat the title.\n"
+    "- item `body` (optional): the full text, shown when the user opens the item. Paragraphs separated by "
+    "\"\\n\".\n"
+    "- item `sources` (optional): short tags such as [\"X\",\"LD\"]. Do not write [X] inside the text.\n"
+    "- `note` (optional): one closing line, at most 40 Chinese characters.\n"
+    "- The whole params JSON: at most 24576 bytes. A rejected call says which field is over its limit: "
+    "shorten it and call again.\n"
+    "\n"
+    "Example:\n"
+    "{\"title\":\"聚合简报\",\"issue\":\"12-12 23:58\",\"sections\":[{\"name\":\"主线\",\"items\":[{\"title\":"
+    "\"OpenAI 营收吃紧\",\"summary\":\"GPT-6.3 Astra 被推出来救场\",\"body\":\"转述《华尔街日报》称……\","
+    "\"sources\":[\"X\"]}]},{\"name\":\"社区\",\"items\":[{\"title\":\"联发科路由器认证绕过漏洞\",\"summary\":"
+    "\"有这类设备的值得查一下\",\"sources\":[\"LD\"]}]}]}\n"
     "\n"
     "## Writing for this screen\n"
-    "- `text` is PLAIN TEXT. Do not use Markdown: no #, *, **, backticks, tables, links or HTML. They are "
-    "shown literally. Use short paragraphs separated by a blank line; for lists start lines with "
-    "\"1. \" or \"- \".\n"
-    "- Keep the body within about 1500 Chinese characters (正文建议不超过约 1500 个汉字). The hard limit is "
-    "8192 UTF-8 bytes; longer text is rejected. One screen holds roughly 400 Chinese characters and the "
-    "user pages with keys, so put the conclusion first.\n"
-    "- `title`: at most 20 Chinese characters (标题不超过 20 个汉字, about 40 Latin letters). Specific, no "
-    "decoration.\n"
-    "- `source`: a short column or origin name, for example \"晨间简报\" or \"AI 行业情报\".\n"
+    "- Everything is PLAIN TEXT (纯文本). No Markdown: no #, *, **, backticks, tables, links or HTML; they "
+    "are shown literally.\n"
+    "- `ink.push`: `text` at most about 1500 Chinese characters (hard limit 8192 UTF-8 bytes), `title` at "
+    "most 20 Chinese characters, `source` a short origin name. Short paragraphs separated by a blank line.\n"
     "- Emoji and rare symbols may not render (the font covers CJK and Latin). Avoid them.\n"
     "- Write in the user's language, usually Simplified Chinese.\n"
     "\n"
     "## Etiquette\n"
-    "- Do not push often (不要频繁推送). E-ink refresh is slow and the device may be asleep. About once an "
-    "hour at most for scheduled digests; merge small updates into one push.\n"
-    "- `urgent: true` shows a banner even when the user is in another app. Use it only for things that "
-    "cannot wait. The default is false.\n"
+    "- Do not push often (不要频繁推送). About once an hour at most for scheduled briefings; merge small "
+    "updates into one.\n"
+    "- `urgent: true` shows a banner even when the user is in another app. Only for things that cannot "
+    "wait.\n"
     "- A push is not a chat reply: the user cannot answer on this link.\n"
-    "- When the device is asleep or off the network it is offline and the call fails or times out. Do not "
-    "retry in a tight loop; try again at the next scheduled time.\n"
+    "- When the device is asleep or off the network the call fails or times out. Do not retry in a tight "
+    "loop; try again at the next scheduled time.\n"
     "\n"
     "## Results\n"
-    "- `ink.push` returns {\"shown\":true,\"id\":N,\"foreground\":bool,\"unread\":N} once the message is "
-    "stored. `foreground` tells whether the Muse page was open at that moment.\n"
-    "- Errors: \"text is required\", \"text is too long (max 8192 bytes)\", \"params must be a JSON object "
-    "with string fields\", \"out of memory\".\n";
+    "- `ink.brief` returns {\"shown\":true,\"id\":N,\"sections\":N,\"items\":N,\"foreground\":bool,"
+    "\"unread\":N}; `ink.push` returns {\"shown\":true,\"id\":N,\"foreground\":bool,\"unread\":N}. "
+    "`foreground` tells whether the Muse page was open.\n"
+    "- Errors are plain sentences, e.g. \"sections[0].items[2].title is too long (max 40 characters...)\", "
+    "\"too many items in total\", \"params too large\", \"text is required\".\n";
 static_assert(sizeof(kGuide) - 1 <= MUSE_LINK_GUIDE_MAX, "device.guide 超过 4096 字节");
 
 static std::atomic<bool> s_started{false};
@@ -91,6 +114,30 @@ static std::atomic<bool> s_keep_online{true};          // 「保持在线」开�
 static std::atomic<bool> s_keep_online_touched{false}; // 用户已在本次开机改过：开机读盘不再覆盖
 static std::atomic<int> s_keep_online_pending{-1};     // 待落盘的值；-1 = 没有
 static std::atomic<int64_t> s_last_network_kick_us{0};
+
+// 整数偏好（与「保持在线」同一个命名空间）：内存里立即生效，落盘在存储任务里做
+enum IntPref : uint8_t { kPrefStandbyBrief, kPrefBriefOrient, kPrefCount };
+static constexpr const char* const kIntPrefKeys[kPrefCount] = {"standby_brief", "brief_orient"};
+static constexpr int kIntPrefDefaults[kPrefCount] = {-1, -1};  // 待机简报：未设置；方向：自动
+static constexpr int kNoPending = INT32_MIN;
+static std::atomic<int> s_int_pref[kPrefCount] = {{-1}, {-1}};
+static std::atomic<bool> s_int_pref_touched[kPrefCount] = {};
+static std::atomic<int> s_int_pref_pending[kPrefCount] = {{kNoPending}, {kNoPending}};
+static std::atomic<int> s_brief_last_orient{0};  // 自动方向最近一次确认的方向（只在内存里）
+
+// Muse 的名字（GET /identity 的 name）：注册成功后取一次，缓存到 NVS 供离线显示
+static constexpr const char* kNameKey = "vm_name";
+static constexpr size_t kIdentityRespBytes = 4096;
+static std::mutex s_name_mutex;
+static std::string s_muse_name;                       // 受 s_name_mutex 保护
+static std::atomic<bool> s_identity_running{false};
+static std::atomic<uint32_t> s_identity_session{UINT32_MAX};  // 已为第几个会话取过名字
+
+// 页面在前台而网络没起来时主动拉网（见 MuseServiceEnsureNetwork）
+static constexpr int kEnsureNetworkTimeoutMs = 3000;
+static constexpr int64_t kEnsureNetworkIntervalUs = 15LL * 1000000;
+static std::atomic<bool> s_ensure_running{false};
+static std::atomic<int64_t> s_last_ensure_us{0};
 
 MusePushResult MusePushFromJson(const char* params_json, uint32_t* id) {
     std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_Parse(params_json ? params_json : "{}"), cJSON_Delete);
@@ -109,9 +156,21 @@ MusePushResult MusePushFromJson(const char* params_json, uint32_t* id) {
         (urgent && !cJSON_IsNull(urgent) && !cJSON_IsBool(urgent))) {
         return MusePushResult::BadParams;
     }
-    switch (MuseInboxAdd(cJSON_IsString(title) ? title->valuestring : nullptr,
-                         cJSON_IsString(source) ? source->valuestring : nullptr, text->valuestring,
-                         cJSON_IsTrue(urgent), id)) {
+    const char* title_text = cJSON_IsString(title) ? title->valuestring : nullptr;
+    const char* source_text = cJSON_IsString(source) ? source->valuestring : nullptr;
+    // 纯文本回退：正文是「【分栏】+ "- " 条目」的形态时，同时存成一期简报，界面用看板显示；
+    // 收件箱里仍保留原文（简报被清理后照常按纯文本阅读）。解析不出来就只是一条普通消息。
+    uint32_t brief_id = 0;
+    try {
+        MuseBrief brief;
+        if (std::strlen(text->valuestring) <= kMuseTextMaxBytes && MuseBriefFromText(title_text, text->valuestring, brief)) {
+            brief.urgent = cJSON_IsTrue(urgent);
+            brief_id = MuseBriefsAdd(std::move(brief));
+        }
+    } catch (const std::bad_alloc&) {
+        brief_id = 0;  // 内存不足：退回普通消息
+    }
+    switch (MuseInboxAdd(title_text, source_text, text->valuestring, cJSON_IsTrue(urgent), id, brief_id)) {
         case MuseInboxAddResult::Ok:
             return MusePushResult::Ok;
         case MuseInboxAddResult::EmptyText:
@@ -122,6 +181,35 @@ MusePushResult MusePushFromJson(const char* params_json, uint32_t* id) {
         default:
             return MusePushResult::NoMemory;
     }
+}
+
+bool MuseBriefPushFromJson(const char* params_json, std::string& error, MuseBriefPushInfo* info) try {
+    MuseBrief brief;
+    const char* json = params_json ? params_json : "{}";
+    if (!MuseBriefFromJson(json, std::strlen(json), true, brief, error)) {
+        return false;
+    }
+    MuseBriefPushInfo result;
+    result.sections = static_cast<uint32_t>(brief.sections.size());
+    result.items = static_cast<uint32_t>(brief.ItemCount());
+    const bool urgent = brief.urgent;
+    const std::string title = brief.title;
+    const std::string issue = brief.issue;
+    // 收件箱里的那条记录：正文是简报的纯文本形式，简报被清理（只留 12 期）后仍可阅读
+    const std::string text = MuseBriefToText(brief, kMuseTextMaxBytes);
+    result.brief_id = MuseBriefsAdd(std::move(brief));
+    if (MuseInboxAdd(title.c_str(), issue.c_str(), text.c_str(), urgent, &result.id, result.brief_id) !=
+        MuseInboxAddResult::Ok) {
+        // 简报本身已入库（概览与待机页照常显示），只是历史里少一条记录
+        ESP_LOGW(kTag, "operation=brief stage=inbox result=failed brief=%u", static_cast<unsigned>(result.brief_id));
+    }
+    if (info) {
+        *info = result;
+    }
+    return true;
+} catch (const std::bad_alloc&) {
+    error = "out of memory";
+    return false;
 }
 
 // ---- 命令 handler（会话任务里执行，必须很快返回） ----------------------------------
@@ -154,6 +242,23 @@ static void HandleInkPush(const char* params_json, muse_link_reply_t* reply, voi
     }
 }
 
+static void HandleInkBrief(const char* params_json, muse_link_reply_t* reply, void*) {
+    std::string error;
+    MuseBriefPushInfo info;
+    if (!MuseBriefPushFromJson(params_json, error, &info)) {
+        muse_link_reply_error(reply, error.c_str());
+        return;
+    }
+    s_pushes.fetch_add(1);
+    char payload[160];
+    std::snprintf(payload, sizeof(payload),
+                  "{\"shown\":true,\"id\":%u,\"sections\":%u,\"items\":%u,\"foreground\":%s,\"unread\":%u}",
+                  static_cast<unsigned>(info.brief_id), static_cast<unsigned>(info.sections),
+                  static_cast<unsigned>(info.items), s_foreground.load() ? "true" : "false",
+                  static_cast<unsigned>(MuseInboxUnreadCount()));
+    muse_link_reply_ok(reply, payload);
+}
+
 static void HandleInkStatus(const char*, muse_link_reply_t* reply, void*) {
     int level = 0;
     bool charging = false;
@@ -171,12 +276,30 @@ static void HandleInkStatus(const char*, muse_link_reply_t* reply, void*) {
     muse_link_reply_ok(reply, payload);
 }
 
+// 注册包（link.register）含全部命令的说明，上限 8KB：说明写精炼，细节放在 device.guide 里。
 static const muse_link_command_t kCommands[] = {
+    {
+        "ink.brief",
+        "Show a structured briefing as a newspaper-style board on the e-ink screen (also on its standby "
+        "screen). Use this, not ink.push, for every periodic digest. Limits: 8 sections, 12 items per "
+        "section, 40 items, 24576 bytes. Returns {\"shown\":true,\"id\":N,\"sections\":N,\"items\":N,"
+        "\"foreground\":bool,\"unread\":N}. Read device.guide first.",
+        "{\"title\":{\"type\":\"string\",\"description\":\"Briefing name, at most 12 Chinese characters.\"},"
+        "\"sections\":{\"type\":\"array\",\"description\":\"[{name, items:[{title, summary?, body?, sources?}]}]. "
+        "Item title: at most 20 Chinese characters. summary: one sentence, at most 24 Chinese characters. body: "
+        "full plain text. sources: short tags like [\\\"X\\\"]. Plain text only, no Markdown.\"}}",
+        "{\"issue\":{\"type\":\"string\",\"description\":\"Issue or time label, e.g. 12-12 23:58.\"},"
+        "\"note\":{\"type\":\"string\",\"description\":\"One closing line.\"},"
+        "\"urgent\":{\"type\":\"boolean\",\"description\":\"Default false; use sparingly.\"}}",
+        10000,
+        HandleInkBrief,
+        nullptr,
+    },
     {
         "ink.push",
         "Show one plain-text message on the device's black-and-white e-ink screen and keep it in its Muse "
-        "inbox. Best for briefings and digests. Returns {\"shown\":true,\"id\":N,\"foreground\":bool,"
-        "\"unread\":N}. Read device.guide first for length and style limits.",
+        "inbox. For ordinary notes and reminders; use ink.brief for digests. Returns {\"shown\":true,\"id\":N,"
+        "\"foreground\":bool,\"unread\":N}. Read device.guide first for length and style limits.",
         "{\"text\":{\"type\":\"string\",\"description\":\"Message body in PLAIN TEXT (no Markdown). Paragraphs "
         "separated by a blank line. About 1500 Chinese characters at most; hard limit 8192 UTF-8 bytes.\"}}",
         "{\"title\":{\"type\":\"string\",\"description\":\"Headline, at most 20 Chinese characters.\"},"
@@ -233,9 +356,17 @@ static void LinkClear(void*) {
     MuseStoreClear(s_loaded_generation);
 }
 
-static void LinkState(muse_link_state_t, void*) {
+static void FetchIdentity();
+
+static void LinkState(muse_link_state_t state, void*) {
     if (s_restart.load()) {
         muse_link_stop();
+    }
+    if (state == MUSE_LINK_STATE_REGISTERED && !s_identity_running.exchange(true)) {
+        // 会话任务里不能发请求：交给网络作业任务（PSRAM 栈，不碰 NVS）
+        if (!TaskExecutor::Schedule(FetchIdentity, TaskDomain::NetworkIo)) {
+            s_identity_running.store(false);
+        }
     }
 }
 
@@ -265,7 +396,104 @@ static void LoadPrefs() {
     if (!s_keep_online_touched.load()) {
         s_keep_online.store(enabled);
     }
-    ESP_LOGI(kTag, "operation=load_prefs keep_online=%d", s_keep_online.load());
+    for (int i = 0; i < kPrefCount; ++i) {
+        const int value = settings.GetInt(kIntPrefKeys[i], kIntPrefDefaults[i]);
+        if (!s_int_pref_touched[i].load()) {
+            s_int_pref[i].store(value);
+        }
+    }
+    std::string name = settings.GetString(kNameKey, "");
+    {
+        std::lock_guard<std::mutex> lock(s_name_mutex);
+        if (s_muse_name.empty()) {
+            s_muse_name = std::move(name);
+        }
+    }
+    ESP_LOGI(kTag, "operation=load_prefs keep_online=%d standby_brief=%d brief_orient=%d", s_keep_online.load(),
+             s_int_pref[kPrefStandbyBrief].load(), s_int_pref[kPrefBriefOrient].load());
+}
+
+// ---- Muse 的名字 ------------------------------------------------------------------
+
+// 存储任务里把名字写进 NVS（空串 = 清除）
+static void SaveMuseName() {
+    std::string name;
+    {
+        std::lock_guard<std::mutex> lock(s_name_mutex);
+        name = s_muse_name;
+    }
+    Settings settings(kPrefsNamespace, true);
+    const bool ok = name.empty() ? settings.EraseKey(kNameKey) : settings.SetString(kNameKey, name);
+    if (!ok || !settings.Commit()) {
+        ESP_LOGW(kTag, "operation=save_name result=failed");
+    }
+}
+
+// 网络作业任务里执行：GET /identity，取 result.name。失败不重试（下个会话再取），界面只显示「已连接」。
+static void FetchIdentity() {
+    struct Done {
+        ~Done() { s_identity_running.store(false); }
+    } done;
+    muse_link_status_t link{};
+    muse_link_get_status(&link);
+    if (link.state != MUSE_LINK_STATE_REGISTERED || s_identity_session.load() == link.sessions) {
+        return;
+    }
+    std::unique_ptr<char[]> resp(new (std::nothrow) char[kIdentityRespBytes]);
+    if (!resp) {
+        return;
+    }
+    int status = 0;
+    size_t length = 0;
+    int error = 0;
+    // 状态回调可能早于会话可以发请求的那一刻：没连上就稍等再试两次
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        error = MuseServiceRequest("GET", "/identity", nullptr, 15000, &status, resp.get(), kIdentityRespBytes, &length);
+        if (error != static_cast<int>(MUSE_LINK_ERR_NOT_CONNECTED)) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+    if (error != 0 || status != 200) {
+        ESP_LOGW(kTag, "operation=identity err=%d status=%d", error, status);
+        return;
+    }
+    s_identity_session.store(link.sessions);
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_ParseWithLength(resp.get(), length), cJSON_Delete);
+    const cJSON* result = cJSON_GetObjectItemCaseSensitive(root.get(), "result");
+    const cJSON* name = cJSON_GetObjectItemCaseSensitive(cJSON_IsObject(result) ? result : root.get(), "name");
+    if (!cJSON_IsString(name)) {
+        ESP_LOGW(kTag, "operation=identity result=no_name bytes=%u", static_cast<unsigned>(length));
+        return;
+    }
+    try {
+        // 单行、去控制字符、限长（界面刊头只有一小格）
+        std::string cleaned;
+        for (const char* p = name->valuestring; *p; ++p) {
+            const unsigned char c = static_cast<unsigned char>(*p);
+            if (c >= 0x20 && c != 0x7f) {
+                cleaned.push_back(static_cast<char>(c));
+            }
+        }
+        if (cleaned.size() > 60) {
+            cleaned.resize(MuseUtf8Prefix(cleaned, 60));
+        }
+        bool changed = false;
+        {
+            std::lock_guard<std::mutex> lock(s_name_mutex);
+            changed = s_muse_name != cleaned;
+            if (changed) {
+                s_muse_name = cleaned;
+            }
+        }
+        ESP_LOGI(kTag, "operation=identity result=ok name_bytes=%u changed=%d", static_cast<unsigned>(cleaned.size()),
+                 changed);
+        if (changed && !TaskExecutor::Schedule(SaveMuseName, TaskDomain::Storage)) {
+            ESP_LOGW(kTag, "operation=save_name stage=schedule result=unavailable");
+        }
+    } catch (const std::bad_alloc&) {
+        ESP_LOGE(kTag, "operation=identity result=no_memory");
+    }
 }
 
 static void MuseTask(void*) {
@@ -325,6 +553,7 @@ void MuseServiceStart() {
         return;
     }
     MuseInboxInit();
+    MuseBriefsInit();
     TaskHandle_t handle = nullptr;
     if (FirmwareCreateTask(MuseTask, "muse_link", kTaskStackBytes, nullptr, tskIDLE_PRIORITY + 3, &handle,
                            tskNO_AFFINITY, 0) != pdPASS) {
@@ -412,6 +641,12 @@ MuseServiceStatus MuseServiceGetStatus() {
     status.last_run_error = s_last_error.load();
     std::memcpy(status.vm_name, link.vm_name, sizeof(status.vm_name));
     status.vm_name[sizeof(status.vm_name) - 1] = '\0';
+    {
+        std::lock_guard<std::mutex> lock(s_name_mutex);
+        const size_t n = std::min(s_muse_name.size(), sizeof(status.muse_name) - 1);
+        std::memcpy(status.muse_name, s_muse_name.data(), n);
+        status.muse_name[n] = '\0';
+    }
     if (TaskHandle_t task = s_task.load()) {
         status.stack_free_bytes = static_cast<uint32_t>(uxTaskGetStackHighWaterMark(task) * sizeof(StackType_t));
     }
@@ -422,6 +657,12 @@ bool MuseUnpair() {
     return TaskExecutor::Schedule(
         [] {
             if (MuseStoreClear()) {
+                {
+                    std::lock_guard<std::mutex> lock(s_name_mutex);
+                    s_muse_name.clear();
+                }
+                s_identity_session.store(UINT32_MAX);
+                SaveMuseName();  // 已在存储任务里
                 MuseServiceReload();
             }
         },
@@ -493,4 +734,111 @@ void MuseSetPageForeground(bool foreground) {
 
 bool MuseIsPageForeground() {
     return s_foreground.load();
+}
+
+// ---- 整数偏好 ---------------------------------------------------------------------
+
+static void SetIntPref(IntPref pref, int value) {
+    s_int_pref_touched[pref].store(true);
+    s_int_pref[pref].store(value);
+    s_int_pref_pending[pref].store(value);
+    // 与「保持在线」同样的做法：各次任务都取「最新待写值」，最后落盘的一定是最新的
+    if (!TaskExecutor::Schedule(
+            [] {
+                Settings settings(kPrefsNamespace, true);
+                bool wrote = false;
+                for (int i = 0; i < kPrefCount; ++i) {
+                    const int pending = s_int_pref_pending[i].exchange(kNoPending);
+                    if (pending == kNoPending) {
+                        continue;
+                    }
+                    wrote = true;
+                    if (!settings.SetInt(kIntPrefKeys[i], pending)) {
+                        ESP_LOGE(kTag, "operation=save_prefs key=%s result=failed", kIntPrefKeys[i]);
+                    }
+                }
+                if (wrote && !settings.Commit()) {
+                    ESP_LOGE(kTag, "operation=save_prefs result=commit_failed");
+                }
+            },
+            TaskDomain::Storage)) {
+        ESP_LOGW(kTag, "operation=save_prefs stage=schedule result=unavailable");
+    }
+}
+
+int MuseStandbyBriefPref() {
+    return s_int_pref[kPrefStandbyBrief].load();
+}
+
+void MuseSetStandbyBriefPref(bool enabled) {
+    SetIntPref(kPrefStandbyBrief, enabled ? 1 : 0);
+}
+
+int MuseBriefOrientPref() {
+    const int value = s_int_pref[kPrefBriefOrient].load();
+    return value >= kMuseBriefOrientAuto && value <= kMuseBriefOrientLandRight ? value : kMuseBriefOrientAuto;
+}
+
+void MuseSetBriefOrientPref(int orient) {
+    SetIntPref(kPrefBriefOrient,
+               orient >= kMuseBriefOrientAuto && orient <= kMuseBriefOrientLandRight ? orient : kMuseBriefOrientAuto);
+}
+
+int MuseBriefLastOrient() {
+    return s_brief_last_orient.load();
+}
+
+void MuseSetBriefLastOrient(int orient) {
+    s_brief_last_orient.store(orient);
+}
+
+// ---- 前台拉网 ---------------------------------------------------------------------
+
+void MuseServiceEnsureNetwork() {
+    if (!s_started.load() || PowerLifecycleIsStandby()) {
+        return;
+    }
+    const muse_link_state_t state = muse_link_get_state();
+    if (state != MUSE_LINK_STATE_WAITING && state != MUSE_LINK_STATE_CONNECTING) {
+        return;
+    }
+    auto& board = Board::GetInstance();
+    // 网络已就绪、正在配网、或用户关掉了网络开关：都不该由这里去拉
+    if (board.IsNetworkReady() || board.IsWifiConfigMode() || board.GetNetworkErrorText(nullptr) != nullptr) {
+        return;
+    }
+    const int64_t now = esp_timer_get_time();
+    const int64_t last = s_last_ensure_us.load();
+    if ((last != 0 && now - last < kEnsureNetworkIntervalUs) || s_ensure_running.exchange(true)) {
+        return;
+    }
+    s_last_ensure_us.store(now);
+    if (!TaskExecutor::Schedule(
+            [] {
+                const int64_t started = esp_timer_get_time();
+                auto& board = Board::GetInstance();
+                const NetworkStatus before = board.GetNetworkStatus();
+                // 与百问等网同一个入口：蜂窝在模组没起来或上次初始化失败时会重新拉起模组，
+                // Wi-Fi 会把射频拉起并等连接。
+                const bool ready = board.EnsureNetworkReady(kEnsureNetworkTimeoutMs);
+                // 蜂窝还有一种卡死：策略恢复网络时模组电源还没就绪，恢复被跳过而「策略暂停」标记留着，
+                // 此后上面的入口一律直接返回 false。页面持有联网需求、策略也没有待执行的动作时，
+                // 走一遍策略自己用的恢复入口（会清掉该标记；网络已就绪或恢复任务在跑时它是空操作）。
+                bool resumed = false;
+                if (!ready && before.kind == NetworkKind::Cellular && !PowerLifecycleIsStandby() &&
+                    PowerPolicy::GetInstance().HasForegroundNetworkWork() &&
+                    !PowerPolicy::GetInstance().HasPendingHardwareWork()) {
+                    PowerLifecycleResumeCellular();
+                    resumed = true;
+                }
+                ESP_LOGI(kTag, "operation=ensure_network kind=%d phase_before=%d ready=%d resume_cellular=%d ms=%d link=%s",
+                         static_cast<int>(before.kind), static_cast<int>(before.phase), ready, resumed,
+                         static_cast<int>((esp_timer_get_time() - started) / 1000),
+                         muse_link_state_name(muse_link_get_state()));
+                s_last_ensure_us.store(esp_timer_get_time());
+                s_ensure_running.store(false);
+            },
+            TaskDomain::Network)) {
+        s_ensure_running.store(false);
+    }
 }

@@ -452,6 +452,21 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(MUSE_EMPTY_WAITING, "连接中断，等待重连…", "Disconnected. Waiting to reconnect…") \
     X(MUSE_KEEP_ONLINE, "保持在线", "Stay online") \
     X(MUSE_KEEP_ONLINE_HINT, "开启后，停在 Muse 页面时保持联网且不会自动待机，可随时收到推送，耗电明显增加；按电源键仍可手动待机。关闭后，无操作一段时间会自动待机，待机期间收不到推送。", "When on, the device stays connected and does not auto-standby while the Muse page is open, so pushes arrive at any time. This uses noticeably more battery; the power key still enters standby. When off, the device goes to standby after a period of inactivity and receives no pushes while in standby.") \
+    X(MUSE_BRIEF_OVERVIEW, "概览", "Overview") \
+    X(MUSE_BRIEF_COUNT_FMT, "%d 条", "%d") \
+    X(MUSE_BRIEF_PAGE_FMT, "第 %d/%d 页", "Page %d/%d") \
+    X(MUSE_BRIEF_CONTINUED, "（续）", " (cont.)") \
+    X(MUSE_BRIEF_UPDATED_FMT, "更新于 %02d:%02d", "Updated %02d:%02d") \
+    X(MUSE_BRIEF_BATTERY_FMT, "电量 %d%%", "Battery %d%%") \
+    X(MUSE_STANDBY_BRIEF, "待机显示简报", "Briefing on standby") \
+    X(MUSE_STANDBY_BRIEF_HINT, "开启后，进入待机时屏幕停在最新一期简报的概览上（墨水屏待机不耗电也能保持画面）；没有简报时仍显示原来的待机画面。关闭后恢复原来的待机样式。", "When on, the standby screen shows the overview of the latest briefing (e-paper keeps it without power). With no briefing yet, the usual standby screen is shown. Turn off to restore the usual standby style.") \
+    X(MUSE_BRIEF_ORIENT, "简报方向", "Briefing orientation") \
+    X(MUSE_BRIEF_ORIENT_AUTO, "自动", "Auto") \
+    X(MUSE_BRIEF_ORIENT_PORTRAIT, "竖屏", "Portrait") \
+    X(MUSE_BRIEF_ORIENT_LANDSCAPE, "横屏", "Landscape") \
+    X(MUSE_BRIEF_ORIENT_LANDSCAPE_FLIPPED, "横屏（反向）", "Landscape (flipped)") \
+    X(MUSE_BRIEF_ORIENT_HINT, "只影响简报看板和待机简报；自动时按设备摆放的方向切换，历史、设置等页面始终竖屏。", "Applies to the briefing board and the standby briefing only. Auto follows how the device is placed; other views stay portrait.") \
+    X(MUSE_STATE_NAMED_FMT, "%s · %s", "%s · %s") \
     X(PHONE_END_CALL, "结束", "End") \
     X(PHONE_COLLAPSE_KEYPAD, "收起键盘", "Hide keypad") \
     X(PHONE_PREPARING, "正在检查网络…", "Checking network…")                                                                                                                               \

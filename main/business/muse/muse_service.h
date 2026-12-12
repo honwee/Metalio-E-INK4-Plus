@@ -1,10 +1,11 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include "sdkconfig.h"
 
 /**
- * Muse 服务：开机联网后起一个任务跑 muse_link（会话层），注册 ink.push / ink.status 两条命令。
+ * Muse 服务：开机联网后起一个任务跑 muse_link（会话层），注册 ink.brief / ink.push / ink.status 三条命令。
  *
  * 线程模型：
  *   - 会话任务 muse_link（内部 RAM 栈 12KB）：muse_link_run()、凭据回调（NVS）、状态回调、
@@ -34,7 +35,8 @@ struct MuseServiceStatus {
     uint32_t pushes = 0;             // 本次开机经 ink.push 收到的消息数
     uint32_t stack_free_bytes = 0;   // 会话任务栈的历史最小剩余；0 = 任务未起
     int last_run_error = 0;          // muse_link_run() 最近一次返回的错误码（muse_link_err_t）
-    char vm_name[48] = {};           // 当前（或上次）所连 Muse 的名字，可能为空
+    char vm_name[48] = {};           // 当前（或上次）所连 VM 的标识（会话层给的，通常是 UUID），可能为空
+    char muse_name[64] = {};         // Muse 的名字（GET /identity 的 name，缓存在 NVS），可能为空
 };
 
 /** @brief 起服务任务并请求加载收件箱；重复调用无副作用。Wi-Fi 启动之后调用。 */
@@ -98,3 +100,44 @@ enum class MusePushResult : uint8_t {
  * @param id 非空时写入新消息的 id
  */
 MusePushResult MusePushFromJson(const char* params_json, uint32_t* id = nullptr);
+
+struct MuseBriefPushInfo {
+    uint32_t id = 0;        // 收件箱里对应记录的 id；记录没存成时为 0
+    uint32_t brief_id = 0;  // 简报的 id
+    uint32_t sections = 0;
+    uint32_t items = 0;
+};
+
+/**
+ * @brief 按 ink.brief 的参数 JSON 存入一期结构化简报，并在收件箱里记一条；Muse 的调用与调试通道的
+ *        本地注入共用这条路径。上限见 muse_brief.h。
+ * @param error 失败时写入给 Muse 看的英文原因（哪里超限、怎么改）
+ */
+bool MuseBriefPushFromJson(const char* params_json, std::string& error, MuseBriefPushInfo* info = nullptr);
+
+/**
+ * @brief 「待机显示简报」（NVS 命名空间 muse，键 standby_brief）：-1 = 用户没设过，0 = 关，1 = 开。
+ *        没设过时由待机页按「没选待机壁纸就显示」决定，不改用户原来的待机样式。任意任务可调。
+ */
+int MuseStandbyBriefPref();
+void MuseSetStandbyBriefPref(bool enabled);
+
+// 简报方向（NVS 键 brief_orient）。数值与 display_orient.h 的方向一致，-1 为自动。
+inline constexpr int kMuseBriefOrientAuto = -1;       // 按重力方向（默认）
+inline constexpr int kMuseBriefOrientPortrait = 0;    // 竖屏
+inline constexpr int kMuseBriefOrientLandLeft = 1;    // 横屏
+inline constexpr int kMuseBriefOrientLandRight = 2;   // 横屏（反向）
+
+int MuseBriefOrientPref();
+void MuseSetBriefOrientPref(int orient);
+
+/** @brief 自动方向最近一次在 Muse 页面确认的方向（开机后为竖屏）；待机页在自动模式下用它定版面。 */
+int MuseBriefLastOrient();
+void MuseSetBriefLastOrient(int orient);
+
+/**
+ * @brief Muse 页面在前台、会话在等网而网络没起来时，主动把网络拉起来（限频，网络任务里执行，不阻塞调用方）。
+ *        只持有 ForegroundNetwork 需求不够：电源策略只在「它自己停过网」时才恢复网络，
+ *        开机拉网失败或蜂窝模组中途掉线时没有任何人重试。UI 任务周期调用即可。
+ */
+void MuseServiceEnsureNetwork();

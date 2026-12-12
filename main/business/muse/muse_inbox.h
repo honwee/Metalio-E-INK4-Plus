@@ -22,6 +22,7 @@ struct MuseMessage {
     int64_t received_at = 0;  // 到达时的本地时钟（Unix 秒）；未对时为 0
     bool read = false;
     bool urgent = false;
+    uint32_t brief_id = 0;    // 非 0：这条记录对应一期结构化简报（见 muse_briefs.h），text 是它的纯文本形式
     std::string title;
     std::string source;
     std::string text;
@@ -43,9 +44,10 @@ void MuseInboxInit();
 /**
  * @brief 存入一条推送并通知界面；ink.push 与调试通道的本地注入都走这里。
  * @param id 非空时写入新消息的 id
+ * @param brief_id 非 0 表示这条记录对应一期简报：历史里显示为一条，点开进入简报视图
  */
 MuseInboxAddResult MuseInboxAdd(const char* title, const char* source, const char* text, bool urgent,
-                                uint32_t* id = nullptr);
+                                uint32_t* id = nullptr, uint32_t brief_id = 0);
 
 /** @brief 只读快照。 */
 MuseInboxList MuseInboxGet();

@@ -149,6 +149,7 @@ static bool IsPageWaveVisible() {
 }
 
 static void PrepareApplicationNavigation() {
+    MuseScreen::PrepareLeave();
     ReleaseReaderForSystemHome();
 }
 

@@ -1,18 +1,27 @@
-// Muse 页面：收件箱阅读、历史列表、蓝牙配对、设置四个视图共用一个屏幕（页面名 muse）。
+// Muse 页面：阅读（简报看板或纯文本）、历史列表、蓝牙配对、设置四个视图共用一个屏幕（页面名 muse）。
 // 全部在 UI 任务里运行；业务数据只读内存快照，NVS、SD、蓝牙都在业务层的后台任务里。
+//
+// 方向：只有简报看板会横屏（按「简报方向」设置，自动时看重力方向），其余视图一律竖屏。
+// 方向一变整个页面重建（ScreenNavigateReplace），要保留的视图状态先存进 s_restore；
+// 离开页面前由导航的 prepare 钩子（MuseScreen::PrepareLeave）恢复竖屏。
 #include "ui/apps/muse/muse_screen.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <new>
 #include <optional>
 #include <string>
+#include <vector>
 #include <esp_app_desc.h>
 #include <esp_log.h>
+#include <esp_timer.h>
 #include "assets/lang_config.h"
 #include "assets/lang_muse.h"
 #include "assets/lang_screen.h"
+#include "boards/common/sensor/sc7a20h/accelerometer.h"
+#include "business/muse/muse_briefs.h"
 #include "business/muse/muse_inbox.h"
 #include "business/muse/muse_pairing.h"
 #include "business/muse/muse_service.h"
@@ -21,6 +30,10 @@
 #include "sysmgmt/power/policy/power_policy.h"
 #include "sysmgmt/power/standby_presentation.h"
 #include "ui/apps/settings/settings_common.h"
+#include "ui/apps/standby/standby_muse.h"
+#include "ui/common/drawing/adapter/epd_refresh.h"
+#include "ui/common/drawing/adapter/lv_adapter_display.h"
+#include "ui/common/drawing/display_orient.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/drawing/ui_scale.h"
 #include "ui/common/drawing/ui_theme.h"
@@ -29,8 +42,10 @@
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/common/runtime/screen_common_nav.h"
+#include "ui/common/widgets/muse_board.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/widgets/screen_text.h"
+#include "ui/common/widgets/text_flow.h"
 
 static constexpr const char* kTag = "MuseUi";
 static constexpr const char* kScreenId = "muse";
@@ -43,7 +58,7 @@ static constexpr lv_coord_t kRadius = UiSx(10);
 static constexpr uint32_t kPollMs = 500;
 
 enum class MuseView : uint8_t {
-    Reader,   // 最新（或选中）一条推送的全文；未配对时为配对引导
+    Reader,   // 最新一期简报的看板，或选中的一条推送；未配对时为配对引导
     History,  // 最近的推送列表
     Pairing,  // 蓝牙配对
     About,    // 设备信息与解除配对
@@ -54,13 +69,16 @@ enum class ReaderKind : uint8_t {
     None,
     Guide,    // 未配对引导
     Empty,    // 已配对但还没有推送
-    Message,
+    Message,  // 一条纯文本推送
+    Brief,    // 一期简报（看板）
 };
 
 struct MuseUi {
     lv_obj_t* screen = nullptr;        // 页面根控件
+    lv_obj_t* title_row = nullptr;     // 标题行（看板视图里隐藏，由看板的刊头代替）
     lv_obj_t* title = nullptr;         // 标题
-    lv_obj_t* status = nullptr;        // 右上角的连接状态
+    lv_obj_t* title_status = nullptr;  // 标题行右侧的连接状态
+    lv_obj_t* status = nullptr;        // 当前显示连接状态的标签：标题行右侧，或看板刊头左侧
     lv_obj_t* content = nullptr;       // 当前视图的容器
     lv_obj_t* footer = nullptr;        // 阅读视图的底栏（历史、设置）
     lv_obj_t* scroll = nullptr;        // 当前视图里可分页滚动的视口，没有则为空
@@ -69,8 +87,11 @@ struct MuseUi {
     lv_obj_t* about_state = nullptr;   // 设置视图「连接状态」行右侧的标签
     lv_obj_t* about_vm = nullptr;      // 设置视图「当前 Muse」行右侧的标签
     lv_obj_t* keep_online = nullptr;   // 设置视图「保持在线」开关
-    lv_coord_t content_top = 0;
-    lv_coord_t content_h = 0;          // 不含底栏时的内容高度
+    lv_obj_t* standby_brief = nullptr; // 设置视图「待机显示简报」开关
+    lv_obj_t* orient_value = nullptr;  // 设置视图「简报方向」行右侧的标签
+    lv_coord_t status_bar_h = 0;
+    lv_coord_t content_top = 0;        // 有标题行时内容区的起点
+    lv_coord_t content_h = 0;          // 有标题行、不含底栏时的内容高度
     lv_coord_t view_h = 0;             // 当前视图实际可用的高度
 };
 
@@ -78,9 +99,20 @@ static MuseUi s_ui;
 static UiPageLifecycle s_page;
 static MuseView s_view = MuseView::Reader;
 static MuseView s_pending_view = MuseView::Reader;
-static uint32_t s_current_id = 0;       // 阅读视图选中的消息；0 = 最新一条
+static uint32_t s_current_id = 0;       // 阅读视图选中的消息；0 = 默认（最新一期简报，没有简报则最新一条）
 static ReaderKind s_shown_kind = ReaderKind::None;
-static uint32_t s_shown_id = 0;
+static uint32_t s_shown_id = 0;         // 正在显示的消息 id（简报没有对应记录时为 0）
+static uint32_t s_shown_brief_id = 0;   // 正在显示的简报 id
+static MuseBriefPtr s_brief;            // 看板正在显示的那一期（页面持有，后台清理不影响）
+static MuseBoardMode s_board_mode = MuseBoardMode::Overview;
+static MuseBoardMode s_detail_from = MuseBoardMode::Overview;  // 详情是从哪个视图点进来的
+static int s_board_section = 0;
+static int s_board_item = 0;
+static int s_board_page = 0;
+static int s_board_pages = 1;
+static int s_text_page = 0;             // 纯文本阅读的页码
+static int s_text_pages = 1;
+static uint32_t s_seen_brief_version = 0;
 static MuseLinkState s_shown_guide_state = MuseLinkState::NotStarted;
 static uint32_t s_seen_version = 0;
 static uint32_t s_seen_arrival = 0;
@@ -96,6 +128,32 @@ static const char* s_empty_text = nullptr;  // 空收件箱视图当前显示的
 static std::optional<PowerNeedHold> s_network_hold;
 static std::optional<PowerNeedHold> s_awake_hold;
 static bool s_power_paused = false;         // 系统正在待机（PauseApplications 到 ResumeApplications 之间）
+static std::string s_about_orient;          // 设置视图「简报方向」当前显示的文字
+
+// 方向切换要重建页面：重建前把视图状态存在这里，Create() 里取回
+struct MuseRestore {
+    bool valid = false;
+    MuseView view = MuseView::Reader;
+    uint32_t current_id = 0;
+    MuseBoardMode mode = MuseBoardMode::Overview;
+    MuseBoardMode detail_from = MuseBoardMode::Overview;
+    int section = 0;
+    int item = 0;
+    int page = 0;
+    int text_page = 0;
+};
+static MuseRestore s_restore;
+static int s_built_orient = kDisplayUiPortrait;  // 当前页面是按哪个方向搭的
+
+// 自动方向（做法与阅读器一致）：看板在前台时每 200ms 看一次重力方向，候选方向连续稳定 800ms 才切，
+// 免得墨水屏来回整屏重刷。离开看板、进待机、离开页面时停止采样。
+static constexpr int kUnknownOrient = -2;
+static constexpr uint32_t kOrientTickMs = 200;
+static constexpr int64_t kOrientStableUs = 800000;
+static lv_timer_t* s_orient_timer = nullptr;
+static int s_auto_orient = kDisplayUiPortrait;  // 自动模式最近确认的方向
+static int s_orient_candidate = kUnknownOrient;
+static int64_t s_orient_candidate_since_us = 0;
 
 static void ShowView(MuseView view);
 
@@ -153,11 +211,27 @@ static const char* StateText(MuseLinkState state) {
     }
 }
 
-static std::string StatusText(const MuseServiceStatus& status) {
-    std::string text = StateText(status.state);
-    if (status.state == MuseLinkState::Connected && status.vm_name[0] != '\0') {
-        text.append(" · ").append(status.vm_name);
+// 「豆米 (Doumi)」→「豆米」：标题行与刊头都只有一小格
+static std::string ShortMuseName(const MuseServiceStatus& status) {
+    std::string name = status.muse_name;
+    const size_t paren = name.find(" (");
+    if (paren != std::string::npos && paren > 0) {
+        name.resize(paren);
     }
+    return name;
+}
+
+// 连接状态：有名字时「豆米 · 已连接」，没取到名字只显示状态（不再显示 VM 的 UUID）
+static std::string StatusText(const MuseServiceStatus& status) {
+    const std::string name = ShortMuseName(status);
+    const bool show_name = !name.empty() &&
+                           (status.state == MuseLinkState::Connected || status.state == MuseLinkState::Connecting ||
+                            status.state == MuseLinkState::Waiting);
+    if (!show_name) {
+        return StateText(status.state);
+    }
+    char text[160];
+    std::snprintf(text, sizeof(text), LangString_MUSE_STATE_NAMED_FMT, name.c_str(), StateText(status.state));
     return text;
 }
 
@@ -246,12 +320,117 @@ static lv_obj_t* CreateColumn(bool paged) {
     return column;
 }
 
+// ---- 方向 -------------------------------------------------------------------------
+
+// 看板应该用的方向：设置为自动时取最近确认的重力方向
+static int BriefOrient() {
+    const int pref = MuseBriefOrientPref();
+    const int orient = pref == kMuseBriefOrientAuto ? s_auto_orient : pref;
+    return orient == kDisplayUiLandLeft || orient == kDisplayUiLandRight ? orient : kDisplayUiPortrait;
+}
+
+static int WantedOrient(MuseView view, ReaderKind kind) {
+    return view == MuseView::Reader && kind == ReaderKind::Brief ? BriefOrient() : kDisplayUiPortrait;
+}
+
+static void StopAutoOrient() {
+    if (s_orient_timer != nullptr) {
+        lv_timer_delete(s_orient_timer);
+        s_orient_timer = nullptr;
+        Accelerometer_SetReadingTracking(false, false);
+    }
+    s_orient_candidate = kUnknownOrient;
+}
+
+static void ReloadPage();
+
+static void OnOrientTick(lv_timer_t*) {
+    if (s_ui.screen == nullptr || lv_screen_active() != s_ui.screen || s_power_paused ||
+        StandbyPresentation::IsActive() || s_view != MuseView::Reader || s_shown_kind != ReaderKind::Brief ||
+        MuseBriefOrientPref() != kMuseBriefOrientAuto) {
+        StopAutoOrient();
+        return;
+    }
+    Accelerometer_SetReadingTracking(true, false);
+    int x = 0;
+    int y = 0;
+    if (!Accelerometer_GetReadingGravity(&x, &y, nullptr)) {
+        s_orient_candidate = kUnknownOrient;
+        return;
+    }
+    int orient = kUnknownOrient;
+    switch (Accelerometer_GetReadingOrientation()) {
+        case AccelerometerOrientationPortrait:
+            orient = kDisplayUiPortrait;
+            break;
+        case AccelerometerOrientationLeft:
+            orient = kDisplayUiLandLeft;
+            break;
+        case AccelerometerOrientationRight:
+            orient = kDisplayUiLandRight;
+            break;
+        default:
+            break;
+    }
+    const int64_t now = esp_timer_get_time();
+    if (orient == kUnknownOrient || orient != s_orient_candidate) {
+        s_orient_candidate = orient;
+        s_orient_candidate_since_us = now;
+        return;
+    }
+    if (orient == DisplayUiGetOrient() || now - s_orient_candidate_since_us < kOrientStableUs) {
+        return;
+    }
+    // 手指还按着或面板正在刷新时不切，等下一拍
+    if (TouchUiFingerIsDown() || EpdGetStats().busy) {
+        return;
+    }
+    ESP_LOGI(kTag, "operation=auto_orient from=%d to=%d", DisplayUiGetOrient(), orient);
+    s_auto_orient = orient;
+    MuseSetBriefLastOrient(orient);
+    ReloadPage();
+}
+
+// 看板在前台且设置为自动时采样，其余情况停掉
+static void SyncAutoOrient() {
+    const bool wanted = s_ui.screen != nullptr && !s_power_paused && s_view == MuseView::Reader &&
+                        s_shown_kind == ReaderKind::Brief && MuseBriefOrientPref() == kMuseBriefOrientAuto &&
+                        Accelerometer_Ok();
+    if (!wanted) {
+        StopAutoOrient();
+        return;
+    }
+    if (s_orient_timer == nullptr) {
+        s_orient_candidate = kUnknownOrient;
+        s_orient_timer = lv_timer_create(OnOrientTick, kOrientTickMs, nullptr);
+        if (s_orient_timer == nullptr) {
+            ESP_LOGE(kTag, "operation=auto_orient stage=timer result=no_memory");
+        }
+    }
+}
+
+// 方向变了（或要变）：保存视图状态，整页重建。重建由导航队列执行，这里立即返回。
+static void ReloadPage() {
+    StopAutoOrient();
+    s_restore.valid = true;
+    s_restore.view = s_view;
+    s_restore.current_id = s_current_id;
+    s_restore.mode = s_board_mode;
+    s_restore.detail_from = s_detail_from;
+    s_restore.section = s_board_section;
+    s_restore.item = s_board_item;
+    s_restore.page = s_board_page;
+    s_restore.text_page = s_text_page;
+    ScreenNavigateReplace(MuseScreen::Create);
+}
+
 // ---- 阅读视图 ---------------------------------------------------------------------
 
 struct ReaderTarget {
     ReaderKind kind = ReaderKind::Empty;
     MuseLinkState state = MuseLinkState::NotStarted;
-    MuseMessagePtr message;
+    MuseMessagePtr message;  // 简报没有对应的收件箱记录时为空
+    MuseBriefPtr brief;
 };
 
 static ReaderTarget ResolveReader() {
@@ -263,20 +442,36 @@ static ReaderTarget ResolveReader() {
         return target;
     }
     const MuseInboxList list = MuseInboxGet();
+    if (s_current_id != 0) {
+        // 从历史里选中的（或刚到达的）那一条：是简报且还在就用看板，否则按纯文本读
+        for (const auto& message : *list) {
+            if (message->id != s_current_id) {
+                continue;
+            }
+            target.message = message;
+            target.brief = MuseBriefsFind(message->brief_id);
+            target.kind = target.brief ? ReaderKind::Brief : ReaderKind::Message;
+            return target;
+        }
+    }
+    // 默认：有简报就显示最新一期的概览
+    target.brief = MuseBriefsLatest();
+    if (target.brief) {
+        target.kind = ReaderKind::Brief;
+        for (const auto& message : *list) {
+            if (message->brief_id == target.brief->id) {
+                target.message = message;
+                break;
+            }
+        }
+        return target;
+    }
     if (list->empty()) {
         target.kind = ReaderKind::Empty;
         return target;
     }
     target.kind = ReaderKind::Message;
     target.message = list->front();
-    if (s_current_id != 0) {
-        for (const auto& message : *list) {
-            if (message->id == s_current_id) {
-                target.message = message;
-                break;
-            }
-        }
-    }
     return target;
 }
 
@@ -315,10 +510,35 @@ static void BuildEmpty(MuseLinkState state) {
     CreateText(column, LangString_MUSE_EMPTY, UiFontRole::Caption, LV_TEXT_ALIGN_CENTER);
 }
 
+// 纯文本阅读：正文先按禁则断行（标点不落在行首），再按「每页整数行」分页，页与页之间不重叠。
+// 第一页带标题、来源与时间；翻页键翻整页，右下角是页码。
 static void BuildMessage(const MuseMessage& message) {
-    lv_obj_t* column = CreateColumn(true);
+    lv_obj_t* page = lv_obj_create(s_ui.content);
+    lv_obj_remove_style_all(page);
+    lv_obj_set_size(page, LV_HOR_RES, s_ui.view_h);
+    lv_obj_clear_flag(page, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(page, LV_OBJ_FLAG_CLICKABLE);
+    const lv_coord_t width = LV_HOR_RES - 2 * kPad;
+    const lv_font_t* body_font = UiFont(UiFontRole::Body);
+    const lv_font_t* caption_font = UiFont(UiFontRole::Caption);
+    const lv_coord_t line_space = UiSy(6);
+    const lv_coord_t pitch = body_font->line_height + line_space;
+    const lv_coord_t top = UiSy(12);
+    const lv_coord_t bottom = caption_font->line_height + UiSy(8);  // 页码一行
+    const auto place = [&](const std::string& text, const lv_font_t* font, lv_coord_t y, lv_coord_t space) {
+        lv_obj_t* label = TextFlowLabel(page, text.c_str(), font, space);
+        lv_obj_set_pos(label, kPad, y);
+        return label;
+    };
+
+    // 第一页的题头
+    int title_lines = 0;
+    std::string title;
+    lv_coord_t head_h = 0;
+    const lv_font_t* title_font = UiFont(UiFontRole::LargeEmphasis);
     if (!message.title.empty()) {
-        CreateText(column, message.title.c_str(), UiFontRole::LargeEmphasis, LV_TEXT_ALIGN_LEFT);
+        title = TextFlowWrap(message.title.c_str(), title_font, width, 3, &title_lines);
+        head_h += title_lines * title_font->line_height + (title_lines - 1) * UiSy(4) + UiSy(8);
     }
     char when[48];
     FormatTime(message.received_at, when, sizeof(when));
@@ -330,21 +550,202 @@ static void BuildMessage(const MuseMessage& message) {
         meta.append(when);
     }
     if (!meta.empty()) {
-        CreateText(column, meta.c_str(), UiFontRole::Caption, LV_TEXT_ALIGN_LEFT);
+        head_h += caption_font->line_height + UiSy(8);
     }
-    CreateRule(column);
-    lv_obj_t* body = CreateText(column, message.text.c_str(), UiFontRole::Body, LV_TEXT_ALIGN_LEFT);
-    lv_obj_set_style_text_line_space(body, UiSy(6), 0);
+    head_h += 1 + UiSy(10);  // 分隔线
+
+    const std::vector<TextFlowLine> lines = TextFlowBreak(message.text.c_str(), body_font, width);
+    const int total = static_cast<int>(lines.size());
+    const lv_coord_t usable = s_ui.view_h - top - bottom;
+    const int first_capacity = std::max<int>(1, static_cast<int>((usable - head_h + line_space) / pitch));
+    const int later_capacity = std::max<int>(1, static_cast<int>((usable + line_space) / pitch));
+    s_text_pages = total <= first_capacity ? 1 : 1 + (total - first_capacity + later_capacity - 1) / later_capacity;
+    s_text_page = std::clamp(s_text_page, 0, s_text_pages - 1);
+
+    lv_coord_t y = top;
+    if (s_text_page == 0) {
+        if (title_lines > 0) {
+            place(title, title_font, y, UiSy(4));
+            y += title_lines * title_font->line_height + (title_lines - 1) * UiSy(4) + UiSy(8);
+        }
+        if (!meta.empty()) {
+            place(ScreenEllipsizeText(meta, caption_font, width), caption_font, y, 0);
+            y += caption_font->line_height + UiSy(8);
+        }
+        lv_obj_t* rule = lv_obj_create(page);
+        lv_obj_remove_style_all(rule);
+        lv_obj_set_size(rule, width, 1);
+        lv_obj_set_pos(rule, kPad, y);
+        lv_obj_set_style_bg_color(rule, UiColorForeground(), 0);
+        lv_obj_set_style_bg_opa(rule, LV_OPA_COVER, 0);
+        y += 1 + UiSy(10);
+    }
+    const int first_line = s_text_page == 0 ? 0 : first_capacity + (s_text_page - 1) * later_capacity;
+    const int count = std::min(total - first_line, s_text_page == 0 ? first_capacity : later_capacity);
+    if (count > 0) {
+        place(TextFlowJoin(message.text.c_str(), lines, first_line, count), body_font, y, line_space);
+    }
+    if (s_text_pages > 1) {
+        char number[24];
+        std::snprintf(number, sizeof(number), "%d / %d", s_text_page + 1, s_text_pages);
+        lv_obj_t* label = TextFlowLabel(page, number, caption_font, 0);
+        lv_obj_align(label, LV_ALIGN_BOTTOM_RIGHT, -kPad, -UiSy(4));
+    }
 }
 
-static void BuildReader() {
-    const ReaderTarget target = ResolveReader();
+// ---- 简报看板 ---------------------------------------------------------------------
+
+static void OnBackClicked(lv_event_t*);
+
+static void ShowBoard(MuseBoardMode mode, int section, int item, int page) {
+    s_board_mode = mode;
+    s_board_section = section;
+    s_board_item = item;
+    s_board_page = page;
+    RequestView(MuseView::Reader);
+}
+
+// 页签：0 = 概览，1 起 = 分栏
+static void OnBoardTab(lv_event_t* event) {
+    const int tab = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
+    if (tab <= 0) {
+        ShowBoard(MuseBoardMode::Overview, 0, 0, 0);
+    } else {
+        ShowBoard(MuseBoardMode::Section, tab - 1, 0, 0);
+    }
+}
+
+static void OnBoardItem(lv_event_t* event) {
+    const intptr_t data = reinterpret_cast<intptr_t>(lv_event_get_user_data(event));
+    s_detail_from = s_board_mode == MuseBoardMode::Section ? MuseBoardMode::Section : MuseBoardMode::Overview;
+    ShowBoard(MuseBoardMode::Detail, static_cast<int>(data >> 8), static_cast<int>(data & 0xff), 0);
+}
+
+static void BuildBoard(const MuseBrief& brief) {
+    char when[48];
+    FormatTime(brief.received_at, when, sizeof(when));
+    const int sections = static_cast<int>(brief.sections.size());
+    s_board_section = std::clamp(s_board_section, 0, sections - 1);
+    s_board_item = std::clamp(s_board_item, 0, static_cast<int>(brief.sections[s_board_section].items.size()) - 1);
+    MuseBoardRequest request;
+    request.brief = &brief;
+    request.width = LV_HOR_RES;
+    request.height = s_ui.view_h;
+    request.mode = s_board_mode;
+    request.section = s_board_section;
+    request.item = s_board_item;
+    request.page = s_board_page;
+    request.left_text = s_status_text.c_str();
+    request.left_inset = kSettingsRoundButtonSize + UiSx(4);
+    request.footer_text = when;
+    request.show_tabs = true;
+    request.on_tab = OnBoardTab;
+    request.on_item = OnBoardItem;
+    request.buttons[0] = {LangString_MUSE_HISTORY, [](lv_event_t*) { RequestView(MuseView::History); }};
+    request.buttons[1] = {LangString_MUSE_SETTINGS, [](lv_event_t*) { RequestView(MuseView::About); }};
+    const MuseBoardResult result = MuseBoardBuild(s_ui.content, request);
+    s_board_page = result.page;
+    s_board_pages = result.page_count;
+    if (result.masthead != nullptr) {
+        // 标题行隐藏了：返回键与连接状态放在刊头左侧
+        lv_obj_t* back = SettingsCreateBackButton(result.masthead, OnBackClicked);
+        lv_obj_align(back, LV_ALIGN_LEFT_MID, UiSx(2), 0);
+        s_ui.status = result.left_label;
+    }
+}
+
+// 看板里往前（-1）或往后（+1）一步：先翻页；页翻到头，详情换到上一条或下一条，
+// 概览与分栏则沿「概览 → 第一栏 → 第二栏 …」换视图。返回 false 表示已经到头。
+static bool BoardStep(int delta) {
+    if (!s_brief) {
+        return false;
+    }
+    const MuseBrief& brief = *s_brief;
+    const int sections = static_cast<int>(brief.sections.size());
+    const int page = s_board_page + delta;
+    if (page >= 0 && page < s_board_pages) {
+        ShowBoard(s_board_mode, s_board_section, s_board_item, page);
+        return true;
+    }
+    switch (s_board_mode) {
+        case MuseBoardMode::Detail: {
+            int section = s_board_section;
+            int item = s_board_item + delta;
+            if (item < 0) {
+                if (--section < 0) {
+                    return false;
+                }
+                item = static_cast<int>(brief.sections[section].items.size()) - 1;
+            } else if (item >= static_cast<int>(brief.sections[section].items.size())) {
+                if (++section >= sections) {
+                    return false;
+                }
+                item = 0;
+            }
+            ShowBoard(MuseBoardMode::Detail, section, item, 0);
+            return true;
+        }
+        case MuseBoardMode::Section: {
+            const int section = s_board_section + delta;
+            if (section < 0) {
+                ShowBoard(MuseBoardMode::Overview, 0, 0, 0);
+                return true;
+            }
+            if (section >= sections) {
+                return false;
+            }
+            ShowBoard(MuseBoardMode::Section, section, 0, 0);
+            return true;
+        }
+        case MuseBoardMode::Overview:
+        default:
+            if (delta > 0) {
+                ShowBoard(MuseBoardMode::Section, 0, 0, 0);
+                return true;
+            }
+            return false;
+    }
+}
+
+// 看板里的「返回」：详情回到点进来的视图，分栏回概览。返回 false 表示已在概览。
+static bool BoardBack() {
+    if (s_board_mode == MuseBoardMode::Detail) {
+        ShowBoard(s_detail_from, s_board_section, 0, 0);
+        return true;
+    }
+    if (s_board_mode == MuseBoardMode::Section) {
+        ShowBoard(MuseBoardMode::Overview, 0, 0, 0);
+        return true;
+    }
+    return false;
+}
+
+static void BuildReader(const ReaderTarget& target) {
+    const uint32_t message_id = target.message ? target.message->id : 0;
+    const uint32_t brief_id = target.brief ? target.brief->id : 0;
+    if (target.kind != s_shown_kind || message_id != s_shown_id || brief_id != s_shown_brief_id) {
+        // 换了一条：从头读
+        s_text_page = 0;
+        if (brief_id != s_shown_brief_id || target.kind != ReaderKind::Brief) {
+            s_board_mode = MuseBoardMode::Overview;
+            s_board_section = s_board_item = s_board_page = 0;
+        }
+    }
     s_shown_kind = target.kind;
-    s_shown_id = target.message ? target.message->id : 0;
+    s_shown_id = message_id;
+    s_shown_brief_id = brief_id;
     s_shown_guide_state = target.state;
+    s_brief = target.kind == ReaderKind::Brief ? target.brief : nullptr;
     switch (target.kind) {
         case ReaderKind::Guide:
             BuildGuide(target.state);
+            break;
+        case ReaderKind::Brief:
+            BuildBoard(*target.brief);
+            MuseBriefsMarkRead(brief_id);
+            if (target.message && !target.message->read) {
+                MuseInboxMarkRead(target.message->id);
+            }
             break;
         case ReaderKind::Message:
             BuildMessage(*target.message);
@@ -359,11 +760,14 @@ static void BuildReader() {
     }
 }
 
-// 阅读视图要显示的内容是否已经变了（配对状态变化、历史读入、消息被挤出收件箱）
+// 阅读视图要显示的内容是否已经变了（配对状态变化、历史读入、消息被挤出收件箱、来了新简报）
 static bool ReaderOutdated() {
     const ReaderTarget target = ResolveReader();
     if (target.kind != s_shown_kind) {
         return true;
+    }
+    if (target.kind == ReaderKind::Brief) {
+        return target.brief->id != s_shown_brief_id;
     }
     if (target.kind == ReaderKind::Message) {
         return target.message->id != s_shown_id;
@@ -412,7 +816,12 @@ static void BuildHistory() {
         HapticAttachClick(row);
         lv_obj_add_event_cb(row, OnHistoryRowClicked, LV_EVENT_CLICKED,
                             reinterpret_cast<void*>(static_cast<uintptr_t>(message->id)));
-        const std::string title = message->title.empty() ? Preview(message->text, 60) : message->title;
+        // 简报在历史里是一条记录：标题 + 期号（期号存在 source 里）
+        const bool brief = message->brief_id != 0;
+        std::string title = message->title.empty() ? Preview(message->text, 60) : message->title;
+        if (brief && !message->source.empty() && !message->title.empty()) {
+            title.append(" ").append(message->source);
+        }
         lv_obj_t* title_label =
             CreateText(row, title.c_str(), message->read ? UiFontRole::Body : UiFontRole::Emphasis, LV_TEXT_ALIGN_LEFT);
         lv_label_set_long_mode(title_label, LV_LABEL_LONG_DOT);
@@ -420,7 +829,7 @@ static void BuildHistory() {
         char when[48];
         FormatTime(message->received_at, when, sizeof(when));
         std::string meta = when;
-        if (!message->source.empty()) {
+        if (!brief && !message->source.empty()) {
             if (!meta.empty()) {
                 meta.append(" · ");
             }
@@ -621,12 +1030,55 @@ static void OnKeepOnlineChanged(lv_event_t* event) {
     SyncPowerHolds();
 }
 
+// 「待机显示简报」：打开即下次待机用简报样式（有简报时），关闭恢复原来的待机样式。
+// 只存自己的开关，不动待机壁纸的选择。
+static void OnStandbyBriefChanged(lv_event_t* event) {
+    const bool enabled = lv_obj_has_state(lv_event_get_current_target_obj(event), LV_STATE_CHECKED);
+    if (StandbyMuse_Enabled() != enabled) {
+        MuseSetStandbyBriefPref(enabled);
+    }
+}
+
+static const char* OrientText(int pref) {
+    switch (pref) {
+        case kMuseBriefOrientPortrait:
+            return LangString_MUSE_BRIEF_ORIENT_PORTRAIT;
+        case kMuseBriefOrientLandLeft:
+            return LangString_MUSE_BRIEF_ORIENT_LANDSCAPE;
+        case kMuseBriefOrientLandRight:
+            return LangString_MUSE_BRIEF_ORIENT_LANDSCAPE_FLIPPED;
+        case kMuseBriefOrientAuto:
+        default:
+            return LangString_MUSE_BRIEF_ORIENT_AUTO;
+    }
+}
+
+// 点一下换一档：自动 → 竖屏 → 横屏 → 横屏（反向）→ 自动。回到看板时按新设置切方向。
+static void OnOrientClicked(lv_event_t*) {
+    const int current = MuseBriefOrientPref();
+    const int next = current >= kMuseBriefOrientLandRight ? kMuseBriefOrientAuto : current + 1;
+    MuseSetBriefOrientPref(next);
+    if (next != kMuseBriefOrientAuto) {
+        // 手动选的方向也记作「最近的方向」：之后改回自动时先沿用它，等重力判定确认再换
+        MuseSetBriefLastOrient(next);
+        s_auto_orient = next;
+    }
+    if (s_ui.orient_value != nullptr) {
+        s_about_orient = OrientText(next);
+        lv_label_set_text(s_ui.orient_value, s_about_orient.c_str());
+    }
+}
+
+static std::string AboutMuseName(const MuseServiceStatus& status) {
+    return status.muse_name[0] != '\0' ? status.muse_name : status.vm_name[0] != '\0' ? status.vm_name : "-";
+}
+
 static void BuildAbout() {
     const MuseServiceStatus status = MuseServiceGetStatus();
     const MuseStoreInfo info = MuseStoreGetInfo();
     s_about_state = status.state;
     s_about_paired = info.paired;
-    s_about_vm = status.vm_name[0] != '\0' ? status.vm_name : "-";
+    s_about_vm = AboutMuseName(status);
     lv_obj_t* column = CreateColumn(true);
     lv_obj_set_style_pad_row(column, UiSy(18), 0);
     lv_obj_t* group = SettingsCreateListGroup(column);
@@ -645,6 +1097,17 @@ static void BuildAbout() {
     if (info.paired) {
         SettingsCreateListRow(actions, LangString_MUSE_ABOUT_UNPAIR, "", OnUnpairClicked);
     }
+
+    lv_obj_t* brief = SettingsCreateSection(column);
+    lv_obj_t* brief_group = SettingsCreateListGroup(brief);
+    s_ui.standby_brief = SettingsCreateToggle(brief_group, LangString_MUSE_STANDBY_BRIEF, OnStandbyBriefChanged);
+    lv_obj_set_state(s_ui.standby_brief, LV_STATE_CHECKED, StandbyMuse_Enabled());
+    s_about_orient = OrientText(MuseBriefOrientPref());
+    lv_obj_t* orient_row = SettingsCreateListRow(brief_group, LangString_MUSE_BRIEF_ORIENT, s_about_orient.c_str(),
+                                                 OnOrientClicked, 0, false);
+    s_ui.orient_value = lv_obj_get_child(orient_row, 1);
+    SettingsCreateSectionHint(brief, LangString_MUSE_STANDBY_BRIEF_HINT);
+    SettingsCreateSectionHint(brief, LangString_MUSE_BRIEF_ORIENT_HINT);
 
     lv_obj_t* power = SettingsCreateSection(column);
     s_ui.keep_online = SettingsCreateToggle(SettingsCreateListGroup(power), LangString_MUSE_KEEP_ONLINE, OnKeepOnlineChanged);
@@ -677,6 +1140,16 @@ static void ShowView(MuseView view) try {
         s_pair_wanted = false;
         MusePairCancel();
     }
+    ReaderTarget target;
+    if (view == MuseView::Reader) {
+        target = ResolveReader();
+    }
+    s_view = view;
+    if (DisplayUiGetOrient() != WantedOrient(view, target.kind)) {
+        // 这个视图要换方向（看板可以横屏，其余一律竖屏）：整页按新方向重建
+        ReloadPage();
+        return;
+    }
     lv_obj_clean(s_ui.content);
     s_ui.scroll = nullptr;
     s_ui.pair_dynamic = nullptr;
@@ -684,11 +1157,19 @@ static void ShowView(MuseView view) try {
     s_ui.about_state = nullptr;
     s_ui.about_vm = nullptr;
     s_ui.keep_online = nullptr;
-    s_view = view;
+    s_ui.standby_brief = nullptr;
+    s_ui.orient_value = nullptr;
+    s_ui.status = s_ui.title_status;
     lv_label_set_text(s_ui.title, ViewTitle(view));
-    const bool footer = view == MuseView::Reader;
+    lv_label_set_text(s_ui.title_status, s_status_text.c_str());
+    // 看板自带刊头与底部状态行（含「历史 / 设置」），占满状态栏以下的全部区域
+    const bool board = view == MuseView::Reader && target.kind == ReaderKind::Brief;
+    const bool footer = view == MuseView::Reader && !board;
+    lv_obj_set_flag(s_ui.title_row, LV_OBJ_FLAG_HIDDEN, board);
     lv_obj_set_flag(s_ui.footer, LV_OBJ_FLAG_HIDDEN, !footer);
-    s_ui.view_h = s_ui.content_h - (footer ? kFooterH : 0);
+    const lv_coord_t top = board ? s_ui.status_bar_h : s_ui.content_top;
+    s_ui.view_h = LV_VER_RES - top - (footer ? kFooterH : 0);
+    lv_obj_set_pos(s_ui.content, 0, top);
     lv_obj_set_height(s_ui.content, s_ui.view_h);
     switch (view) {
         case MuseView::History:
@@ -702,19 +1183,46 @@ static void ShowView(MuseView view) try {
             break;
         case MuseView::Reader:
         default:
-            BuildReader();
+            BuildReader(target);
             break;
     }
     s_seen_version = MuseInboxVersion();
+    s_seen_brief_version = MuseBriefsVersion();
+    SyncAutoOrient();
 } catch (const std::bad_alloc&) {
     ESP_LOGE(kTag, "operation=update_ui result=no_memory");
     ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
 }
 
+static bool InBoard() {
+    return s_view == MuseView::Reader && s_shown_kind == ReaderKind::Brief && s_brief != nullptr;
+}
+
+// 正在看从历史里选中的某一条时，「返回」先回到默认内容（最新一期简报）；已经是默认内容则返回 false。
+static bool BackToDefault() {
+    if (s_current_id == 0) {
+        return false;
+    }
+    s_current_id = 0;
+    const ReaderTarget target = ResolveReader();
+    const uint32_t message_id = target.message ? target.message->id : 0;
+    const uint32_t brief_id = target.brief ? target.brief->id : 0;
+    if (target.kind == s_shown_kind && message_id == s_shown_id && brief_id == s_shown_brief_id) {
+        return false;  // 选中的本来就是默认那一条
+    }
+    RequestView(MuseView::Reader);
+    return true;
+}
+
+// 阅读视图里的「返回」：看板的详情与分栏先回上一层，再回默认内容；都不是则返回 false（离开页面）
+static bool ReaderBack() {
+    return (InBoard() && BoardBack()) || BackToDefault();
+}
+
 static void OnBackClicked(lv_event_t*) {
     if (s_view != MuseView::Reader) {
         RequestView(MuseView::Reader);
-    } else {
+    } else if (!ReaderBack()) {
         ScreenNavigateBack();
     }
 }
@@ -724,6 +1232,8 @@ static void Poll() try {
         return;
     }
     SyncPowerHolds();  // 开关的开机读盘晚于进页面时，在这里补齐
+    // 只持有联网需求不够：策略没停过网时它不会去恢复网络（开机拉网失败、蜂窝中途掉线）。这里限频主动拉一把。
+    MuseServiceEnsureNetwork();
     const MuseServiceStatus status = MuseServiceGetStatus();
     // 连接状态只改对应的那个标签（文案真的变了才改），不重建视图：墨水屏上重建就是一次大面积刷新
     std::string text = StatusText(status);
@@ -736,18 +1246,29 @@ static void Poll() try {
     if (arrival != s_seen_arrival) {
         s_seen_arrival = arrival;
         if (s_view == MuseView::Reader || s_view == MuseView::History) {
-            s_current_id = 0;
+            // 选中刚到的这一条：是简报就进它的概览，普通消息就读全文
+            s_current_id = arrival;
+            s_board_mode = MuseBoardMode::Overview;
+            s_board_section = s_board_item = s_board_page = 0;
+            s_text_page = 0;
             ShowView(MuseView::Reader);
             return;
         }
     }
+    // 方向与当前视图不符（重建请求被别的导航挤掉、返回被取消等）：再走一遍切视图，它会按需重建
+    if (s_view != MuseView::Reader && DisplayUiGetOrient() != kDisplayUiPortrait) {
+        ShowView(s_view);
+        return;
+    }
     switch (s_view) {
         case MuseView::Reader:
-            if (ReaderOutdated()) {
+            if (ReaderOutdated() || DisplayUiGetOrient() != WantedOrient(MuseView::Reader, s_shown_kind)) {
                 ShowView(MuseView::Reader);
             } else if (s_ui.empty_status != nullptr && EmptyStatusText(status.state) != s_empty_text) {
                 s_empty_text = EmptyStatusText(status.state);
                 lv_label_set_text(s_ui.empty_status, s_empty_text);
+            } else {
+                SyncAutoOrient();  // 「简报方向」的开机读盘晚于进页面时在这里补齐
             }
             break;
         case MuseView::History: {
@@ -769,14 +1290,22 @@ static void Poll() try {
                 s_about_state = status.state;
                 lv_label_set_text(s_ui.about_state, StateText(status.state));
             }
-            const char* vm = status.vm_name[0] != '\0' ? status.vm_name : "-";
+            const std::string vm = AboutMuseName(status);
             if (s_ui.about_vm != nullptr && s_about_vm != vm) {
                 s_about_vm = vm;
-                lv_label_set_text(s_ui.about_vm, vm);
+                lv_label_set_text(s_ui.about_vm, s_about_vm.c_str());
             }
             if (s_ui.keep_online != nullptr &&
                 lv_obj_has_state(s_ui.keep_online, LV_STATE_CHECKED) != MuseKeepOnlineEnabled()) {
                 lv_obj_set_state(s_ui.keep_online, LV_STATE_CHECKED, MuseKeepOnlineEnabled());
+            }
+            if (s_ui.standby_brief != nullptr &&
+                lv_obj_has_state(s_ui.standby_brief, LV_STATE_CHECKED) != StandbyMuse_Enabled()) {
+                lv_obj_set_state(s_ui.standby_brief, LV_STATE_CHECKED, StandbyMuse_Enabled());
+            }
+            if (s_ui.orient_value != nullptr && s_about_orient != OrientText(MuseBriefOrientPref())) {
+                s_about_orient = OrientText(MuseBriefOrientPref());
+                lv_label_set_text(s_ui.orient_value, s_about_orient.c_str());
             }
             break;
         }
@@ -789,6 +1318,7 @@ static void OnPower(UiPagePowerEvent event) {
     if (event == UiPagePowerEvent::PauseApplications) {
         MuseSetPageForeground(false);
         s_power_paused = true;
+        StopAutoOrient();  // 待机期间不采样、不旋转
         SyncPowerHolds();  // 进待机：归还联网与禁待机需求（电源键手动待机也走这里）
         if (s_view == MuseView::Pairing) {
             // 进待机前停掉蓝牙（配对任务自己也会发现待机并停止）；唤醒后轮询会重新发起配对
@@ -798,6 +1328,13 @@ static void OnPower(UiPagePowerEvent event) {
         MuseSetPageForeground(s_ui.screen != nullptr);
         s_power_paused = false;
         SyncPowerHolds();
+        // 待机页可能改过方向（经典样式固定竖屏）：还原成本页搭建时的方向
+        if (s_ui.screen != nullptr && DisplayUiSetOrient(s_built_orient)) {
+            if (auto* disp = LVAdapterDisplay::Instance()) {
+                disp->RequestFullOnNextCommit();
+            }
+        }
+        SyncAutoOrient();
     }
 }
 
@@ -806,13 +1343,32 @@ static void OnLeave() {
         s_pair_wanted = false;
         MusePairCancel();
     }
+    StopAutoOrient();
     MuseSetPageForeground(false);
     s_ui = {};
+    s_restore = {};
+    s_brief.reset();
     s_status_text.clear();
     SyncPowerHolds();  // 页面已不在：归还全部电源需求
 }
 
+// 往前或往后翻一整页；翻不动返回 false
 static bool PageBy(int delta) {
+    if (s_view == MuseView::Reader) {
+        if (InBoard()) {
+            return BoardStep(delta);
+        }
+        if (s_shown_kind != ReaderKind::Message) {
+            return false;
+        }
+        const int page = s_text_page + delta;
+        if (page < 0 || page >= s_text_pages) {
+            return false;
+        }
+        s_text_page = page;
+        RequestView(MuseView::Reader);
+        return true;
+    }
     return s_ui.scroll != nullptr && SettingsScrollPage(s_ui.scroll, delta);
 }
 
@@ -822,7 +1378,8 @@ static bool OnVkKey(const char* key) {
             RequestView(MuseView::Reader);
             return true;
         }
-        return false;  // 阅读视图：默认返回上一页
+        // 看板的详情与分栏先回上一层，历史里选中的一条先回最新一期；否则交给默认的返回上一页
+        return ReaderBack();
     }
     const bool prev = std::strcmp(key, "vk_prev") == 0;
     const bool next = std::strcmp(key, "vk_next") == 0;
@@ -886,7 +1443,7 @@ static void CreateFooter(lv_obj_t* screen) {
         lv_obj_add_event_cb(
             cell,
             [](lv_event_t* event) {
-                ShowView(static_cast<MuseView>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(event))));
+                RequestView(static_cast<MuseView>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(event))));
             },
             LV_EVENT_CLICKED, reinterpret_cast<void*>(static_cast<uintptr_t>(items[i].view)));
         lv_obj_t* label = lv_label_create(cell);
@@ -901,14 +1458,55 @@ bool MuseScreen::IsActive() {
     return s_ui.screen != nullptr;
 }
 
+void MuseScreen::PrepareLeave() {
+    if (s_ui.screen == nullptr) {
+        return;
+    }
+    // 下一个页面一律按竖屏搭建：在它的工厂函数运行之前把方向还原
+    StopAutoOrient();
+    if (DisplayUiSetOrient(kDisplayUiPortrait)) {
+        if (auto* disp = LVAdapterDisplay::Instance()) {
+            disp->RequestFullOnNextCommit();
+        }
+    }
+}
+
 lv_obj_t* MuseScreen::Create() {
+    // 方向切换引起的重建带着原来的视图状态；从别的页面进来则从默认状态开始
+    const MuseRestore restore = s_restore;
+    s_restore = {};
+    StopAutoOrient();
     s_ui = {};
-    s_view = MuseView::Reader;
-    s_current_id = 0;
-    s_shown_kind = ReaderKind::None;
+    s_view = restore.valid ? restore.view : MuseView::Reader;
+    s_current_id = restore.valid ? restore.current_id : 0;
+    s_board_mode = restore.valid ? restore.mode : MuseBoardMode::Overview;
+    s_detail_from = restore.valid ? restore.detail_from : MuseBoardMode::Overview;
+    s_board_section = restore.valid ? restore.section : 0;
+    s_board_item = restore.valid ? restore.item : 0;
+    s_board_page = restore.valid ? restore.page : 0;
+    s_text_page = restore.valid ? restore.text_page : 0;
+    if (!restore.valid) {
+        s_shown_kind = ReaderKind::None;
+        s_shown_id = 0;
+        s_shown_brief_id = 0;
+        s_brief.reset();
+        s_auto_orient = MuseBriefLastOrient();
+    }
     s_pair_wanted = false;
     s_status_text.clear();
     ScreenSetIsHome(false);
+
+    // 先定方向再搭页面：后面的尺寸都取自当前逻辑分辨率（做法同阅读器）
+    ReaderTarget target;
+    if (s_view == MuseView::Reader) {
+        target = ResolveReader();
+    }
+    s_built_orient = WantedOrient(s_view, target.kind);
+    if (DisplayUiSetOrient(s_built_orient)) {
+        if (auto* disp = LVAdapterDisplay::Instance()) {
+            disp->RequestFullOnNextCommit();
+        }
+    }
 
     lv_obj_t* scr = lv_obj_create(nullptr);
     s_ui.screen = scr;
@@ -919,8 +1517,10 @@ lv_obj_t* MuseScreen::Create() {
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
     const EpdStatusBar status_bar = ScreenCreateStatusBar(scr);
+    s_ui.status_bar_h = status_bar.height;
 
     lv_obj_t* title_row = lv_obj_create(scr);
+    s_ui.title_row = title_row;
     lv_obj_remove_style_all(title_row);
     lv_obj_set_size(title_row, LV_HOR_RES, kTitleH);
     lv_obj_set_pos(title_row, 0, status_bar.height);
@@ -934,15 +1534,16 @@ lv_obj_t* MuseScreen::Create() {
     lv_obj_set_style_text_font(s_ui.title, UiFont(UiFontRole::TitleEmphasis), 0);
     lv_label_set_text(s_ui.title, LangString_HOME_APP_MUSE);
     lv_obj_align_to(s_ui.title, back, LV_ALIGN_OUT_RIGHT_MID, UiSx(8), 0);
-    s_ui.status = lv_label_create(title_row);
-    lv_obj_set_style_text_font(s_ui.status, UiFont(UiFontRole::Caption), 0);
-    lv_obj_set_width(s_ui.status, LV_HOR_RES / 2);
-    lv_obj_set_height(s_ui.status, ScreenTextHeight(UiFont(UiFontRole::Caption)));
-    lv_label_set_long_mode(s_ui.status, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_align(s_ui.status, LV_TEXT_ALIGN_RIGHT, 0);
+    s_ui.title_status = lv_label_create(title_row);
+    s_ui.status = s_ui.title_status;
+    lv_obj_set_style_text_font(s_ui.title_status, UiFont(UiFontRole::Caption), 0);
+    lv_obj_set_width(s_ui.title_status, LV_HOR_RES / 2);
+    lv_obj_set_height(s_ui.title_status, ScreenTextHeight(UiFont(UiFontRole::Caption)));
+    lv_label_set_long_mode(s_ui.title_status, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(s_ui.title_status, LV_TEXT_ALIGN_RIGHT, 0);
     s_status_text = StatusText(MuseServiceGetStatus());
-    lv_label_set_text(s_ui.status, s_status_text.c_str());
-    lv_obj_align(s_ui.status, LV_ALIGN_RIGHT_MID, -kPad, 0);
+    lv_label_set_text(s_ui.title_status, s_status_text.c_str());
+    lv_obj_align(s_ui.title_status, LV_ALIGN_RIGHT_MID, -kPad, 0);
 
     s_ui.content_top = status_bar.height + kTitleH;
     s_ui.content_h = LV_VER_RES - s_ui.content_top;
@@ -953,13 +1554,15 @@ lv_obj_t* MuseScreen::Create() {
     lv_obj_clear_flag(s_ui.content, LV_OBJ_FLAG_SCROLLABLE);
 
     CreateFooter(scr);
-    // 进入页面时已有的推送不算「新到达」；阅读视图默认就是最新一条
-    s_seen_arrival = MuseInboxLatestArrivalId();
+    // 进入页面时已有的推送不算「新到达」
+    if (!restore.valid) {
+        s_seen_arrival = MuseInboxLatestArrivalId();
+    }
     MuseSetPageForeground(true);
     // 待机期间重建页面（例如换语言）时不抢在唤醒之前申请
     s_power_paused = StandbyPresentation::IsActive();
     SyncPowerHolds();
-    ShowView(MuseView::Reader);
+    ShowView(s_view);
 
     VkKeyScreenDesc keys{MuseScreen::Create, OnVkKey};
     keys.on_page_key = OnPageKey;

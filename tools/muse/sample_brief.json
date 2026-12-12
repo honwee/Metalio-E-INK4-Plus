@@ -1,0 +1,95 @@
+{
+  "title": "聚合简报",
+  "issue": "12-12 23:58",
+  "sections": [
+    {
+      "name": "主线",
+      "items": [
+        {
+          "title": "OpenAI 营收吃紧",
+          "summary": "GPT-6.3 Astra 被推出来救场",
+          "body": "转述《华尔街日报》称，OpenAI 11 月企业营收比 Q4 目标低 42%，GitHub、Jane Street 等大客户在 6.2 Astra 高级版上的花费比上一代少了约 95%。数字只是转述，没核实。有人借此盯 Hyperliquid 上 OAI 价格，等周日到周二的后续消息。",
+          "sources": ["X"]
+        },
+        {
+          "title": "6.3 Astra 性价比",
+          "summary": "智能指数只低 1 分，成本低 4 倍",
+          "body": "Artificial Analysis 称其智能指数比 Fable 5.2 只低约 1 分，单任务成本约低 4 倍，但引用者承认没看完整基准表。",
+          "sources": ["X", "NS"]
+        },
+        {
+          "title": "Muse 账号到处在送",
+          "summary": "邀请码、账号和 CDK 都有人放",
+          "body": "X 上有 10 亿 token 邀请码，LD 上有人送 100 个账号、有人放出约 200 个 CDK。福利已单独推送，名额没核实。",
+          "sources": ["X", "LD"]
+        },
+        {
+          "title": "卡兹克开源 khazix-skills",
+          "summary": "共 7 个 Skill",
+          "body": "共 7 个 Skill，Claude Code 和 Codex 能装。",
+          "sources": ["X"]
+        },
+        {
+          "title": "AI 三巨头供应商高度重叠",
+          "summary": "剑桥梳理 1950 条供应商关系",
+          "body": "剑桥研究梳理了 1950 条供应商关系，发现 OpenAI、Google、Anthropic 用的数据和人力供应商重叠程度高于随机预期。",
+          "sources": ["X"]
+        }
+      ]
+    },
+    {
+      "name": "社区",
+      "items": [
+        {
+          "title": "联发科路由器认证绕过漏洞",
+          "summary": "有这类设备的值得查一下",
+          "body": "联发科 Wi-Fi 路由器曝出严重认证绕过漏洞，有这类设备的值得查一下。",
+          "sources": ["LD"]
+        },
+        {
+          "title": "疑似灰度 Opus 5.6-max",
+          "summary": "思考约 2 小时，无官方证据",
+          "body": "有人声称灰度到疑似 Opus 5.6-max，思考约 2 小时，没有官方证据。",
+          "sources": ["LD"]
+        },
+        {
+          "title": "Google Flow 生图不扣积分",
+          "summary": "生视频才扣",
+          "body": "Google Flow 订阅用户用 Nano Banana 生图不扣积分，生视频才扣。",
+          "sources": ["LD"]
+        },
+        {
+          "title": "土区 Gemini 20x 老订阅",
+          "summary": "能否续用因人而异",
+          "body": "土区 Gemini 20x 老订阅是否还能用因人而异，楼里劝别声张。",
+          "sources": ["LD"]
+        },
+        {
+          "title": "all-uncensored-ai",
+          "summary": "按显存自动挑模型的本地部署工具",
+          "body": "本地部署工具 all-uncensored-ai：按显存自动挑模型、量化和上下文，并装好 Ollama。",
+          "sources": ["X"]
+        }
+      ]
+    },
+    {
+      "name": "福利",
+      "items": [
+        {
+          "title": "10 亿 token 邀请码",
+          "summary": "X 上有人放出，名额没核实",
+          "body": "X 上有人放出 Muse 的 10 亿 token 邀请码，名额没有核实，先到先得。",
+          "sources": ["X"]
+        },
+        {
+          "title": "100 个账号与约 200 个 CDK",
+          "summary": "LD 上有人在送",
+          "body": "LD 上有人送 100 个 Muse 账号，另有人放出约 200 个 CDK。名额没有核实。",
+          "sources": ["LD"]
+        }
+      ]
+    }
+  ],
+  "note": "数字多为转述，未经核实；福利名额以帖子为准。",
+  "urgent": false
+}

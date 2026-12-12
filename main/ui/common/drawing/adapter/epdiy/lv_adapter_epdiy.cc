@@ -1125,7 +1125,7 @@ void LvAdapterEpdiy::BeginStandbyEnterPaint() {
     s_force_full.store(false);
     s_standby_loading_notice_shown = false;
     s_standby_frame_prepared = false;
-    FreezeFlush(Wallpaper_HasStandbySelection());
+    FreezeFlush(StandbyPresentation::UsesWallpaper());
     ESP_LOGI(TAG, "standby enter: defer panel commit until Park");
 }
 
@@ -1152,7 +1152,7 @@ bool LvAdapterEpdiy::ParkEpdForStandby() {
     if (!lock) {
         return false;
     }
-    if (!s_standby_frame_prepared && !StandbyWallpaper_IsOverlay() && Wallpaper_HasStandbySelection() &&
+    if (!s_standby_frame_prepared && !StandbyWallpaper_IsOverlay() && StandbyPresentation::UsesWallpaper() &&
         StandbyWallpaper_DecodedImage() == nullptr) {
         // 无提示时帧缓冲仍是原页面；有提示时用底图恢复，不访问已关闭的 SD 资源。
         if (WallpaperFrame_HasBase() && !WallpaperFrame_Restore()) {

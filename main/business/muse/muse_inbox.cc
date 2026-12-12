@@ -80,8 +80,8 @@ static std::string Clean(const char* text, size_t max_bytes, bool single_line) {
 }
 
 // ---- 文件格式 ---------------------------------------------------------------------
-// {"version":1,"messages":[{"id":3,"time":1765600000,"read":false,"urgent":false,
-//   "title":"…","source":"…","text":"…"}, …]}   最新的在前
+// {"version":1,"messages":[{"id":3,"time":1765600000,"read":false,"urgent":false,"brief":0,
+//   "title":"…","source":"…","text":"…"}, …]}   最新的在前；brief 非 0 时是对应简报的 id
 
 static void AppendJsonString(std::string& out, const std::string& text) {
     out.push_back('"');
@@ -113,11 +113,12 @@ static std::string Serialize(const MessageList& list) {
     out.append("{\"version\":1,\"messages\":[");
     bool first = true;
     for (const auto& message : list) {
-        char head[96];
-        std::snprintf(head, sizeof(head), "%s\n{\"id\":%u,\"time\":%lld,\"read\":%s,\"urgent\":%s,\"title\":",
+        char head[128];
+        std::snprintf(head, sizeof(head),
+                      "%s\n{\"id\":%u,\"time\":%lld,\"read\":%s,\"urgent\":%s,\"brief\":%u,\"title\":",
                       first ? "" : ",", static_cast<unsigned>(message->id),
                       static_cast<long long>(message->received_at), message->read ? "true" : "false",
-                      message->urgent ? "true" : "false");
+                      message->urgent ? "true" : "false", static_cast<unsigned>(message->brief_id));
         first = false;
         out.append(head);
         AppendJsonString(out, message->title);
@@ -190,6 +191,10 @@ static LoadResult LoadFile(MessageList& out) {
         message->received_at = cJSON_IsNumber(time) && time->valuedouble > 0 ? static_cast<int64_t>(time->valuedouble) : 0;
         message->read = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "read"));
         message->urgent = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "urgent"));
+        const cJSON* brief = cJSON_GetObjectItemCaseSensitive(item, "brief");
+        message->brief_id = cJSON_IsNumber(brief) && brief->valuedouble >= 1 && brief->valuedouble <= 4294967295.0
+                                ? static_cast<uint32_t>(brief->valuedouble)
+                                : 0;
         message->text = Clean(text->valuestring, 0, false);
         message->title = Clean(cJSON_IsString(title) ? title->valuestring : "", kMuseTitleMaxBytes, true);
         message->source = Clean(cJSON_IsString(source) ? source->valuestring : "", kMuseSourceMaxBytes, true);
@@ -316,7 +321,7 @@ void MuseInboxInit() {
 }
 
 MuseInboxAddResult MuseInboxAdd(const char* title, const char* source, const char* text, bool urgent,
-                                uint32_t* id) try {
+                                uint32_t* id, uint32_t brief_id) try {
     if (!text || std::strlen(text) > kMuseTextMaxBytes) {
         return text ? MuseInboxAddResult::TextTooLong : MuseInboxAddResult::EmptyText;
     }
@@ -328,6 +333,7 @@ MuseInboxAddResult MuseInboxAdd(const char* title, const char* source, const cha
     message->title = Clean(title, kMuseTitleMaxBytes, true);
     message->source = Clean(source, kMuseSourceMaxBytes, true);
     message->urgent = urgent;
+    message->brief_id = brief_id;
     const std::time_t now = std::time(nullptr);
     message->received_at = now >= kMuseMinValidEpoch ? static_cast<int64_t>(now) : 0;
     uint32_t assigned = 0;
@@ -355,8 +361,8 @@ MuseInboxAddResult MuseInboxAdd(const char* title, const char* source, const cha
     if (id) {
         *id = assigned;
     }
-    ESP_LOGI(kTag, "operation=add id=%u urgent=%d text_bytes=%u unread=%u", static_cast<unsigned>(assigned), urgent,
-             static_cast<unsigned>(std::strlen(text)), static_cast<unsigned>(s_unread.load()));
+    ESP_LOGI(kTag, "operation=add id=%u urgent=%d brief=%u text_bytes=%u unread=%u", static_cast<unsigned>(assigned),
+             urgent, static_cast<unsigned>(brief_id), static_cast<unsigned>(std::strlen(text)), static_cast<unsigned>(s_unread.load()));
     if (urgent) {
         if (auto* listener = s_urgent_listener.load()) {
             listener(assigned);

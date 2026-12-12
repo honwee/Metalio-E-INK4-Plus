@@ -126,6 +126,8 @@ static inline size_t SdUtf8PrefixLength(const char* text, size_t max_bytes) {
 #define SD_PATH_BOOKS SD_APP_ROOT "/books"                         // 电子书
 #define SD_PATH_MUSE SD_APP_ROOT "/muse"                           // Muse 推送收件箱
 #define SD_PATH_MUSE_INBOX SD_PATH_MUSE "/inbox.json"              // 最近的推送消息
+#define SD_PATH_MUSE_BRIEFS SD_PATH_MUSE "/briefs"                 // 结构化简报：每期一个 <id>.json，外加 index.json
+#define SD_PATH_MUSE_BRIEF_INDEX SD_PATH_MUSE_BRIEFS "/index.json"  // 简报的顺序与已读
 #define SD_PATH_FONTS SD_APP_ROOT "/fonts"                         // 阅读 .ef 与扩展 .fontpack 字体
 #define SD_PATH_FONTS_IME SD_APP_ROOT "/fonts_ime"                 // 输入法语言资源
 #define SD_PATH_IME_ZH_CN SD_PATH_FONTS_IME "/zh-CN"              // 中文输入法资源

@@ -1,0 +1,13 @@
+【主线】
+- OpenAI 营收吃紧，GPT-6.3 Astra 被推出来救场：转述《华尔街日报》称，OpenAI 11 月企业营收比 Q4 目标低 42%，GitHub、Jane Street 等大客户在 6.2 Astra 高级版上的花费比上一代少了约 95%。数字只是转述，没核实。有人借此盯 Hyperliquid 上 OAI 价格，等周日到周二的后续消息。[X] [X]
+- 6.3 Astra 性价比：Artificial Analysis 称其智能指数比 Fable 5.2 只低约 1 分，单任务成本约低 4 倍，但引用者承认没看完整基准表。[X] [X] [NS]
+- Muse 账号到处在送：X 上有 10 亿 token 邀请码，LD 上有人送 100 个账号、有人放出约 200 个 CDK。福利已单独推送，名额没核实。[X] [LD] [LD] [LD]
+- 卡兹克开源 khazix-skills：共 7 个 Skill，Claude Code 和 Codex 能装。[X]
+- AI 三巨头供应商高度重叠：剑桥研究梳理了 1950 条供应商关系，发现 OpenAI、Google、Anthropic 用的数据和人力供应商重叠程度高于随机预期。[X]
+
+【社区】
+- 联发科 Wi-Fi 路由器曝出严重认证绕过漏洞，有这类设备的值得查一下。[LD]
+- 有人声称灰度到疑似 Opus 5.6-max，思考约 2 小时，没有官方证据。[LD]
+- Google Flow 订阅用户用 Nano Banana 生图不扣积分，生视频才扣。[LD]
+- 土区 Gemini 20x 老订阅是否还能用因人而异，楼里劝别声张。[LD]
+- 本地部署工具 all-uncensored-ai：按显存自动挑模型、量化和上下文，并装好 Ollama。[X]
