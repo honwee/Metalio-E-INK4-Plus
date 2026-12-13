@@ -112,6 +112,13 @@ esp_err_t power_hw_standby_rails_park(void);
 esp_err_t power_hw_standby_rails_restore(void);
 
 /**
+ * @brief 待机期间临时上墨（简报轮播、翻页、转向）用：只恢复面板电源轨与屏总线，不恢复联网设备。
+ *        蜂窝在整个待机期间保持「已断电」状态（不能被任何恢复请求拉起），退出待机时由
+ *        power_hw_standby_rails_restore() 统一恢复；下一片浅睡照常再停放电源轨。
+ */
+esp_err_t power_hw_standby_rails_restore_for_paint(void);
+
+/**
  * @brief 取最近一次浅睡返回瞬间的按键锁存
  * @param boot_low 非空则写入板级捕获的BOOT按下状态
  * @param power_low 非空则写入板级捕获的POWER按下状态

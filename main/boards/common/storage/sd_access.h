@@ -28,6 +28,19 @@ StorageError SdAccessStatus();
 unsigned SdAccessMountGeneration();
 
 /**
+ * @brief 获取介质代次：待机停放后原样恢复挂载时不变，其余挂载状态变化（插拔、U 盘模式、挂载失败）都递增。
+ * @note 只适合「打开时核对过文件、读取时仍按大小与修改时间复核」的缓存（如简报大字体）；
+ *       不能保证待机期间卡没被换过，普通缓存仍应使用 SdAccessMountGeneration()。
+ */
+unsigned SdAccessMediaGeneration();
+
+/** @brief 待机停放 SD 开始：其后的挂载状态变化不递增介质代次（由板级 power_hw_sd_park 调用）。 */
+void SdAccessStandbyParkBegin();
+
+/** @brief 待机停放结束：same_media=false（停放失败、恢复挂载失败）时递增介质代次。 */
+void SdAccessStandbyParkEnd(bool same_media);
+
+/**
  * @brief 串行化挂载、卸载与介质切换；等待在途访问，超时则不执行变更
  * @note 同任务允许嵌套；持有 Transaction 时拒绝升级，避免等待自身。
  */

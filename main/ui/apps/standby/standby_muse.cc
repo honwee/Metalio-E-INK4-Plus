@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstring>
 #include <new>
+#include <string>
 #include <vector>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
@@ -54,6 +55,11 @@ std::atomic<bool> s_auto_orient{false};  // 两个方向族都存好了，待机
 std::atomic<int64_t> s_interval_us{0};
 std::atomic<int64_t> s_due_us{0};      // 下次换页；0 = 不轮播
 std::atomic<size_t> s_frame_bytes{0};  // 全部位图的字节数（日志与调试）
+// 跨待机的位图缓存：退出待机后不释放，下次进待机时内容没变就直接用（不排版、不渲染）。
+// 键里是会改变画面的全部输入（简报、刊头与底栏文字、方向、字体是否 SD 字体……），电量单独比：
+// 只有电量变了时只重渲主方向第 1 页（其余页底栏电量稍旧，下一次内容变化时一起刷新）。
+std::string s_cache_key;   // 空 = 缓存无效
+int s_cache_battery = -1;
 
 int Family(int orient) {
     return orient == kDisplayUiLandLeft || orient == kDisplayUiLandRight ? kFamilyLandscape : kFamilyPortrait;
@@ -92,6 +98,21 @@ void FreeFrames() {
     s_ready_pages.store(0);
     s_auto_orient.store(false);
     s_frame_bytes.store(0);
+    s_cache_key.clear();
+    s_cache_battery = -1;
+}
+
+// 这一族的位图是否齐全（页数与当前一期一致、每页都有）
+bool SetComplete(const FrameSet& set, int pages) {
+    if (set.orient < 0 || static_cast<int>(set.frames.size()) != pages) {
+        return false;
+    }
+    for (const Frame& frame : set.frames) {
+        if (frame.data == nullptr) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // PackBits：控制字节 0..127 = 后面 n+1 个原样字节；129..255 = 下一个字节重复 257-n 次
@@ -332,6 +353,52 @@ static bool RenderFamily(int orient, bool end_on_first) {
 #endif
 }
 
+// 缓存键：会改变待机画面的全部输入（电量除外，见 s_cache_battery）
+static std::string MakeCacheKey(int main_orient, bool want_other, bool ttf) {
+    std::string key;
+    key.reserve(256);
+    key += std::to_string(s_brief ? static_cast<unsigned long>(s_brief->id) : 0ul);
+    key += '|';
+    key += std::to_string(Family(main_orient));
+    key += want_other ? "|o1|" : "|o0|";
+    key += ttf ? "sd|" : "builtin|";
+    key += std::to_string(static_cast<int>(LV_HOR_RES)) + 'x' + std::to_string(static_cast<int>(LV_VER_RES));
+    for (const std::string* part : {&s_chrome.name, &s_chrome.date, &s_chrome.lunar, &s_chrome.weather,
+                                    &s_chrome.weather_icon, &s_chrome.updated}) {
+        key += '|';
+        key += *part;
+    }
+    key += '|';
+    key += std::to_string(s_chrome.carousel_minutes);
+    return key;
+}
+
+// 把当前帧缓冲（按 orient 方向画好的）存成 set 的第 page 页；set 按同族另一方向存时先整体旋转 180° 再存
+static bool CaptureInto(FrameSet& set, int page, int orient) {
+    if (page < 0 || page >= static_cast<int>(set.frames.size())) {
+        return false;
+    }
+    const EpdFrameBuffer fb = EpdGetFrameBuffer();
+    const bool rotate = set.orient != orient;
+    if (rotate && !CanRotate(fb)) {
+        return false;
+    }
+    Frame frame;
+    if (rotate) {
+        Rotate180(fb);
+    }
+    const bool ok = Capture(frame);
+    if (rotate) {
+        Rotate180(fb);
+    }
+    if (!ok) {
+        return false;
+    }
+    heap_caps_free(set.frames[page].data);
+    set.frames[page] = frame;
+    return true;
+}
+
 bool StandbyMuse_Prerender() {
 #if CONFIG_DISPLAY_BACKEND_EPDIY
     auto* display = LVAdapterDisplay::Instance();
@@ -339,43 +406,111 @@ bool StandbyMuse_Prerender() {
         return false;
     }
     const int64_t started = esp_timer_get_time();
-    // 字体还没打开（开机后还没准备过、或换过卡）：趁 SD 还在同步打开；文件不在时很快返回
+    // 字体还没打开（开机后还没准备过、或换过卡）：趁 SD 还在打开；后台准备正在打开时不等，这次用内置字体
     if (!MuseFontsUsable()) {
-        MuseFontsOpen();
+        MuseFontsTryOpen();
     }
     const int main_orient = DisplayUiGetOrient();
     // 方向设为自动：另一方向族也画好，待机期间按重力转向时只解压、不排版（那时 SD 与 TTF 都不可用）。
     // 帧缓冲不能整体旋转时同族的反向用不了，仍只画一族。
     const bool want_other = MuseStandbyOrientPref() == kMuseBriefOrientAuto && CanRotate(EpdGetFrameBuffer());
-    bool other_ok = false;
-    bool ok = false;
-    FreeFrames();
-    if (want_other) {
-        const int other = Family(main_orient) == kFamilyLandscape ? kDisplayUiPortrait : kDisplayUiLandLeft;
-        try {
-            other_ok = RenderFamily(other, false);
-        } catch (const std::bad_alloc&) {
-            other_ok = false;
-        }
-        if (!other_ok) {
-            FreeSet(s_sets[Family(other)]);
-            ESP_LOGW(kTag, "operation=prerender family=%d result=failed; no auto rotate this standby", Family(other));
-        }
+    const bool ttf = MuseFontsUsable();
+    std::string key;
+    try {
+        key = MakeCacheKey(main_orient, want_other, ttf);
+    } catch (const std::bad_alloc&) {
+        key.clear();
     }
-    // 主方向族放最后画、最后一页是第一页：结束时帧缓冲、控件树、方向都回到进待机时的状态。
-    // 主方向失败而另一族占着内存时，放掉另一族再试一次：保住轮播比保住转向要紧
-    for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+    FrameSet& main_set = s_sets[Family(main_orient)];
+    const int other = Family(main_orient) == kFamilyLandscape ? kDisplayUiPortrait : kDisplayUiLandLeft;
+    const bool cached = !key.empty() && key == s_cache_key && SetComplete(main_set, s_pages) &&
+                        (!want_other || SetComplete(s_sets[Family(other)], s_pages));
+    const char* path = "full";
+    bool ok = false;
+    bool other_ok = false;
+    int64_t first_us = 0;  // 第一页提交上墨的时刻
+
+    if (cached && s_chrome.battery == s_cache_battery && Restore(0, main_orient)) {
+        // 1) 缓存命中：解压第一页立即上墨，不排版、不渲染
+        path = "cache";
+        ok = true;
+        other_ok = want_other;
+        display->CommitStandbyFrameEarly();
+        first_us = esp_timer_get_time();
+    } else if (cached) {
+        // 2) 只有电量变了：重渲主方向第 1 页（控件树已是第 1 页）、上墨并替换缓存里的这一页
+        path = "battery";
+        ok = display->RenderScreenNow();
+        if (ok) {
+            display->CommitStandbyFrameEarly();
+            first_us = esp_timer_get_time();
+            try {
+                if (CaptureInto(main_set, 0, main_orient)) {
+                    s_cache_battery = s_chrome.battery;
+                }
+            } catch (const std::bad_alloc&) {
+            }
+            other_ok = want_other;
+        }
+    } else {
+        // 3) 没有可用缓存：先只画主方向第 1 页并立即上墨，其余页（含另一方向族）在面板刷新期间离屏补画
+        FreeFrames();
         try {
-            ok = RenderFamily(main_orient, true);
+            main_set.orient = main_orient;
+            main_set.frames.assign(static_cast<size_t>(std::max(1, s_pages)), Frame{});
+            ok = display->RenderScreenNow() && Capture(main_set.frames[0]);
         } catch (const std::bad_alloc&) {
             ok = false;
         }
-        if (ok || !other_ok) {
-            break;
+        if (ok) {
+            display->CommitStandbyFrameEarly();
+            first_us = esp_timer_get_time();
+            bool rest_ok = true;
+            try {
+                for (int page = 1; rest_ok && page < s_pages; ++page) {
+                    rest_ok = BuildPage(page) && display->RenderScreenNow() && Capture(main_set.frames[page]);
+                }
+            } catch (const std::bad_alloc&) {
+                rest_ok = false;
+            }
+            if (rest_ok && want_other) {
+                try {
+                    other_ok = RenderFamily(other, false);
+                } catch (const std::bad_alloc&) {
+                    other_ok = false;
+                }
+                if (!other_ok) {
+                    FreeSet(s_sets[Family(other)]);
+                    ESP_LOGW(kTag, "operation=prerender family=%d result=failed; no auto rotate this standby",
+                             Family(other));
+                }
+            }
+            if (!rest_ok) {
+                // 其余页没画成：只留第 1 页（不轮播、不转向），屏上已是第 1 页
+                for (size_t i = 1; i < main_set.frames.size(); ++i) {
+                    heap_caps_free(main_set.frames[i].data);
+                    main_set.frames[i] = Frame{};
+                }
+                FreeSet(s_sets[Family(other)]);
+                other_ok = false;
+                ESP_LOGW(kTag, "operation=prerender stage=rest result=failed; page 1 only");
+            }
+            // 回到进待机时的状态：方向、控件树第 1 页、帧缓冲第 1 页（与屏上一致，Park 不再提交）
+            if (DisplayUiGetOrient() != main_orient) {
+                DisplayUiSetOrient(main_orient);
+            }
+            if (s_pages > 1 || other_ok) {
+                BuildPage(0);
+            }
+            if (!Restore(0, main_orient)) {
+                // 解压不了第 1 页（不该发生）：重画一遍第 1 页，保证帧缓冲与屏上一致
+                ok = BuildPage(0) && display->RenderScreenNow();
+            }
+            if (ok && rest_ok && (!want_other || other_ok)) {
+                s_cache_key = key;
+                s_cache_battery = s_chrome.battery;
+            }
         }
-        FreeFrames();
-        other_ok = false;
-        ESP_LOGW(kTag, "operation=prerender result=retry_without_other_family");
     }
     if (DisplayUiGetOrient() != main_orient) {
         DisplayUiSetOrient(main_orient);
@@ -390,20 +525,22 @@ bool StandbyMuse_Prerender() {
     }
     s_page = 0;
     s_orient = main_orient;
-    s_auto_orient.store(other_ok);
+    s_auto_orient.store(other_ok && SetComplete(main_set, s_pages));
     PublishState();
-    // 冻结：之后 SD 停放、字体回退内置引起的重绘都不会再改动这一帧，Park 原样上墨
+    // 冻结：之后 SD 停放、字体回退内置引起的重绘都不会再改动这一帧，Park 原样上墨（已提前提交时只等那次刷新）
     display->FreezeFlush(true);
     const int minutes = MuseCarouselMinutes();
     s_interval_us.store(static_cast<int64_t>(minutes) * 60 * 1000000);
-    s_due_us.store(minutes > 0 && s_pages > 1 ? esp_timer_get_time() + s_interval_us.load() : 0);
+    s_due_us.store(minutes > 0 && s_ready_pages.load() > 1 ? esp_timer_get_time() + s_interval_us.load() : 0);
     ESP_LOGI(kTag,
-             "operation=prerender result=ok pages=%d orient=%d auto=%d bytes_portrait=%u bytes_landscape=%u "
-             "psram_free=%u ms=%d carousel_min=%d fonts=%s",
-             s_pages, main_orient, other_ok ? 1 : 0, static_cast<unsigned>(SetBytes(s_sets[kFamilyPortrait])),
+             "operation=prerender result=ok path=%s pages=%d ready=%d orient=%d auto=%d bytes_portrait=%u "
+             "bytes_landscape=%u psram_free=%u first_ms=%d ms=%d carousel_min=%d fonts=%s",
+             path, s_pages, s_ready_pages.load(), main_orient, s_auto_orient.load() ? 1 : 0,
+             static_cast<unsigned>(SetBytes(s_sets[kFamilyPortrait])),
              static_cast<unsigned>(SetBytes(s_sets[kFamilyLandscape])),
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
-             static_cast<int>((esp_timer_get_time() - started) / 1000), minutes, MuseFontsUsable() ? "sd" : "builtin");
+             first_us != 0 ? static_cast<int>((first_us - started) / 1000) : -1,
+             static_cast<int>((esp_timer_get_time() - started) / 1000), minutes, ttf ? "sd" : "builtin");
     return true;
 #else
     return false;
@@ -412,7 +549,13 @@ bool StandbyMuse_Prerender() {
 
 void StandbyMuse_Teardown() {
     s_due_us.store(0);
-    FreeFrames();
+    if (s_cache_key.empty()) {
+        FreeFrames();
+    } else {
+        // 位图留作下次进待机的缓存；待机外不能翻页 / 转向
+        s_ready_pages.store(0);
+        s_auto_orient.store(false);
+    }
     s_root = nullptr;
     s_brief.reset();
     s_page = 0;
@@ -525,6 +668,7 @@ bool StandbyMuse_CarouselStep() {
 StandbyPresentation::MusePreviewInfo StandbyMuse_BuildPreview(lv_obj_t* root, int page) {
     StandbyPresentation::MusePreviewInfo info;
     StandbyMuse_Teardown();
+    FreeFrames();  // 预览会按自己的方式改写位图：作废进待机缓存
     s_root = root;
     s_brief = MuseBriefsLatest();
     if (root == nullptr || !s_brief) {

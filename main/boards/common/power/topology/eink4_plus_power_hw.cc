@@ -40,6 +40,7 @@ static constexpr int kUsjReviveWaitConnectedMs = 800;
 static std::atomic<int> s_main_rail_state{-1};  // -1=未知，0=关闭，1=开启；策略与联网任务共享
 static bool s_sd_parked = false;
 static bool s_standby_rails_prepared = false;  // 首次断电尝试后登记，退出待机或关机绘图前恢复
+static bool s_network_parked = false;  // 本次待机已停蜂窝（PreparePowerOff），退出待机或关机绘图前才恢复
 static std::atomic<uint32_t> s_key_wake_latch{0};
 static bool s_gpio_wake_boot_low = false;
 static bool s_gpio_wake_power_low = false;
@@ -131,7 +132,10 @@ esp_err_t power_hw_sd_park(void) {
     if (!SdAccessIsQuiescing() || !SdAccessIsIdle()) {
         return ESP_ERR_INVALID_STATE;
     }
+    // 待机停放再原样恢复不算换介质：简报大字体等按介质代次保留缓存（见 SdAccessMediaGeneration）
+    SdAccessStandbyParkBegin();
     if (!SdmmcStorage_HoldPinsLow()) {
+        SdAccessStandbyParkEnd(false);
         return ESP_FAIL;
     }
     SdmmcStorage_LatchForSleep();
@@ -148,6 +152,7 @@ esp_err_t power_hw_sd_restore(void) {
         return ESP_OK;
     }
     const bool mounted = SdmmcStorage_Init();
+    SdAccessStandbyParkEnd(mounted);
     if (mounted) {
         s_sd_parked = false;
     }
@@ -170,23 +175,33 @@ static void ResetAudioRouteToBluetooth() {
 static esp_err_t CutStandbyRails(void) {
     if (!s_standby_rails_prepared) {
         Frontlight::GetInstance().ForceAllLow();
-        power_hw_network_prepare_off();
+        // 蜂窝只在本次待机第一次停放时停；临时上墨恢复电源轨不恢复蜂窝（见 RestoreStandbyRails），
+        // 之后每片浅睡再停放时不必重复 PreparePowerOff。
+        if (!s_network_parked) {
+            power_hw_network_prepare_off();
+            s_network_parked = true;
+        }
         // 写失败也可能已改变部分输出，首次尝试前即登记恢复责任。
         s_standby_rails_prepared = true;
     }
     return epd_board_adapter_sleep_cut_rails();
 }
 
-static esp_err_t RestoreStandbyRails(void) {
-    if (!s_standby_rails_prepared) {
-        return ESP_OK;
+// restore_network=false：待机期间临时上墨，只恢复面板电源轨；蜂窝保持断电标记，
+// 避免待机中被任何恢复请求（策略、业务、恢复任务）拉起模组。
+static esp_err_t RestoreStandbyRails(bool restore_network = true) {
+    esp_err_t err = ESP_OK;
+    if (s_standby_rails_prepared) {
+        err = epd_board_adapter_sleep_restore_rails();
+        if (err == ESP_OK) {
+            s_standby_rails_prepared = false;
+        }
+        Frontlight::GetInstance().ForceAllLow();
     }
-    const esp_err_t err = epd_board_adapter_sleep_restore_rails();
-    if (err == ESP_OK) {
-        s_standby_rails_prepared = false;
+    if (err == ESP_OK && restore_network && s_network_parked) {
+        s_network_parked = false;
         power_hw_network_restored(false);
     }
-    Frontlight::GetInstance().ForceAllLow();
     return err;
 }
 
@@ -210,12 +225,21 @@ esp_err_t power_hw_standby_rails_restore(void) {
     return err;
 }
 
+esp_err_t power_hw_standby_rails_restore_for_paint(void) {
+    const esp_err_t err = RestoreStandbyRails(false);
+    if (err == ESP_OK) {
+        epd_board_adapter_bus_restore();
+    }
+    return err;
+}
+
 static void SleepAbort(const char* why, unsigned applied) {
     gpio_wakeup_disable(BOOT_BUTTON_GPIO);
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     ESP_LOGW(TAG, "%s (applied=0x%x)", why, applied);
     if ((applied & kLsRails) != 0) {
-        const esp_err_t err = RestoreStandbyRails();
+        // 仍在待机里：只恢复面板电源轨，蜂窝留到退出待机时恢复
+        const esp_err_t err = RestoreStandbyRails(false);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "sleep abort: rail restore failed: %s", esp_err_to_name(err));
         }
@@ -439,7 +463,8 @@ esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
         return ESP_OK;
     }
     if ((applied & kLsRails) != 0) {
-        const esp_err_t rail_err = RestoreStandbyRails();
+        // 仍在待机里：只恢复面板电源轨，蜂窝留到退出待机时恢复
+        const esp_err_t rail_err = RestoreStandbyRails(false);
         if (rail_err != ESP_OK) {
             ESP_LOGE(TAG, "wake: rail restore failed: %s", esp_err_to_name(rail_err));
         }

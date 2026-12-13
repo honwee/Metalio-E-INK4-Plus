@@ -638,10 +638,12 @@ std::atomic<unsigned> s_warm_generation{UINT32_MAX};
 std::atomic<unsigned> s_warm_glyphs{0};
 std::atomic<unsigned> s_warm_ms{0};
 std::atomic<bool> s_warm_ok{false};
+std::atomic<bool> s_cancel{false};  // 进待机时置位：预热让路（不与待机渲染抢字体任务），唤醒后再续
 
-// 挂载代次监视：SD 重新挂载（退出 U 盘模式、换卡、待机唤醒后恢复 SD）后，旧的字体实例按代次作废，
+// 介质代次监视：换卡、退出 U 盘模式等介质变化后，旧的字体实例按代次作废，
 // 以前要等有人取字体或来新简报才会重开，Muse 页面与下次待机就一直用内置字体。这里每 3 秒看一眼代次，
-// 变了且 SD 可用就重新打开字体并预热最新一期。
+// 变了且 SD 可用就重新打开字体并预热最新一期。待机停放 SD 后原样恢复不改介质代次（SdAccessMediaGeneration），
+// 字体与字形缓存照用，唤醒后不再重开、不再全量预热。
 constexpr int64_t kWatchPeriodUs = 3 * 1000000;
 constexpr int kOpenRetries = 3;                      // 同一代次里打开失败（非文件缺失）的重试次数
 esp_timer_handle_t s_watch_timer = nullptr;
@@ -654,12 +656,12 @@ void WatchMount(void*) {
     if (SdAccessIsQuiescing() || static_cast<bool>(SdAccessStatus())) {
         return;
     }
-    const unsigned generation = SdAccessMountGeneration();
+    const unsigned generation = SdAccessMediaGeneration();
     if (s_tried_generation.load() == generation) {
         return;
     }
     s_tried_generation.store(generation);
-    ESP_LOGI(kTag, "operation=prepare trigger=remount generation=%u", generation);
+    ESP_LOGI(kTag, "operation=prepare trigger=media generation=%u", generation);
     MuseDeskPrepare();
 }
 
@@ -688,15 +690,22 @@ void Collect(std::set<uint32_t>& out, const std::string& text) {
 }
 
 bool Warm(MuseFontRole role, MuseScene scene, const std::set<uint32_t>& codepoints, unsigned& total) {
+    if (s_cancel.load()) {
+        return false;
+    }
     const std::vector<uint32_t> list(codepoints.begin(), codepoints.end());
     total += static_cast<unsigned>(list.size());
-    return MuseFontsPrewarm(role, scene, list.data(), list.size());
+    return MuseFontsPrewarm(role, scene, list.data(), list.size(), &s_cancel);
 }
 
 void RunPrepare() {
     const int64_t started = esp_timer_get_time();
-    const unsigned generation = SdAccessMountGeneration();
+    const unsigned generation = SdAccessMediaGeneration();
     s_tried_generation.store(generation);
+    if (s_cancel.load()) {
+        s_tried_generation.store(UINT32_MAX);  // 待机里不做；唤醒后由代次监视再触发
+        return;
+    }
     MuseFontsOpen();
     const MuseBriefPtr brief = MuseBriefsLatest();
     if (!MuseFontsUsable()) {
@@ -744,6 +753,14 @@ void RunPrepare() {
     ok = Warm(MuseFontRole::Title, MuseScene::StandbyLandscape, titles, total) && ok;
     ok = Warm(MuseFontRole::Body, MuseScene::StandbyPortrait, serif27, total) && ok;
     ok = Warm(MuseFontRole::Detail, MuseScene::StandbyLandscape, details, total) && ok;
+    if (s_cancel.load()) {
+        // 被进待机打断：不记作预热完成，唤醒后由代次监视重新触发（已预热的字形仍在缓存里，补齐很快）
+        s_warm_ok.store(false);
+        s_tried_generation.store(UINT32_MAX);
+        ESP_LOGI(kTag, "operation=prewarm brief=%u result=cancelled ms=%u", static_cast<unsigned>(brief->id),
+                 static_cast<unsigned>((esp_timer_get_time() - started) / 1000));
+        return;
+    }
     s_warm_brief.store(brief->id);
     s_warm_generation.store(generation);
     s_warm_glyphs.store(total);
@@ -768,6 +785,10 @@ void PrepareTask(void*) {
 
 }  // namespace
 
+void MuseDeskCancelPrepare() {
+    s_cancel.store(true);
+}
+
 void MuseDeskPrepare() {
     if (!s_hooked.exchange(true)) {
         MuseBriefsSetLatestHook(MuseDeskPrepare);
@@ -785,6 +806,12 @@ void MuseDeskPrepare() {
             ESP_LOGW(kTag, "operation=prepare stage=watch_timer result=failed");
         }
     }
+    // 待机中（SD 停放）不准备；唤醒后代次监视会再调用
+    if (SdAccessIsQuiescing()) {
+        s_tried_generation.store(UINT32_MAX);
+        return;
+    }
+    s_cancel.store(false);
     if (s_running.exchange(true)) {
         s_again.store(true);
         return;

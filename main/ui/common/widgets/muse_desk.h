@@ -53,6 +53,12 @@ MuseDeskChrome MuseDeskMakeChrome(const MuseBrief& brief, int carousel_minutes);
  */
 void MuseDeskPrepare();
 
+/**
+ * @brief 进待机时调用：正在进行的预热尽快让路（每个字形之间检查），不与待机渲染争用字体任务；
+ *        进待机不等待它。唤醒后由介质代次监视重新触发，已进缓存的字形不会重做。任意任务可调。
+ */
+void MuseDeskCancelPrepare();
+
 struct MuseDeskPrepareStatus {
     bool busy = false;
     uint32_t brief = 0;     // 最近一次预热的是哪一期

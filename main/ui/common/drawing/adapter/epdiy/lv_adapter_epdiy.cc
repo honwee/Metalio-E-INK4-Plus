@@ -1081,7 +1081,22 @@ void LvAdapterEpdiy::RequestFullOnNextCommit() {
     s_force_full.store(true);
 }
 
+// 进待机时第一页已提前提交上墨的刷新序号；0 = 没有，Park 照原流程提交
+static std::atomic<uint32_t> s_standby_early_sequence{0};
+
+bool LvAdapterEpdiy::CommitStandbyFrameEarly() {
+    if (!s_defer_standby_commit.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    EpdRequestScreenChange(true);
+    const uint32_t sequence = EpdSubmit(false);
+    s_standby_early_sequence.store(sequence);
+    ESP_LOGI(TAG, "standby enter: first frame submitted early seq=%u", static_cast<unsigned>(sequence));
+    return sequence != 0;
+}
+
 void LvAdapterEpdiy::BeginStandbyEnterPaint() {
+    s_standby_early_sequence.store(0);
     EpdSetTestActive(false);
     EpdCancelPageTurn();
     s_restore_frontlight_after_commit.store(false);
@@ -1145,18 +1160,28 @@ bool LvAdapterEpdiy::ParkEpdForStandby() {
         s_standby_frame_prepared = true;
         StandbyWallpaper_ReleasePixels();
     }
-    EpdRequestScreenChange(true);
-    const uint32_t sequence = EpdSubmit(false);
-    if (!EpdWait(sequence)) {
-        ESP_LOGE(TAG, "standby frame failed; stay awake");
-        return false;
+    // 第一页已在进待机时提前提交（帧缓冲已写回同一画面）：只等那次刷新，不再提交第二次。
+    // 那次刷新失败时清掉序号，本次照原流程重新提交。
+    const uint32_t early = s_standby_early_sequence.exchange(0);
+    const bool early_ok = early != 0 && EpdWait(early);
+    if (early != 0 && !early_ok) {
+        ESP_LOGW(TAG, "standby early frame failed; submit again");
+    }
+    if (!early_ok) {
+        EpdRequestScreenChange(true);
+        const uint32_t sequence = EpdSubmit(false);
+        if (!EpdWait(sequence)) {
+            ESP_LOGE(TAG, "standby frame failed; stay awake");
+            return false;
+        }
     }
     Frontlight::GetInstance().ForceAllLow();
-    ESP_LOGI(TAG, "standby: frame parked, flush frozen");
+    ESP_LOGI(TAG, "standby: frame parked, flush frozen (early=%d)", early_ok ? 1 : 0);
     return true;
 }
 
 void LvAdapterEpdiy::WakeEpdFromStandby() {
+    s_standby_early_sequence.store(0);
     WallpaperFrame_Clear();
     // 待机壁纸直接覆盖物理全屏；唤醒重绘前清除普通 UI 内缩范围之外的旧像素。
     if (uint8_t* fb = EpdRenderBuffer()) {

@@ -329,16 +329,18 @@ static uint64_t CapSliceForOrient(uint64_t slice, bool hw_wake) {
 }
 
 // 恢复面板电源轨（翻页、转向、轮播共用）。返回 ESP_OK 才能上墨；期间有按键要唤醒时 *wake = true
+// 只恢复面板，不恢复蜂窝：完整的 power_hw_standby_rails_restore() 会把蜂窝标成「已上电」，
+// 待机中任何恢复请求都能借此把模组拉起联网（耗电，且与策略的「已暂停」不一致）。蜂窝只在退出待机时恢复。
 static esp_err_t RestoreRailsForPaint(bool* wake) {
     *wake = false;
     const int64_t deadline = esp_timer_get_time() + 3000000;
-    esp_err_t rails = power_hw_standby_rails_restore();
+    esp_err_t rails = power_hw_standby_rails_restore_for_paint();
     while (rails != ESP_OK && esp_timer_get_time() < deadline) {
         if (DelayMsWithStandbyKeyPoll(200)) {
             *wake = true;
             return ESP_FAIL;
         }
-        rails = power_hw_standby_rails_restore();
+        rails = power_hw_standby_rails_restore_for_paint();
     }
     return rails;
 }

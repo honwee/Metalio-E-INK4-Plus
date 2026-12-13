@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <lvgl.h>
@@ -48,7 +49,10 @@ lv_coord_t MuseUiLinePitch(MuseFontRole role, MuseScene scene = MuseScene::App);
 /** @brief 该角色当前是否用上了 SD 字体。 */
 bool MuseUiFontIsTtf(MuseFontRole role, MuseScene scene = MuseScene::App);
 
-/** @brief SD 字体能否用于渲染：已打开、SD 未换卡、未在待机停放。任意任务可调。 */
+/**
+ * @brief SD 字体能否用于渲染：已打开、介质未换过、未在待机停放。任意任务可调。
+ *        「介质」按 SdAccessMediaGeneration 判断：待机停放 SD 后原样恢复不算换卡，已打开的字体与字形缓存继续用。
+ */
 bool MuseFontsUsable();
 
 /**
@@ -58,11 +62,15 @@ bool MuseFontsUsable();
  */
 bool MuseFontsOpen();
 
+/** @brief 同 MuseFontsOpen，但已有打开在进行（后台准备）时不等待、直接返回当前是否可用。进待机路径用。 */
+bool MuseFontsTryOpen();
+
 /**
  * @brief 把码点预热进某个角色所用字体的字形缓存（同步；后台任务调用）。角色用的是内置字体时直接返回 true。
  *        预热后渲染这些字不再读卡。
  */
-bool MuseFontsPrewarm(MuseFontRole role, MuseScene scene, const uint32_t* codepoints, size_t count);
+bool MuseFontsPrewarm(MuseFontRole role, MuseScene scene, const uint32_t* codepoints, size_t count,
+                      const std::atomic<bool>* cancelled = nullptr);
 
 struct MuseFontsStatus {
     bool usable = false;

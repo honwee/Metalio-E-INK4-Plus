@@ -27,6 +27,7 @@ struct TtfFaceReadBlock {
 struct TtfFaceFontSource {
     bool transient = false;                 // 界面字体按次读文件，允许待机和虚拟 U 盘卸载
     unsigned generation = 0;                // 阻止旧字体对象读取重新挂载后的同名文件
+    unsigned media_generation = 0;          // 介质代次：待机停放后原样恢复时不变，按次读文件的字体可继续用
     FILE* file = nullptr;                    // 同一字体不同字号共享的 SD 文件
     std::string path;                        // 源文件完整路径
     size_t size = 0;                         // 文件字节数
@@ -111,7 +112,8 @@ static size_t ReadFile(TtfFaceFontStream& stream, size_t offset, uint8_t* buffer
     auto& read = stream.glyph_read ? *stream.glyph_read : single_read;
     if (!read.transaction) {
         read.transaction.emplace();
-        if (!*read.transaction || source.generation != SdAccessMountGeneration()) {
+        // 待机停放恢复后挂载代次变了但介质代次不变：允许重新打开同名文件，下面仍复核大小与修改时间
+        if (!*read.transaction || source.media_generation != SdAccessMediaGeneration()) {
             return 0;
         }
         FILE* file = std::fopen(source.path.c_str(), "rb");
@@ -133,7 +135,7 @@ static size_t ReadFile(TtfFaceFontStream& stream, size_t offset, uint8_t* buffer
 static unsigned long Read(FT_Stream stream, unsigned long offset, unsigned char* buffer, unsigned long count) {
     auto* owner = static_cast<TtfFaceFontStream*>(stream->descriptor.pointer);
     if (owner->source->transient &&
-        owner->source->generation != SdAccessMountGeneration()) {
+        owner->source->media_generation != SdAccessMediaGeneration()) {
         if (owner->io_failed) {
             owner->io_failed->store(true, std::memory_order_release);
         }
@@ -247,6 +249,7 @@ static std::shared_ptr<TtfFaceFontSource> OpenSource(const char* path, FT_Error*
     });
     source->transient = transient;
     source->generation = SdAccessMountGeneration();
+    source->media_generation = SdAccessMediaGeneration();
     source->path = path;
     source->file = std::fopen(path, "rb");
     if (!source->file) {

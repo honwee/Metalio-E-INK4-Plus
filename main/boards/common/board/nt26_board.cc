@@ -429,7 +429,10 @@ NetworkInterface* Nt26Board::GetNetwork() {
 NetworkStatus Nt26Board::GetNetworkStatus() {
     NetworkStatus status{NetworkKind::Cellular, NetworkPhase::Idle, -1};
     if (!IsNetworkReady()) {
-        if (network_busy_.load()) {
+        // 恢复任务已排上（含上电后 1 秒 settle、尚未发出 ModemDetecting 的那段）也算「正在连接」：
+        // 状态栏照官方方式显示注册提示，而不是一片空白的「未连接」
+        if (network_busy_.load() ||
+            (recover_busy_.load(std::memory_order_acquire) && powered_.load(std::memory_order_acquire))) {
             status.phase = NetworkPhase::Connecting;
         }
         return status;

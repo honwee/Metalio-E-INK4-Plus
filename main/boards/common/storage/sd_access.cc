@@ -22,6 +22,11 @@ static unsigned s_pending = 0;
 static bool s_mounted = false;
 static StorageError s_unavailable{StorageErrorCode::NotReady, StorageStage::Access, ENODEV};
 static unsigned s_mount_generation = 0;  // 每次更新挂载状态时作废旧介质缓存
+// 介质代次：只在「可能换了介质或内容」时递增（插拔卡、U 盘模式交还、挂载失败等）。
+// 待机停放 SD 再恢复是同一张卡、内容未被别人改过，挂载代次照常递增但介质代次不变，
+// 这样以 PSRAM 缓存为主的资源（如简报大字体的字形缓存）不必每次唤醒都丢弃重建。
+static unsigned s_media_generation = 0;
+static bool s_standby_park_cycle = false;  // power_hw_sd_park 成功卸载后、恢复挂载前
 static TaskHandle_t s_transition_owner = nullptr;
 static unsigned s_transition_depth = 0;
 
@@ -329,11 +334,32 @@ void SdAccessSetMounted(bool mounted, StorageError unavailable) {
     s_mounted = mounted;
     s_unavailable = unavailable ? unavailable : StorageError{StorageErrorCode::NotReady, StorageStage::Access, ENODEV};
     ++s_mount_generation;
+    if (!s_standby_park_cycle) {
+        ++s_media_generation;
+    }
 }
 
 unsigned SdAccessMountGeneration() {
     std::lock_guard<std::mutex> lock(s_mu);
     return s_mount_generation;
+}
+
+unsigned SdAccessMediaGeneration() {
+    std::lock_guard<std::mutex> lock(s_mu);
+    return s_media_generation;
+}
+
+void SdAccessStandbyParkBegin() {
+    std::lock_guard<std::mutex> lock(s_mu);
+    s_standby_park_cycle = true;
+}
+
+void SdAccessStandbyParkEnd(bool same_media) {
+    std::lock_guard<std::mutex> lock(s_mu);
+    s_standby_park_cycle = false;
+    if (!same_media) {
+        ++s_media_generation;
+    }
 }
 
 SdAccessTransition::SdAccessTransition(unsigned timeout_ms) {

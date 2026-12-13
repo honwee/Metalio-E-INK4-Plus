@@ -9,6 +9,7 @@
 #include "ui/apps/standby/standby_screen.h"
 #include "ui/apps/standby/standby_classic.h"
 #include "ui/apps/standby/standby_muse.h"
+#include "ui/common/widgets/muse_desk.h"
 #include "sysmgmt/power/standby_wallpaper.h"
 #include "business/wallpaper/wallpaper_active.h"
 #include "sysmgmt/power/power_lifecycle.h"
@@ -222,9 +223,16 @@ void StandbyPresentation::Show() {
     if (auto* disp = LVAdapterDisplay::Instance()) {
         disp->BeginStandbyEnterPaint();
     }
-    if (muse_brief && !StandbyMuse_Prerender()) {
-        // 预渲染没成：等 LVGL 把第一页正常画一帧再让待机任务定格
-        s_paint_flushed.store(0, std::memory_order_relaxed);
+    if (muse_brief) {
+        // 后台字形预热让路：进待机不等它、也不与这里的渲染抢字体任务；唤醒后由代次监视续上
+        MuseDeskCancelPrepare();
+        if (StandbyMuse_Prerender()) {
+            // 帧缓冲里已是第一页（缓存命中时没有经过 flush）：直接算作已画好，待机任务不必再等
+            s_paint_flushed.store(s_paint_token.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        } else {
+            // 预渲染没成：等 LVGL 把第一页正常画一帧再让待机任务定格
+            s_paint_flushed.store(0, std::memory_order_relaxed);
+        }
     }
 
     PowerLifecyclePauseStandbyActivities();

@@ -325,6 +325,11 @@ esp_err_t power_hw_standby_rails_park(void) {
     return ESP_OK;
 }
 
+// 本板停放不切面板电源轨（只停联网），临时上墨无需恢复任何东西；联网留到退出待机时恢复
+esp_err_t power_hw_standby_rails_restore_for_paint(void) {
+    return ESP_OK;
+}
+
 esp_err_t power_hw_standby_rails_restore(void) {
     if (!s_standby_rails_prepared) {
         return ESP_OK;
