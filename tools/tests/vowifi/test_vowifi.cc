@@ -549,6 +549,7 @@ public:
         return static_cast<int>(n);
     }
     bool Write(const uint8_t* buf, size_t len) override {
+        write_sizes.push_back(len);
         in_.append(reinterpret_cast<const char*>(buf), len);
         if (!upgraded_) {
             const size_t end = in_.find("\r\n\r\n");
@@ -595,6 +596,8 @@ public:
     std::deque<std::string> out_bins;
     int pump_ms = 500;
     int pump_calls = 0;
+    bool batch = false;                // Pump 时合并发送
+    std::vector<size_t> write_sizes;   // 每次 Link::Write 的字节数
     int min_wait = 1 << 30;
     bool pump_before_ready = false;
     void OnTyped(const char* text, size_t len) override { typed.emplace_back(text, len); }
@@ -604,6 +607,9 @@ public:
     int Pump(FrameSink& sink) override {
         ++pump_calls;
         pump_before_ready |= !ready_seen;
+        if (batch) {
+            sink.BeginBatch();
+        }
         while (!out_texts.empty()) {
             if (!sink.SendText(out_texts.front())) {
                 return -1;
@@ -616,6 +622,9 @@ public:
                 return -1;
             }
             out_bins.pop_front();
+        }
+        if (batch && !sink.EndBatch()) {
+            return -1;
         }
         return pump_ms;
     }
@@ -853,6 +862,37 @@ static void TestSessionCallChannel() {
     CHECK(cimi);
 }
 
+// 合并发送：一次 Pump 里排队的控制与媒体帧拼成一次 Link::Write，中继按序收到完整的各帧
+static void TestSessionBatchedSend() {
+    FakeRelay relay;
+    FakeModem modem;
+    AtBackend backend(modem);
+    Executor ex(backend);
+    relay.script = {"{\"type\":\"call_invite\",\"call\":7}", "CLOSE"};
+    relay.out_texts = {"{\"type\":\"call_answer\",\"call\":7}"};
+    std::vector<std::string> ups;
+    for (int i = 0; i < 3; ++i) {
+        std::string up(10 + 160, static_cast<char>(0x30 + i));
+        up[0] = 0x01;
+        ups.push_back(up);
+        relay.out_bins.push_back(up);
+    }
+    relay.batch = true;
+    relay.pump_ms = 10;
+    CHECK(RunSession(relay, ex, relay, Params()) == SessionEnd::PeerClosed);
+    CHECK(relay.client_bins == ups);
+    bool combined = false;
+    for (size_t n : relay.write_sizes) {
+        combined |= n >= 3 * (170 + 6) + 6;  // 3 个媒体帧 + 1 个控制帧（各带 WS 头与掩码）
+    }
+    CHECK(combined);
+    bool answered = false;
+    for (const auto& r : relay.responses) {
+        answered |= r.find("call_answer") != std::string::npos;
+    }
+    CHECK(answered);
+}
+
 int main() {
     TestHmac();
     TestClassify();
@@ -868,6 +908,7 @@ int main() {
     TestSessionWrongToken();
     TestSessionIdleAndStop();
     TestSessionCallChannel();
+    TestSessionBatchedSend();
     std::printf("vowifi tests: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

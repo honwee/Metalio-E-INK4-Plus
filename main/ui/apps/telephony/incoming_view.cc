@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <esp_log.h>
 #include <esp_timer.h>
 #include "assets/lang_cellular.h"
 #include "business/telephony/phone_call.h"
@@ -30,6 +31,7 @@ static constexpr unsigned kDtmfMaxChars = 32;
 static constexpr lv_coord_t kMuteW = UiSx(168);
 static constexpr lv_coord_t kMuteH = UiSy(52);
 static constexpr lv_coord_t kMuteGap = UiSy(16);
+static constexpr int64_t kEndConfirmUs = 3LL * 1000 * 1000;  // 「结束」第一次点击后等确认的时间
 
 enum class CallFooterMode : uint8_t {
     Incoming,  // 拒接 / 接听
@@ -63,6 +65,7 @@ static std::string s_shown_name;
 static std::string s_shown_number;
 static CallFooterMode s_footer_mode = CallFooterMode::Incoming;
 static bool s_buttons_enabled = false;
+static int64_t s_end_armed_us = 0;  // 已接通时「结束」点了一次、等确认的时刻；0 = 未待确认
 static char s_dtmf[kDtmfMaxChars + 1] = {};
 
 static void BuildFooter(CallFooterMode mode);
@@ -92,9 +95,29 @@ static void OnAnswerClicked(lv_event_t*) {
     DisableButtons();
 }
 
+static void SetEndLabel(const char* text) {
+    lv_obj_t* btn = s_ui.buttons[0];
+    lv_obj_t* label = btn != nullptr ? lv_obj_get_child(btn, lv_obj_get_child_count(btn) - 1) : nullptr;
+    if (label != nullptr && std::strcmp(lv_label_get_text(label), text) != 0) {
+        lv_label_set_text(label, text);
+    }
+}
+
+// 已接通的通话：第一次点「结束」只进入待确认（按钮变「再点结束」），3 s 内再点才挂断——防止握持、
+// 贴脸或按侧键时手掌误触（第 1 通真机通话就是在没有任何按键/页面日志的情况下被这个按钮挂断的）。
+// 拨号、振铃阶段仍一点即挂。
 static void OnHangupClicked(lv_event_t*) {
+    const PhoneCallSnapshot snap = PhoneCallGetSnapshot();
+    const int64_t now = esp_timer_get_time();
+    if (snap.phase == PhoneCallPhase::Active && (s_end_armed_us == 0 || now - s_end_armed_us > kEndConfirmUs)) {
+        s_end_armed_us = now;
+        SetEndLabel(LangString_PHONE_END_CALL_CONFIRM);
+        ESP_LOGI("PhoneUi", "operation=end_button stage=armed");
+        return;
+    }
+    s_end_armed_us = 0;
     CloseDialpadPanel();
-    PhoneCallHangup();
+    PhoneCallHangup("end_button");
     DisableButtons();
 }
 
@@ -345,6 +368,7 @@ static void BuildFooter(CallFooterMode mode) {
     PlaceFooterButtons(s_ui.buttons[0], s_ui.buttons[1]);
     s_footer_mode = mode;
     s_buttons_enabled = true;
+    s_end_armed_us = 0;
 }
 
 static void CloseDialpadPanel() {
@@ -434,6 +458,7 @@ static int ElapsedSeconds(const PhoneCallSnapshot& snap) {
 
 void IncomingViewCreate(const PhoneViewArea& area) {
     s_ui = {};
+    s_end_armed_us = 0;
     s_shown_name.clear();
     s_shown_number.clear();
     s_dtmf[0] = '\0';
@@ -487,6 +512,10 @@ void IncomingViewCreate(const PhoneViewArea& area) {
 void IncomingViewPoll() {
     if (s_ui.info == nullptr) {
         return;
+    }
+    if (s_end_armed_us != 0 && esp_timer_get_time() - s_end_armed_us > kEndConfirmUs) {
+        s_end_armed_us = 0;  // 没确认：恢复「结束」
+        SetEndLabel(LangString_PHONE_END_CALL);
     }
     const PhoneCallSnapshot snap = PhoneCallGetSnapshot();
     const uint32_t contacts = PhoneContactsVersion();

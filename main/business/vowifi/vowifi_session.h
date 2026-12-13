@@ -27,6 +27,13 @@ public:
     virtual ~FrameSink() = default;
     virtual bool SendText(const std::string& text) = 0;
     virtual bool SendBinary(const uint8_t* data, size_t len) = 0;
+    /**
+     * @brief 开始合并：之后发的帧先攒在内存里，EndBatch 时一次写出（一条 TLS 记录、通常一个 TCP 段）。
+     *        只合并「此刻已经排队」的帧，不为凑批等待，所以不增加时延。
+     */
+    virtual void BeginBatch() {}
+    /** @return false 表示写出失败 */
+    virtual bool EndBatch() { return true; }
 };
 
 /** @brief 会话的外部环境：时钟、随机数、停止条件与事件回调（回调在会话所在任务里同步调用） */

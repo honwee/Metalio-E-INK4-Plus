@@ -459,12 +459,18 @@ static void OnBackClicked(lv_event_t*) {
 }
 
 static void OnLeave() {
-    PhoneCallHangup();
+    PhoneCallHangup("page_leave");
     DestroyActiveView(false);
     s_ui = {};
 }
 
 static bool OnVkKey(const char* key) {
+    // 通话中整屏通话页：返回/上一页键不离开页面（离开页面会挂断）。要挂断用「结束」按钮或电源键
+    if (s_tab == PhoneTab::Incoming && PhoneCallGetSnapshot().phase == PhoneCallPhase::Active &&
+        (std::strcmp(key, "vk_home") == 0 || std::strcmp(key, "vk_prev") == 0)) {
+        ESP_LOGI("PhoneUi", "operation=key_ignored key=%s reason=in_call", key);
+        return true;
+    }
     if (std::strcmp(key, "vk_home") == 0 && IsSubPage(s_tab)) {
         OnBackClicked(nullptr);
         return true;

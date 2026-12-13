@@ -5,6 +5,8 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <utility>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -251,6 +253,295 @@ static void TestJitter() {
     }
 }
 
+
+// ---------------------------------------------------------------- 自适应抖动缓冲
+
+// 语音帧：A 律 ±4000 交替（不会被当静音）；静音帧：A 律 0xD5
+static void Loud(uint8_t* p) {
+    for (size_t i = 0; i < kFrameBytes; ++i) {
+        p[i] = (i & 1) ? 0x9A : 0x1A;
+    }
+}
+
+struct SimResult {
+    int gap_frames = 0;  // 起播后没有真实语音的帧
+    int played = 0;
+};
+
+// 按到达时刻（毫秒）推入，每 20 ms 取一帧；只统计最后一帧到达之前
+static SimResult Simulate(AdaptiveJitterBuffer& jb, const std::vector<std::pair<uint16_t, uint32_t>>& arrivals,
+                          bool silent = false) {
+    uint8_t frame[kFrameBytes];
+    if (silent) {
+        std::memset(frame, 0xD5, sizeof(frame));
+    } else {
+        Loud(frame);
+    }
+    int16_t pcm[kFrameSamples8k];
+    SimResult r;
+    bool started = false;
+    size_t next = 0;
+    const uint32_t end = arrivals.back().second;
+    for (uint32_t clock = arrivals.front().second; clock <= end; clock += 20) {
+        while (next < arrivals.size() && arrivals[next].second <= clock) {
+            const uint16_t seq = arrivals[next].first;
+            jb.Push(seq, static_cast<uint32_t>(seq) * 160u, frame, kFrameBytes, arrivals[next].second);
+            ++next;
+        }
+        const bool real = jb.Pop(pcm);
+        started = started || real;
+        r.gap_frames += started && !real ? 1 : 0;
+        r.played += real ? 1 : 0;
+    }
+    return r;
+}
+
+static void TestAdaptiveJitter() {
+    {
+        // 均匀到达：起播后不断流；目标从 180 ms 慢慢收到下限 120 ms
+        std::vector<std::pair<uint16_t, uint32_t>> arr;
+        for (uint32_t i = 0; i < 750; ++i) {  // 15 s
+            arr.push_back({static_cast<uint16_t>(1000 + i), 5 + i * 20});
+        }
+        AdaptiveJitterBuffer jb;
+        CHECK(jb.TargetFrames() == 9);
+        const SimResult r = Simulate(jb, arr);
+        CHECK(r.gap_frames == 0);
+        CHECK(jb.stats().target_ms == 120);
+        CHECK(jb.stats().overflow == 0 && jb.stats().underrun == 0);
+    }
+    {
+        // 成串到达（Nagle/TCP 合并的典型样子）：每 200 ms 一次来 10 帧。旧缓冲（80/160 ms）会断续，
+        // 自适应缓冲把目标抬到 ≥200 ms 后不再断
+        std::vector<std::pair<uint16_t, uint32_t>> arr;
+        for (uint32_t i = 0; i < 500; ++i) {
+            arr.push_back({static_cast<uint16_t>(i), (i / 10) * 200 + 200});
+        }
+        AdaptiveJitterBuffer jb;
+        const SimResult r = Simulate(jb, arr);
+        CHECK(jb.stats().target_ms >= 200);
+        CHECK(r.gap_frames <= 10);  // 只允许开头适应期
+        CHECK(jb.stats().overflow == 0);
+        // 同样的到达给旧缓冲
+        JitterBuffer old(4, 8);
+        uint8_t frame[kFrameBytes];
+        uint8_t out[kFrameBytes];
+        Loud(frame);
+        int old_gaps = 0;
+        bool started = false;
+        size_t next = 0;
+        for (uint32_t clock = 200; clock <= arr.back().second; clock += 20) {
+            while (next < arr.size() && arr[next].second <= clock) {
+                old.Push(arr[next++].first, frame, kFrameBytes);
+            }
+            const bool real = old.Pop(out);
+            started = started || real;
+            old_gaps += started && !real ? 1 : 0;
+        }
+        CHECK(old_gaps > 5 * r.gap_frames + 20);
+        CHECK(old.stats().overflow > 0);  // 旧缓冲整段丢帧
+    }
+    {
+        // 长间隔：平稳 4 s 后停 400 ms、之后一次到齐；第一次会断（放补偿），目标抬到 ≥400 ms，
+        // 第二次同样的停顿不再断；积压用压缩消化，不整段丢弃
+        std::vector<std::pair<uint16_t, uint32_t>> arr;
+        uint32_t t = 0;
+        uint16_t seq = 0;
+        for (int round = 0; round < 2; ++round) {
+            for (int i = 0; i < 200; ++i, ++seq) {
+                t += 20;
+                arr.push_back({seq, t});
+            }
+            const uint32_t resume = t + 400;
+            for (int i = 0; i < 20; ++i, ++seq) {
+                arr.push_back({seq, resume});
+            }
+            t = resume;
+        }
+        for (int i = 0; i < 100; ++i, ++seq) {
+            t += 20;
+            arr.push_back({seq, t});
+        }
+        AdaptiveJitterBuffer jb;
+        const SimResult r = Simulate(jb, arr);
+        const auto st = jb.stats();
+        CHECK(st.target_ms >= 400);
+        CHECK(st.underrun == 1);
+        CHECK(st.overflow == 0);
+        CHECK(r.gap_frames > 0 && r.gap_frames <= 20);
+    }
+    {
+        // 放空后恢复只等目标的一半：目标 400 ms 时，放空后到 10 帧（200 ms）就恢复播放
+        AdaptiveJitterBuffer::Config cfg;
+        cfg.initial_ms = cfg.min_ms = 400;
+        AdaptiveJitterBuffer jb(cfg);
+        uint8_t frame[kFrameBytes];
+        Loud(frame);
+        int16_t pcm[kFrameSamples8k];
+        uint16_t seq = 0;
+        for (; seq < 20; ++seq) {
+            jb.Push(seq, seq * 160u, frame, kFrameBytes, seq * 20u);
+        }
+        CHECK(jb.Pop(pcm));  // 20 帧 = 400 ms：起播
+        while (jb.Pop(pcm)) {
+        }
+        CHECK(jb.stats().underrun == 1);
+        for (int i = 0; i < 9; ++i, ++seq) {
+            jb.Push(seq, seq * 160u, frame, kFrameBytes, seq * 20u);
+        }
+        CHECK(!jb.Pop(pcm));  // 9 帧：还不够一半
+        jb.Push(seq, seq * 160u, frame, kFrameBytes, seq * 20u);
+        CHECK(jb.Pop(pcm));   // 10 帧：恢复
+    }
+    {
+        // 乱序（每 3 帧里后两帧对调）：全部按序放出，不补偿
+        std::vector<std::pair<uint16_t, uint32_t>> arr;
+        for (uint32_t i = 0; i < 300; ++i) {
+            uint16_t seq = static_cast<uint16_t>(i);
+            if (i % 3 == 1) {
+                seq = static_cast<uint16_t>(i + 1);
+            } else if (i % 3 == 2) {
+                seq = static_cast<uint16_t>(i - 1);
+            }
+            arr.push_back({seq, 10 + i * 20});
+        }
+        AdaptiveJitterBuffer jb;
+        const SimResult r = Simulate(jb, arr);
+        CHECK(r.gap_frames == 0);
+        CHECK(jb.stats().late == 0 && jb.stats().concealed == 0);
+    }
+    {
+        // 缺帧（上游丢了一帧）：用上一帧衰减重复补，而不是纯静音；之后照常
+        AdaptiveJitterBuffer::Config cfg;
+        cfg.initial_ms = cfg.min_ms = 40;
+        AdaptiveJitterBuffer jb(cfg);
+        uint8_t frame[kFrameBytes];
+        Loud(frame);
+        int16_t pcm[kFrameSamples8k];
+        int16_t ref[kFrameSamples8k];
+        G711Decode(kCodecPcma, frame, ref, kFrameSamples8k);
+        for (uint16_t s : {0, 1, 3, 4, 5}) {  // 2 丢了
+            jb.Push(s, s * 160u, frame, kFrameBytes, s * 20u);
+        }
+        CHECK(jb.Pop(pcm) && jb.Pop(pcm));
+        CHECK(!jb.Pop(pcm));  // 2：补偿
+        CHECK(jb.stats().concealed == 1 && jb.stats().lost == 1);
+        CHECK(pcm[0] != 0 && std::abs(pcm[kFrameSamples8k - 1]) <= std::abs(ref[kFrameSamples8k - 1]));
+        CHECK(std::abs(pcm[kFrameSamples8k - 1]) >= std::abs(ref[kFrameSamples8k - 1]) * 8 / 10);  // 约 0.9
+        CHECK(jb.Pop(pcm));  // 3
+    }
+    {
+        // 积压：静音帧优先丢弃（不计 overflow）
+        AdaptiveJitterBuffer jb;
+        uint8_t silence[kFrameBytes];
+        std::memset(silence, 0xD5, sizeof(silence));
+        int16_t pcm[kFrameSamples8k];
+        for (uint16_t s = 0; s < 30; ++s) {  // 时间戳与到达一致（网络不抖），只是播放侧积压
+            jb.Push(s, s * 160u, silence, kFrameBytes, s * 20u);
+        }
+        for (int i = 0; i < 20; ++i) {
+            jb.Pop(pcm);
+        }
+        CHECK(jb.stats().dropped_silence > 0);
+        CHECK(jb.stats().overflow == 0);
+        CHECK(jb.Depth() <= jb.TargetFrames() + 1);
+    }
+    {
+        // 积压的是语音：每 4 帧压掉 1 帧（交叉淡化），超过硬上限才丢最旧
+        AdaptiveJitterBuffer jb;
+        uint8_t frame[kFrameBytes];
+        Loud(frame);
+        int16_t pcm[kFrameSamples8k];
+        for (uint16_t s = 0; s < 25; ++s) {
+            jb.Push(s, s * 160u, frame, kFrameBytes, s * 20u);
+        }
+        CHECK(jb.stats().overflow == 0);
+        for (int i = 0; i < 40; ++i) {
+            jb.Pop(pcm);
+        }
+        CHECK(jb.stats().compressed == 2);  // 25 帧压到 目标+4 以内：第 4、8 次取帧各压一帧
+        CHECK(jb.stats().overflow == 0);
+        for (uint16_t s = 25; s < 25 + 47; ++s) {  // 远超硬上限（500+160 ms = 33 帧）
+            jb.Push(s, s * 160u, frame, kFrameBytes, s * 20u);
+        }
+        CHECK(jb.Depth() <= 33 && jb.stats().overflow > 0);
+    }
+    {
+        // 序号大跳变（对端换流）：重置；非 20 ms 帧忽略
+        AdaptiveJitterBuffer::Config cfg;
+        cfg.initial_ms = cfg.min_ms = 20;
+        AdaptiveJitterBuffer jb(cfg);
+        uint8_t frame[kFrameBytes];
+        Loud(frame);
+        int16_t pcm[kFrameSamples8k];
+        jb.Push(100, 0, frame, kFrameBytes, 0);
+        jb.Push(101, 160, frame, kFrameBytes, 20);
+        CHECK(jb.Pop(pcm));
+        jb.Push(40000, 999999, frame, kFrameBytes, 40);
+        jb.Push(40001, 999999 + 160, frame, kFrameBytes, 60);
+        CHECK(jb.stats().resets == 1);
+        CHECK(jb.Pop(pcm));
+        jb.Push(40002, 0, frame, 80, 80);  // 非 20 ms 帧：忽略
+        CHECK(jb.Depth() == 1);
+    }
+}
+
+// ---------------------------------------------------------------- 媒体探测
+
+static void TestProbe() {
+    uint8_t f[kProbeFrameLen];
+    std::memset(f, 0xD5, sizeof(f));
+    const uint8_t head[10] = {0x02, 0x01, 0x00, 0x07, 0xFF, 0xFF, 0x00, 0x00, 0xEA, 0x4C};
+    std::memcpy(f, head, sizeof(head));
+    ProbeFrame p;
+    CHECK(ParseProbeFrame(f, sizeof(f), p) && p.id == 7 && p.seq == 65535 && p.send_ms == 59980);
+    MediaFrame m;
+    CHECK(!ParseMediaFrame(f, sizeof(f), m));  // 不会被当成媒体帧
+    CHECK(!ParseProbeFrame(f, sizeof(f) - 1, p));
+    CHECK(EncodeProbeStart(30) == R"({"type":"media_probe_start","secs":30})");
+    CHECK(EncodeProbeStart(600) == R"({"type":"media_probe_start","secs":60})");
+    CHECK(EncodeProbeStart(0) == R"({"type":"media_probe_start","secs":1})");
+
+    ProbeReport r;
+    const std::string ended =
+        R"({"type":"media_probe","state":"ended","probe":3,"secs":30,"sent":1500,"echoed":1498,)"
+        R"("rtt_p50":120.5,"rtt_p90":180,"rtt_p99":420,"rtt_max":610,"up_gap_p50":20,"up_gap_p90":35,)"
+        R"("up_gap_p99":160,"up_gap_max":400,"up_burst":[900,100,40,10,2,1],"send_gap_max":21.3})";
+    CHECK(ParseProbeReport(ended.data(), ended.size(), r));
+    CHECK(r.state == "ended" && r.probe == 3 && r.sent == 1500 && r.echoed == 1498);
+    CHECK(r.rtt[3] == 610 && r.up_gap[2] == 160 && r.up_burst[0] == 900 && r.up_burst[5] == 1);
+    const std::string rej = R"({"type":"media_probe","state":"rejected","reason":"rate_limited"})";
+    CHECK(ParseProbeReport(rej.data(), rej.size(), r) && r.reason == "rate_limited");
+    const std::string other = R"({"type":"call_state","call":5,"state":"ended"})";
+    CHECK(!ParseProbeReport(other.data(), other.size(), r));
+
+    // 记录：每 200 ms 成串到 10 帧；间隔统计、突发直方图与回放对比
+    ProbeRecorder rec;
+    rec.Begin(0, 1600);
+    for (uint32_t i = 0; i < 1500; ++i) {
+        ProbeFrame pf;
+        pf.id = 3;
+        pf.seq = static_cast<uint16_t>(i);
+        pf.send_ms = i * 20;
+        const int64_t arrive = (static_cast<int64_t>(i / 10) * 200 + 250) * 1000 + (i % 10) * 300;
+        CHECK(rec.Record(pf, arrive));
+    }
+    ProbeFrame stray;
+    stray.id = 9;
+    CHECK(!rec.Record(stray, 0));  // 别的探测
+    CHECK(rec.id() == 3);
+    const ProbeRecorder::Summary s = rec.Summarize();
+    CHECK(s.received == 1500 && s.missing == 0 && s.duplicates == 0);
+    CHECK(s.gap[3] > 196 && s.gap[3] < 200);  // 最大间隔 ≈ 200 − 9×0.3 ms
+    CHECK(s.gap[0] < 1);                      // 一半以上的间隔是 0.3 ms
+    CHECK(s.burst[4] == 150);                 // 150 串，每串 10 帧
+    CHECK(s.delay[3] > 170 && s.delay[3] < 185);
+    CHECK(s.adaptive.gap_frames * 5 + 20 < s.legacy.gap_frames);
+    CHECK(s.adaptive.overflow == 0 && s.legacy.overflow > 0);
+    std::vector<float> v = {5, 1, 3, 2, 4};
+    CHECK(PercentileOf(v, 50) == 3 && PercentileOf(v, 99) == 5);
+}
+
 // ---------------------------------------------------------------- 重采样
 
 static double Rms(const int16_t* x, size_t n) {
@@ -363,6 +654,8 @@ int main() {
     TestMediaFrame();
     TestCallMsg();
     TestJitter();
+    TestAdaptiveJitter();
+    TestProbe();
     TestResample();
     TestEcho();
     std::printf("vowifi call tests: %d passed, %d failed\n", g_passed, g_failed);

@@ -683,8 +683,9 @@ struct VowifiLoop {
     int64_t hung_at = 0;
     int64_t link_down_since = 0;
 
-    void Hangup(const char* type) {
+    void Hangup(const char* type, const char* why) {
         if (!hung) {
+            ESP_LOGI(kTag, "operation=vowifi_hangup type=%s why=%s connected=%d", type, why, connected ? 1 : 0);
             SendVowifi(type, id);
             hung = true;
             hung_at = esp_timer_get_time();
@@ -710,18 +711,22 @@ struct VowifiLoop {
                     } else if (ev.state == "connected" && !connected) {
                         uint8_t codec = vowifi::kCodecPcma;
                         if (!vowifi::CodecFromName(ev.codec, codec) || !VowifiCallStartAudio(id, codec)) {
-                            Hangup(vowifi::kCallHangup);
+                            Hangup(vowifi::kCallHangup, "audio_start_failed");
                             return PhoneCallEnd::AudioRouteFailed;
                         }
                         connected = true;
                         SetPhase(PhoneCallPhase::Active);
                     } else if (ev.state == "ended") {
+                        // 本端已发挂断：旧版服务器会把它报成 remote_hangup，按本机挂断记
+                        if (hung && ev.reason == "remote_hangup") {
+                            return incoming && !connected ? PhoneCallEnd::Rejected : PhoneCallEnd::LocalHangup;
+                        }
                         return MapVowifiEnd(ev.reason, incoming, connected);
                     }
                     break;
                 case VowifiCallEvent::Kind::AudioFailed:
                     if (ev.call == id) {
-                        Hangup(vowifi::kCallHangup);
+                        Hangup(vowifi::kCallHangup, "audio_failed");
                         std::lock_guard<std::mutex> lock(s_mutex);
                         s_snapshot.audio_route_error = ESP_FAIL;
                         return PhoneCallEnd::AudioRouteFailed;
@@ -774,7 +779,7 @@ static PhoneCallEnd RunVowifiCall(const char* number, std::time_t start_epoch) {
     while (end == PhoneCallEnd::None) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kVowifiPollMs));
         if (HangupRequested()) {
-            loop.Hangup(vowifi::kCallHangup);
+            loop.Hangup(vowifi::kCallHangup, "user");
         }
         end = loop.Drain();
         if (end != PhoneCallEnd::None) {
@@ -783,12 +788,12 @@ static PhoneCallEnd RunVowifiCall(const char* number, std::time_t start_epoch) {
         const int64_t now = esp_timer_get_time();
         end = loop.Check(now);
         if (end == PhoneCallEnd::None && !loop.connected && !loop.hung && now - start_us > kVowifiSetupTimeoutUs) {
-            loop.Hangup(vowifi::kCallHangup);
+            loop.Hangup(vowifi::kCallHangup, "setup_timeout");
             end = PhoneCallEnd::DialFailed;
         }
     }
     if (end == PhoneCallEnd::NetworkLost || end == PhoneCallEnd::AudioRouteFailed) {
-        loop.Hangup(vowifi::kCallHangup);
+        loop.Hangup(vowifi::kCallHangup, end == PhoneCallEnd::NetworkLost ? "link_lost" : "audio_route");
     }
     SetPhase(PhoneCallPhase::Ending);
     VowifiCallStopAudio();
@@ -829,7 +834,7 @@ static PhoneCallEnd RunVowifiIncoming(std::time_t start_epoch) {
                 answering = s_snapshot.phase == PhoneCallPhase::Answering;
             }
             if (HangupRequested()) {
-                loop.Hangup(answer_sent ? vowifi::kCallHangup : vowifi::kCallReject);
+                loop.Hangup(answer_sent ? vowifi::kCallHangup : vowifi::kCallReject, "user");
                 if (ringing.active) {
                     ringing.Stop();
                 }
@@ -838,7 +843,7 @@ static PhoneCallEnd RunVowifiIncoming(std::time_t start_epoch) {
                 if (!ringing.Stop()) {
                     std::lock_guard<std::mutex> lock(s_mutex);
                     s_snapshot.audio_route_error = ESP_ERR_TIMEOUT;
-                    loop.Hangup(vowifi::kCallReject);
+                    loop.Hangup(vowifi::kCallReject, "ringer_stop_timeout");
                     end = PhoneCallEnd::AudioRouteFailed;
                     break;
                 }
@@ -859,20 +864,20 @@ static PhoneCallEnd RunVowifiIncoming(std::time_t start_epoch) {
             }
             if (!answer_sent && !loop.hung && now - ring_start > kRingTimeoutUs) {
                 ESP_LOGI(kTag, "operation=ring route=vowifi result=timeout");
-                loop.Hangup(vowifi::kCallReject);
+                loop.Hangup(vowifi::kCallReject, "ring_timeout");
                 end = PhoneCallEnd::Missed;
             } else if (answer_sent && !loop.connected && !loop.hung && now - answered_at > kVowifiAnswerTimeoutUs) {
-                loop.Hangup(vowifi::kCallHangup);
+                loop.Hangup(vowifi::kCallHangup, "answer_timeout");
                 end = PhoneCallEnd::AnswerFailed;
             }
         }
     } catch (const std::bad_alloc&) {
         ESP_LOGE(kTag, "operation=incoming route=vowifi result=no_memory");
-        loop.Hangup(vowifi::kCallReject);
+        loop.Hangup(vowifi::kCallReject, "no_memory");
         end = PhoneCallEnd::StartFailed;
     }
     if (end == PhoneCallEnd::NetworkLost) {
-        loop.Hangup(vowifi::kCallHangup);
+        loop.Hangup(vowifi::kCallHangup, "link_lost");
     }
     SetPhase(PhoneCallPhase::Ending);
     VowifiCallStopAudio();
@@ -1035,14 +1040,17 @@ void PhoneCallReject() {
             return;
         }
     }
-    PhoneCallHangup();
+    PhoneCallHangup("reject");
 }
 
-void PhoneCallHangup() {
+// source 标明挂断来自哪里（按钮、电源键、离开电话页……），便于事后判断「没按挂断却挂了」
+void PhoneCallHangup(const char* source) {
     std::lock_guard<std::mutex> lock(s_mutex);
     if (!s_running || s_hangup_requested) {
         return;
     }
+    ESP_LOGI(kTag, "operation=hangup_request source=%s phase=%d vowifi=%d", source != nullptr ? source : "?",
+             static_cast<int>(s_snapshot.phase), s_snapshot.vowifi ? 1 : 0);
     s_hangup_requested = true;
     if (s_task != nullptr) {
         xTaskNotifyGive(s_task);

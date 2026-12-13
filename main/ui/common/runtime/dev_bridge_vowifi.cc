@@ -4,10 +4,12 @@
 
 #if CONFIG_METALIO_DEV_BRIDGE && CONFIG_DISPLAY_BACKEND_EPDIY
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cJSON.h>
 #include <esp_timer.h>
+#include "business/vowifi/vowifi_call.h"
 #include "business/vowifi/vowifi_service.h"
 
 // 处理函数在串口读取任务里串行执行：只读内存快照、投递请求，不做网络与 SD
@@ -74,8 +76,108 @@ static void ReplyStatus(const char* cmd, void (*reply)(const char*)) {
     cJSON_Delete(obj);
 }
 
-bool DevBridgeVowifiHandle(const char* name, const cJSON*, void (*reply)(const char* json)) {
-    if (!std::strcmp(name, "vowifi_status")) {
+// 毫秒保留一位小数（float 转 double 打印会拖出一长串尾数）
+static double Tenth(float v) {
+    return std::round(static_cast<double>(v) * 10) / 10;
+}
+
+static void AddQuad(cJSON* obj, const char* key, const float (&v)[4]) {
+    cJSON* o = cJSON_AddObjectToObject(obj, key);
+    if (o == nullptr) {
+        return;
+    }
+    cJSON_AddNumberToObject(o, "p50", Tenth(v[0]));
+    cJSON_AddNumberToObject(o, "p90", Tenth(v[1]));
+    cJSON_AddNumberToObject(o, "p99", Tenth(v[2]));
+    cJSON_AddNumberToObject(o, "max", Tenth(v[3]));
+}
+
+template <size_t N>
+static void AddArray(cJSON* obj, const char* key, const uint32_t (&v)[N]) {
+    cJSON* arr = cJSON_AddArrayToObject(obj, key);
+    for (size_t i = 0; i < N && arr != nullptr; ++i) {
+        cJSON_AddItemToArray(arr, cJSON_CreateNumber(v[i]));
+    }
+}
+
+static void AddPlayout(cJSON* obj, const char* key, const vowifi::ProbeRecorder::PlayoutSim& p) {
+    cJSON* o = cJSON_AddObjectToObject(obj, key);
+    if (o == nullptr) {
+        return;
+    }
+    cJSON_AddNumberToObject(o, "played", p.played);
+    cJSON_AddNumberToObject(o, "gap_frames", p.gap_frames);
+    cJSON_AddNumberToObject(o, "concealed", p.concealed);
+    cJSON_AddNumberToObject(o, "underrun", p.underrun);
+    cJSON_AddNumberToObject(o, "overflow", p.overflow);
+    cJSON_AddNumberToObject(o, "dropped", p.dropped);
+    cJSON_AddNumberToObject(o, "target_ms", p.target_ms);
+    cJSON_AddNumberToObject(o, "avg_depth_ms", p.avg_depth_ms);
+}
+
+// 媒体探测结果：只有计数与毫秒（下行 = 设备侧统计，relay = 中继侧统计）
+static void ReplyProbe(const char* cmd, bool ok, const char* reason, void (*reply)(const char*)) {
+    const VowifiProbeResult r = VowifiProbeGet();
+    cJSON* obj = cJSON_CreateObject();
+    if (obj == nullptr) {
+        reply("{\"ok\":false,\"detail\":\"no_memory\"}");
+        return;
+    }
+    cJSON_AddStringToObject(obj, "cmd", cmd);
+    cJSON_AddBoolToObject(obj, "ok", ok);
+    if (reason != nullptr) {
+        cJSON_AddStringToObject(obj, "detail", reason);
+    }
+    cJSON_AddStringToObject(obj, "state", VowifiProbeStateName(r.state));
+    cJSON_AddStringToObject(obj, "reason", r.reason.c_str());
+    cJSON_AddNumberToObject(obj, "secs", r.secs);
+    cJSON_AddStringToObject(obj, "net", r.legacy_net ? "legacy" : "tuned");
+    cJSON_AddNumberToObject(obj, "probe", r.probe);
+    if (r.state == VowifiProbeResult::State::Done || r.state == VowifiProbeResult::State::Failed) {
+        cJSON* down = cJSON_AddObjectToObject(obj, "down");
+        if (down != nullptr) {
+            cJSON_AddNumberToObject(down, "received", r.down.received);
+            cJSON_AddNumberToObject(down, "missing", r.down.missing);
+            cJSON_AddNumberToObject(down, "duplicates", r.down.duplicates);
+            cJSON_AddNumberToObject(down, "echo_dropped", r.echo_dropped);
+            AddQuad(down, "gap_ms", r.down.gap);
+            AddQuad(down, "delay_ms", r.down.delay);
+            AddArray(down, "burst", r.down.burst);
+            AddPlayout(down, "legacy_buffer", r.down.legacy);
+            AddPlayout(down, "adaptive_buffer", r.down.adaptive);
+        }
+        if (r.have_relay) {
+            cJSON* relay = cJSON_AddObjectToObject(obj, "relay");
+            if (relay != nullptr) {
+                cJSON_AddNumberToObject(relay, "sent", r.relay.sent);
+                cJSON_AddNumberToObject(relay, "echoed", r.relay.echoed);
+                AddQuad(relay, "rtt_ms", r.relay.rtt);
+                AddQuad(relay, "up_gap_ms", r.relay.up_gap);
+                AddArray(relay, "up_burst", r.relay.up_burst);
+                cJSON_AddNumberToObject(relay, "send_gap_max_ms", Tenth(r.relay.send_gap_max));
+            }
+        }
+    }
+    char* printed = cJSON_PrintUnformatted(obj);
+    reply(printed ? printed : "{\"ok\":false,\"detail\":\"no_memory\"}");
+    if (printed) {
+        cJSON_free(printed);
+    }
+    cJSON_Delete(obj);
+}
+
+bool DevBridgeVowifiHandle(const char* name, const cJSON* req, void (*reply)(const char* json)) {
+    if (!std::strcmp(name, "vowifi_media_probe")) {
+        // {"secs":30,"legacy":false}：经现有会话请中继发探测帧；结果用 vowifi_media_probe_status 轮询
+        const cJSON* secs = cJSON_GetObjectItemCaseSensitive(req, "secs");
+        const cJSON* legacy = cJSON_GetObjectItemCaseSensitive(req, "legacy");
+        const double n = cJSON_IsNumber(secs) ? secs->valuedouble : 0;
+        const char* reason = nullptr;
+        const bool ok = VowifiProbeStart(n >= 1 && n <= 60 ? static_cast<uint32_t>(n) : 0, cJSON_IsTrue(legacy), &reason);
+        ReplyProbe("vowifi_media_probe", ok, reason, reply);
+    } else if (!std::strcmp(name, "vowifi_media_probe_status")) {
+        ReplyProbe("vowifi_media_probe_status", true, nullptr, reply);
+    } else if (!std::strcmp(name, "vowifi_status")) {
         ReplyStatus("vowifi_status", reply);
     } else if (!std::strcmp(name, "vowifi_reconnect")) {
         // 断开当前连接、清零退避、重读 vowifi.txt 后立即重连（结果稍后用 vowifi_status 看）

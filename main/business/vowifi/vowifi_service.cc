@@ -18,6 +18,7 @@
 #include <esp_tls.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <fcntl.h>
 #include <lwip/sockets.h>
 #include "boards/common/board/dual_network_board.h"
 #include "boards/common/board/nt26_board.h"
@@ -34,7 +35,7 @@
 
 static constexpr const char* kTag = "VoWiFi";
 static constexpr const char* kNvsNamespace = "vowifi";
-static constexpr uint32_t kStackBytes = 8 * 1024;    // 内部 RAM：TLS 握手、SD 读取在这个栈上
+static constexpr uint32_t kStackBytes = 10 * 1024;   // 内部 RAM：TLS 握手、SD 读取、媒体探测收尾（统计与日志）在这个栈上
 static constexpr int kConnectTimeoutMs = 10000;
 static constexpr uint32_t kSessionWaitMaxMs = 2000;  // 每条 AT 前等待模组占用释放的上限
 static constexpr uint32_t kBackoffMaxS = 60;
@@ -157,10 +158,33 @@ public:
         struct timeval tv = {5, 0};
         lwip_setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
         lwip_setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        ApplyTune();
         return true;
     }
 
+    // 网络调优（VowifiNetTuned，默认开；媒体探测可临时关掉对比）：
+    //  - TCP_NODELAY：关掉 Nagle。每 20 ms 一帧的小包在有未确认数据时会被 Nagle 扣住、按往返时间成串发出，
+    //    lwIP 发送队列也因此塞满、TLS 写阻塞整个收发任务；
+    //  - 非阻塞：select 报可读但 TLS 记录只到了一半时，阻塞模式下 mbedtls 会一直等到整条记录（最长 5 s），
+    //    期间上行帧发不出去。非阻塞时读到半条记录返回「再等」，写在发送缓冲满时用 select 等可写（总共最多 5 s）。
+    void ApplyTune() {
+        const bool tuned = VowifiNetTuned();
+        if (fd_ < 0 || (applied_ && tuned == tuned_)) {
+            return;
+        }
+        applied_ = true;
+        tuned_ = tuned;
+        const int nodelay = tuned ? 1 : 0;
+        lwip_setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+        const int flags = lwip_fcntl(fd_, F_GETFL, 0);
+        if (flags >= 0) {
+            lwip_fcntl(fd_, F_SETFL, tuned ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK));
+        }
+        ESP_LOGI(kTag, "operation=net_tune nodelay=%d nonblock=%d", nodelay, tuned ? 1 : 0);
+    }
+
     int Read(uint8_t* buf, size_t cap, int timeout_ms) override {
+        ApplyTune();
         // TLS 层里可能还有已解密未取走的数据，这时 select 不会再报可读
         if (esp_tls_get_bytes_avail(tls_) <= 0) {
             fd_set readable;
@@ -186,16 +210,38 @@ public:
     }
 
     bool Write(const uint8_t* buf, size_t len) override {
+        ApplyTune();
         size_t off = 0;
         int stalls = 0;
+        const int64_t deadline = esp_timer_get_time() + 5LL * 1000000;
         while (off < len) {
             const ssize_t n = esp_tls_conn_write(tls_, buf + off, len - off);
             if (n > 0) {
                 off += static_cast<size_t>(n);
                 stalls = 0;
-            } else if ((n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE) && ++stalls < 2) {
                 continue;
-            } else {
+            }
+            const bool again = n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE;
+            if (!again) {
+                return false;
+            }
+            if (!tuned_) {
+                if (++stalls >= 2) {
+                    return false;  // 阻塞模式：与原来一致
+                }
+                continue;
+            }
+            // 非阻塞：发送缓冲满，等可写（同一段数据原样重试，mbedtls 要求如此）
+            if (esp_timer_get_time() >= deadline) {
+                return false;
+            }
+            fd_set wset;
+            fd_set rset;
+            FD_ZERO(&wset);
+            FD_ZERO(&rset);
+            FD_SET(fd_, n == ESP_TLS_ERR_SSL_WANT_READ ? &rset : &wset);
+            struct timeval tv = {0, 50 * 1000};
+            if (lwip_select(fd_ + 1, &rset, &wset, nullptr, &tv) < 0) {
                 return false;
             }
         }
@@ -205,6 +251,8 @@ public:
 private:
     esp_tls_t* tls_ = nullptr;
     int fd_ = -1;
+    bool applied_ = false;
+    bool tuned_ = false;
 };
 
 // ---------- 会话环境 ----------

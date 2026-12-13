@@ -297,6 +297,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(MUSE_STANDBY_ORIENT_HINT, "只影响待机简报，默认自动：待机期间按设备摆放的方向转屏；选固定方向后待机始终用该方向。", "Applies to the standby briefing only. Auto (default) turns the standby screen with the device; a fixed choice always uses that orientation.") \
     X(MUSE_STATE_NAMED_FMT, "%s · %s", "%s · %s") \
     X(PHONE_END_CALL, "结束", "End") \
+    X(PHONE_END_CALL_CONFIRM, "再点结束", "Tap to end") \
     X(PHONE_COLLAPSE_KEYPAD, "收起键盘", "Hide keypad") \
     X(PHONE_PREPARING, "正在检查网络…", "Checking network…")                                                                                                                               \
     X(PHONE_DIALING, "正在呼叫…", "Calling…")                                                                                                                                              \

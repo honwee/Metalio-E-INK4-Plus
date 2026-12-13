@@ -1205,7 +1205,7 @@ static bool HandleLine(const char* line) {
     } else if (DevBridgeEsimHandle(name, root, Reply)) {
         // eSIM 配置调试命令，见 dev_bridge_esim.cc
     } else if (DevBridgeVowifiHandle(name, root, Reply)) {
-        // VoWiFi 远程 SIM：vowifi_status / vowifi_reconnect，见 dev_bridge_vowifi.cc
+        // VoWiFi 远程 SIM：vowifi_status / vowifi_reconnect / vowifi_media_probe(_status)，见 dev_bridge_vowifi.cc
     } else {
         ReplyStatus(name, false, "unknown_cmd");
     }

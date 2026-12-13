@@ -35,6 +35,7 @@ extern const char* LangString_SETTINGS_TEST_SIGNAL_WIFI_READ_FAIL;
 extern const char* LangString_SETTINGS_TEST_SIGNAL_WIFI_RSSI_FMT;
 extern const char* LangString_SWITCH_TO_4G_NETWORK;
 extern const char* LangString_PHONE_END_CALL;
+extern const char* LangString_PHONE_END_CALL_CONFIRM;
 extern const char* LangString_PHONE_COLLAPSE_KEYPAD;
 extern const char* LangString_PHONE_PREPARING;
 extern const char* LangString_PHONE_DIALING;

@@ -1,10 +1,13 @@
 #include "business/vowifi/vowifi_call.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <new>
 #include <vector>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_random.h>
 #include <esp_timer.h>
@@ -18,13 +21,16 @@
 static constexpr const char* kTag = "VoWiFiCall";
 static constexpr size_t kMaxEvents = 16;
 static constexpr size_t kMaxTexts = 16;
-static constexpr size_t kMaxUplinkFrames = 8;   // 160 ms；积压时丢最旧的，保持低延迟
+static constexpr size_t kMaxUplinkFrames = 25;  // 500 ms：网络一时写不出去时先攒着，拥塞时丢最旧的
+static constexpr size_t kMaxProbeEchoes = 100;  // 探测回送队列（2 s）
 static constexpr int kIdleSliceMs = 500;
 static constexpr int kCallSliceMs = 10;          // 通话中读等待片：上行帧最多多等 10 ms
 static constexpr uint32_t kAudioStackBytes = 6 * 1024;
 static constexpr UBaseType_t kAudioPriority = 8;
-static constexpr int kJitterTargetFrames = 4;    // 80 ms
-static constexpr int kJitterMaxFrames = 8;       // 160 ms
+// 通话/探测中 vowifi 任务（TLS 收发）的优先级：原来是 3，会被界面刷新等任务压住，下行成串处理、上行帧积压被丢
+static constexpr UBaseType_t kBoostPriority = 7;
+static constexpr uint64_t kProbeStartWaitMs = 5000;  // 发出 start 后等中继 started 的上限
+static constexpr uint64_t kProbeGraceMs = 8000;      // 预定时长之外再等 ended 的时间
 
 using UplinkFrame = std::vector<uint8_t>;
 
@@ -32,8 +38,23 @@ static std::mutex s_mutex;                // 保护以下队列与抖动缓冲
 static std::deque<VowifiCallEvent> s_events;
 static std::deque<std::string> s_texts;   // 待发控制消息
 static std::deque<UplinkFrame> s_uplink;  // 待发上行媒体帧
-static vowifi::JitterBuffer s_jitter(kJitterTargetFrames, kJitterMaxFrames);
+// 自适应抖动缓冲约 8 KB，首次通话时放进 PSRAM（音频任务每 20 ms 访问一次，PSRAM 足够快）
+static vowifi::AdaptiveJitterBuffer* s_jitter = nullptr;
 static void (*s_listener)() = nullptr;
+static uint32_t s_uplink_peak = 0;
+
+static std::atomic<bool> s_net_tune{true};
+// 媒体探测：结果快照与待发回送在 s_mutex 下；记录器只在 vowifi 任务里用
+static VowifiProbeResult s_probe;
+static bool s_probe_start_pending = false;
+static bool s_probe_abort = false;
+static uint64_t s_probe_deadline_ms = 0;
+static std::deque<UplinkFrame> s_probe_echo;
+static std::atomic<bool> s_probe_active{false};
+static vowifi::ProbeRecorder s_probe_rec;
+// 优先级提升只在 vowifi 任务里改
+static bool s_boosted = false;
+static UBaseType_t s_base_priority = 0;
 
 static std::atomic<bool> s_link_up{false};
 static std::atomic<uint16_t> s_media_call{0};   // 正在收发媒体的通话 ID，0 = 无
@@ -130,7 +151,18 @@ bool VowifiCallMuted() {
 
 // ---------- 会话侧（vowifi 任务） ----------
 
+static void OnProbeReport(const vowifi::ProbeReport& rep);
+static void OnProbeFrame(const uint8_t* data, size_t len);
+
 void VowifiCallOnTyped(const char* text, size_t len) {
+    static constexpr char kProbeType[] = "\"media_probe\"";
+    if (std::search(text, text + len, kProbeType, kProbeType + sizeof(kProbeType) - 1) != text + len) {
+        vowifi::ProbeReport rep;
+        if (vowifi::ParseProbeReport(text, len, rep)) {
+            OnProbeReport(rep);
+            return;
+        }
+    }
     vowifi::CallMsg msg;
     if (!vowifi::ParseCallMsg(text, len, msg)) {
         return;  // status 以外、不认识的 type：忽略
@@ -153,16 +185,226 @@ void VowifiCallOnTyped(const char* text, size_t len) {
 }
 
 void VowifiCallOnBinary(const uint8_t* data, size_t len) {
+    if (len != 0 && data[0] == vowifi::kMediaKindProbe) {
+        OnProbeFrame(data, len);
+        return;
+    }
     vowifi::MediaFrame f;
     const uint16_t call = s_media_call.load();
     if (call == 0 || !vowifi::ParseMediaFrame(data, len, f) || f.call != call || f.codec != s_media_codec.load()) {
         return;
     }
+    const uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
     std::lock_guard<std::mutex> lock(s_mutex);
-    s_jitter.Push(f.seq, f.payload, f.len);
+    if (s_jitter != nullptr) {
+        s_jitter->Push(f.seq, f.ts, f.payload, f.len, now_ms);
+    }
+}
+
+bool VowifiNetTuned() {
+    return s_net_tune.load();
+}
+
+// 在 vowifi 任务里调用
+static void BoostPriority(bool want) {
+    if (want == s_boosted) {
+        return;
+    }
+    if (want) {
+        s_base_priority = uxTaskPriorityGet(nullptr);
+        vTaskPrioritySet(nullptr, std::max(kBoostPriority, s_base_priority));
+    } else {
+        vTaskPrioritySet(nullptr, s_base_priority);
+    }
+    s_boosted = want;
+    ESP_LOGI(kTag, "operation=net_priority boosted=%d", want ? 1 : 0);
+}
+
+// ---------- 媒体探测（vowifi 任务） ----------
+
+const char* VowifiProbeStateName(VowifiProbeResult::State s) {
+    switch (s) {
+        case VowifiProbeResult::State::Requested: return "requested";
+        case VowifiProbeResult::State::Running: return "running";
+        case VowifiProbeResult::State::Done: return "done";
+        case VowifiProbeResult::State::Failed: return "failed";
+        default: return "idle";
+    }
+}
+
+static unsigned Ms(float v) {
+    return static_cast<unsigned>(v + 0.5f);
+}
+
+static void FinishProbe(bool ok, const char* reason) {
+    s_probe_active.store(false);
+    const vowifi::ProbeRecorder::Summary sum = s_probe_rec.Summarize();
+    s_probe_rec.Clear();
+    VowifiProbeResult res;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        s_probe.down = sum;
+        s_probe.state = ok ? VowifiProbeResult::State::Done : VowifiProbeResult::State::Failed;
+        s_probe.reason = reason != nullptr ? reason : "";
+        s_probe_echo.clear();
+        s_probe_start_pending = false;
+        s_probe_abort = false;
+        res = s_probe;
+    }
+    s_net_tune.store(true);
+    // 只有计数与毫秒，不含号码与地址
+    ESP_LOGI(kTag,
+             "operation=media_probe result=%s reason=%s probe=%u secs=%u net=%s rx=%u missing=%u dup=%u "
+             "echo_dropped=%u gap_ms=%u/%u/%u/%u delay_ms=%u/%u/%u/%u burst=%u,%u,%u,%u,%u,%u",
+             ok ? "done" : "failed", res.reason.c_str(), unsigned(res.probe), unsigned(res.secs),
+             res.legacy_net ? "legacy" : "tuned", unsigned(sum.received), unsigned(sum.missing),
+             unsigned(sum.duplicates), unsigned(res.echo_dropped), Ms(sum.gap[0]), Ms(sum.gap[1]), Ms(sum.gap[2]),
+             Ms(sum.gap[3]), Ms(sum.delay[0]), Ms(sum.delay[1]), Ms(sum.delay[2]), Ms(sum.delay[3]),
+             unsigned(sum.burst[0]), unsigned(sum.burst[1]), unsigned(sum.burst[2]), unsigned(sum.burst[3]),
+             unsigned(sum.burst[4]), unsigned(sum.burst[5]));
+    ESP_LOGI(kTag,
+             "operation=media_probe_playout legacy_gap=%u legacy_underrun=%u legacy_overflow=%u adaptive_gap=%u "
+             "adaptive_underrun=%u adaptive_overflow=%u adaptive_dropped=%u adaptive_target_ms=%u "
+             "adaptive_avg_depth_ms=%u legacy_avg_depth_ms=%u",
+             unsigned(sum.legacy.gap_frames), unsigned(sum.legacy.underrun), unsigned(sum.legacy.overflow),
+             unsigned(sum.adaptive.gap_frames), unsigned(sum.adaptive.underrun), unsigned(sum.adaptive.overflow),
+             unsigned(sum.adaptive.dropped), unsigned(sum.adaptive.target_ms), unsigned(sum.adaptive.avg_depth_ms),
+             unsigned(sum.legacy.avg_depth_ms));
+    if (res.have_relay) {
+        const vowifi::ProbeReport& r = res.relay;
+        ESP_LOGI(kTag,
+                 "operation=media_probe_relay sent=%u echoed=%u rtt_ms=%u/%u/%u/%u up_gap_ms=%u/%u/%u/%u "
+                 "up_burst=%u,%u,%u,%u,%u,%u send_gap_max_ms=%u",
+                 unsigned(r.sent), unsigned(r.echoed), Ms(r.rtt[0]), Ms(r.rtt[1]), Ms(r.rtt[2]), Ms(r.rtt[3]),
+                 Ms(r.up_gap[0]), Ms(r.up_gap[1]), Ms(r.up_gap[2]), Ms(r.up_gap[3]), unsigned(r.up_burst[0]),
+                 unsigned(r.up_burst[1]), unsigned(r.up_burst[2]), unsigned(r.up_burst[3]), unsigned(r.up_burst[4]),
+                 unsigned(r.up_burst[5]), Ms(r.send_gap_max));
+    }
+}
+
+static void OnProbeReport(const vowifi::ProbeReport& rep) {
+    const uint64_t now = static_cast<uint64_t>(esp_timer_get_time() / 1000);
+    if (!s_probe_active.load()) {
+        return;  // 已超时收尾后迟到的消息
+    }
+    if (rep.state == "started") {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        s_probe.state = VowifiProbeResult::State::Running;
+        s_probe.probe = rep.probe;
+        s_probe.secs = rep.secs;
+        s_probe_deadline_ms = now + static_cast<uint64_t>(rep.secs) * 1000 + kProbeGraceMs;
+        if (s_probe_rec.id() == 0) {
+            s_probe_rec.SetId(rep.probe);
+        }
+        ESP_LOGI(kTag, "operation=media_probe stage=started probe=%u secs=%u", unsigned(rep.probe), unsigned(rep.secs));
+    } else if (rep.state == "rejected") {
+        FinishProbe(false, rep.reason.empty() ? "rejected" : rep.reason.c_str());
+    } else if (rep.state == "ended") {
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            s_probe.relay = rep;
+            s_probe.have_relay = true;
+        }
+        FinishProbe(true, "");
+    }
+}
+
+static void OnProbeFrame(const uint8_t* data, size_t len) {
+    if (!s_probe_active.load()) {
+        return;
+    }
+    vowifi::ProbeFrame f;
+    if (!vowifi::ParseProbeFrame(data, len, f) || !s_probe_rec.Record(f, esp_timer_get_time())) {
+        return;
+    }
+    UplinkFrame echo(data, data + len);  // 原样回送
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (s_probe_echo.size() >= kMaxProbeEchoes) {
+        s_probe_echo.pop_front();
+        ++s_probe.echo_dropped;
+    }
+    s_probe_echo.push_back(std::move(echo));
+}
+
+// 每个读等待片调用：发出待发的 start、处理超时与被通话打断
+static void ProbeTick() {
+    const uint64_t now = static_cast<uint64_t>(esp_timer_get_time() / 1000);
+    bool begin = false;
+    bool expired = false;
+    bool aborted = false;
+    uint32_t secs = 0;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (s_probe_start_pending) {
+            s_probe_start_pending = false;
+            begin = true;
+            secs = s_probe.secs;
+        } else if (s_probe_active.load()) {
+            aborted = s_probe_abort;
+            expired = now > s_probe_deadline_ms;
+        }
+    }
+    if (begin) {
+        s_probe_rec.Begin(0, static_cast<size_t>(secs) * 50 + 50);
+        std::lock_guard<std::mutex> lock(s_mutex);
+        s_texts.push_back(vowifi::EncodeProbeStart(secs));
+        s_probe_deadline_ms = now + kProbeStartWaitMs + static_cast<uint64_t>(secs) * 1000 + kProbeGraceMs;
+        s_probe_active.store(true);
+        ESP_LOGI(kTag, "operation=media_probe stage=request secs=%u net=%s", unsigned(secs),
+                 s_net_tune.load() ? "tuned" : "legacy");
+        return;
+    }
+    if (aborted) {
+        FinishProbe(false, "call_started");
+    } else if (expired) {
+        FinishProbe(false, "timeout");
+    }
+}
+
+bool VowifiProbeStart(uint32_t secs, bool legacy_net, const char** reason) {
+    const char* why = nullptr;
+    if (secs == 0 || secs > vowifi::kProbeMaxSecs) {
+        why = "bad_secs";
+    } else if (!s_link_up.load()) {
+        why = "link_down";
+    } else if (s_media_call.load() != 0 || s_audio_running.load()) {
+        why = "in_call";
+    }
+    if (why == nullptr) {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (s_probe_active.load() || s_probe_start_pending) {
+            why = "in_progress";
+        } else {
+            s_probe = VowifiProbeResult();
+            s_probe.state = VowifiProbeResult::State::Requested;
+            s_probe.secs = secs;
+            s_probe.legacy_net = legacy_net;
+            s_probe_start_pending = true;
+            s_probe_abort = false;
+            s_probe_echo.clear();
+            s_net_tune.store(!legacy_net);
+        }
+    }
+    if (reason != nullptr) {
+        *reason = why;
+    }
+    return why == nullptr;
+}
+
+VowifiProbeResult VowifiProbeGet() {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return s_probe;
 }
 
 int VowifiCallPump(vowifi::FrameSink& sink) {
+    ProbeTick();
+    const bool busy = s_media_call.load() != 0 || s_probe_active.load();
+    const bool tuned = s_net_tune.load();
+    BoostPriority(busy && tuned);
+    // 调优时把此刻已排队的帧合并成一次写（一条 TLS 记录）；不为凑批等待
+    if (tuned) {
+        sink.BeginBatch();
+    }
     for (;;) {
         std::string text;
         UplinkFrame frame;
@@ -174,6 +416,9 @@ int VowifiCallPump(vowifi::FrameSink& sink) {
             } else if (!s_uplink.empty()) {
                 frame = std::move(s_uplink.front());
                 s_uplink.pop_front();
+            } else if (!s_probe_echo.empty()) {
+                frame = std::move(s_probe_echo.front());
+                s_probe_echo.pop_front();
             } else {
                 break;
             }
@@ -182,7 +427,10 @@ int VowifiCallPump(vowifi::FrameSink& sink) {
             return -1;
         }
     }
-    return s_media_call.load() != 0 ? kCallSliceMs : kIdleSliceMs;
+    if (tuned && !sink.EndBatch()) {
+        return -1;
+    }
+    return busy ? kCallSliceMs : kIdleSliceMs;
 }
 
 void VowifiCallOnLink(bool up) {
@@ -191,9 +439,16 @@ void VowifiCallOnLink(bool up) {
     }
     ESP_LOGI(kTag, "operation=link up=%d", up ? 1 : 0);
     if (!up) {
+        BoostPriority(false);  // 在 vowifi 任务里：会话已结束，回到原优先级
+        bool probing = false;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             s_uplink.clear();  // 断线期间的上行帧没意义；控制消息保留到重连后发
+            probing = s_probe_active.load() || s_probe_start_pending;
+        }
+        if (probing) {
+            s_probe_active.store(true);  // 让 FinishProbe 统一收尾
+            FinishProbe(false, "link_down");
         }
         VowifiCallEvent ev;
         ev.kind = VowifiCallEvent::Kind::LinkDown;
@@ -226,6 +481,29 @@ static void QueueUplink(uint16_t call, uint8_t codec, uint16_t seq, uint32_t ts,
         ++s_uplink_dropped;
     }
     s_uplink.push_back(std::move(frame));
+    s_uplink_peak = std::max<uint32_t>(s_uplink_peak, static_cast<uint32_t>(s_uplink.size()));
+}
+
+static void LogAudioStats(const char* when, uint32_t frames) {
+    vowifi::AdaptiveJitterBuffer::Stats st;
+    uint32_t up_dropped = 0;
+    uint32_t up_peak = 0;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (s_jitter != nullptr) {
+            st = s_jitter->stats();
+        }
+        up_dropped = s_uplink_dropped;
+        up_peak = s_uplink_peak;
+    }
+    ESP_LOGI(kTag,
+             "operation=audio_stats when=%s frames=%u played=%u concealed=%u lost=%u underrun=%u late=%u overflow=%u "
+             "dropped_silence=%u compressed=%u resets=%u target_ms=%u avg_depth_ms=%u max_depth_ms=%u spread_ms=%u "
+             "up_dropped=%u up_queue_peak=%u net=%s",
+             when, unsigned(frames), unsigned(st.played), unsigned(st.concealed), unsigned(st.lost), unsigned(st.underrun),
+             unsigned(st.late), unsigned(st.overflow), unsigned(st.dropped_silence), unsigned(st.compressed),
+             unsigned(st.resets), unsigned(st.target_ms), unsigned(st.avg_depth_ms), unsigned(st.max_depth_ms),
+             unsigned(st.spread_ms), unsigned(up_dropped), unsigned(up_peak), s_net_tune.load() ? "tuned" : "legacy");
 }
 
 static void AudioTask(void* arg) {
@@ -261,7 +539,6 @@ static void AudioTask(void* arg) {
         std::vector<int16_t> speaker(vowifi::kFrameSamples16k);
         int16_t near8[vowifi::kFrameSamples8k];
         int16_t far8[vowifi::kFrameSamples8k];
-        uint8_t enc[vowifi::kFrameBytes];
         uint16_t seq = static_cast<uint16_t>(esp_random());
         uint32_t ts = esp_random();
         uint32_t frames = 0;
@@ -276,16 +553,10 @@ static void AudioTask(void* arg) {
                 PushEvent(std::move(ev));
                 break;
             }
-            // 下行：抖动缓冲取一帧，缺帧放静音
-            bool have = false;
+            // 下行：抖动缓冲取一帧（已解码；缺帧时是上一帧的衰减重复或静音）
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
-                have = s_jitter.Pop(enc);
-            }
-            if (have) {
-                vowifi::G711Decode(codec, enc, far8, vowifi::kFrameSamples8k);
-            } else {
-                std::memset(far8, 0, sizeof(far8));
+                s_jitter->Pop(far8);
             }
             // 上行：16k→8k、回声抑制、静音、编码
             down.Process(mic.data(), vowifi::kFrameSamples8k, near8);
@@ -305,18 +576,10 @@ static void AudioTask(void* arg) {
                 break;
             }
             if (++frames % 500 == 0) {  // 每 10 s 一行统计
-                vowifi::JitterBuffer::Stats st;
-                {
-                    std::lock_guard<std::mutex> lock(s_mutex);
-                    st = s_jitter.stats();
-                }
-                ESP_LOGI(kTag,
-                         "operation=audio_stats played=%u concealed=%u underrun=%u late=%u overflow=%u resets=%u "
-                         "up_dropped=%u",
-                         unsigned(st.played), unsigned(st.concealed), unsigned(st.underrun), unsigned(st.late),
-                         unsigned(st.overflow), unsigned(st.resets), unsigned(s_uplink_dropped));
+                LogAudioStats("periodic", frames);
             }
         }
+        LogAudioStats("end", frames);
         AudioRuntime::GetInstance().ReleaseLocalPlayback(&s_owner_tag);
         ESP_LOGI(kTag, "operation=audio result=stopped frames=%u", unsigned(frames));
     }
@@ -330,9 +593,28 @@ bool VowifiCallStartAudio(uint16_t call, uint8_t codec) {
     }
     {
         std::lock_guard<std::mutex> lock(s_mutex);
-        s_jitter.Reset();
+        if (s_jitter == nullptr) {
+            void* mem = heap_caps_malloc(sizeof(vowifi::AdaptiveJitterBuffer), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (mem == nullptr) {
+                mem = heap_caps_malloc(sizeof(vowifi::AdaptiveJitterBuffer), MALLOC_CAP_8BIT);
+            }
+            if (mem == nullptr) {
+                ESP_LOGE(kTag, "operation=audio stage=jitter_alloc result=no_memory");
+                return false;
+            }
+            s_jitter = new (mem) vowifi::AdaptiveJitterBuffer();
+        } else {
+            s_jitter->~AdaptiveJitterBuffer();  // 新一通：统计也从零开始
+            new (s_jitter) vowifi::AdaptiveJitterBuffer();
+        }
+        s_jitter->SetCodec(codec);
         s_uplink.clear();
         s_uplink_dropped = 0;
+        s_uplink_peak = 0;
+        if (s_probe_active.load() || s_probe_start_pending) {
+            s_probe_abort = true;  // 通话优先：探测由 vowifi 任务收尾
+            s_probe_start_pending = false;
+        }
     }
     s_media_codec.store(codec);
     s_media_call.store(call);
@@ -357,6 +639,8 @@ void VowifiCallStopAudio() {
     }
     s_muted.store(false);
     std::lock_guard<std::mutex> lock(s_mutex);
-    s_jitter.Reset();
+    if (s_jitter != nullptr) {
+        s_jitter->Reset();
+    }
     s_uplink.clear();
 }

@@ -76,7 +76,7 @@ void PhoneCallAnswer();
 void PhoneCallReject();
 
 /** @brief 请求挂断当前呼叫，振铃阶段等同拒接，未在通话时不执行操作。 */
-void PhoneCallHangup();
+void PhoneCallHangup(const char* source = "api");
 
 /** @brief 读取通话状态快照，可在任意任务调用。 */
 PhoneCallSnapshot PhoneCallGetSnapshot();

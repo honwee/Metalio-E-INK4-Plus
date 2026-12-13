@@ -30,6 +30,7 @@ namespace {
 
 constexpr size_t kMessageCap = 4096;  // 中继发来的请求都很短（<1 KB）
 constexpr int kSliceMs = 500;
+constexpr size_t kBatchMax = 4096;    // 合并发送的上限
 
 std::string LowerHex(const uint8_t* data, size_t n) {
     static const char kHex[] = "0123456789abcdef";
@@ -41,7 +42,7 @@ std::string LowerHex(const uint8_t* data, size_t n) {
     return out;
 }
 
-// 缓冲较大（约 5 KB），放在堆上，不占调用任务的栈
+// 缓冲较大（约 6 KB），放在堆上，不占调用任务的栈
 class Runner : public FrameSink {
 public:
     enum class Got : uint8_t { Text, Timeout, Stop, End };
@@ -159,7 +160,10 @@ public:
             }
             int wait = kSliceMs;
             if (ready_) {
-                const int want = host_.Pump(*this);
+                int want = host_.Pump(*this);
+                if (batching_ && !EndBatch()) {  // 宿主忘了 EndBatch：补写出
+                    want = -1;
+                }
                 if (want < 0) {
                     end = SessionEnd::TransportError;
                     return Got::End;
@@ -190,17 +194,40 @@ public:
         return len != 0 && SendFrame(ml::kWsBinary, data, len);
     }
 
-    // 客户端帧必须加掩码；头与负载拼成一次写
+    void BeginBatch() override { batching_ = true; }
+
+    bool EndBatch() override {
+        batching_ = false;
+        return FlushBatch();
+    }
+
+    // 客户端帧必须加掩码；头与负载拼成一次写。合并中先攒着（攒到 4 KB 先写出一批，限制内存与单条 TLS 记录）
     bool SendFrame(uint8_t opcode, const uint8_t* payload, size_t len) {
         uint8_t mask[4];
         host_.Random(mask, sizeof(mask));
-        std::vector<uint8_t> frame(ml::kWsMaxHeader + len);
-        const size_t head = ml::WsEncodeHeader(opcode, len, mask, frame.data());
+        std::vector<uint8_t> local;
+        std::vector<uint8_t>& out = batching_ ? batch_ : local;
+        const size_t start = out.size();
+        out.resize(start + ml::kWsMaxHeader + len);
+        const size_t head = ml::WsEncodeHeader(opcode, len, mask, out.data() + start);
         if (len != 0) {
-            std::memcpy(frame.data() + head, payload, len);
-            ml::WsMask(frame.data() + head, len, mask);
+            std::memcpy(out.data() + start + head, payload, len);
+            ml::WsMask(out.data() + start + head, len, mask);
         }
-        return link_.Write(frame.data(), head + len);
+        out.resize(start + head + len);
+        if (!batching_) {
+            return link_.Write(local.data(), local.size());
+        }
+        return batch_.size() < kBatchMax || FlushBatch();
+    }
+
+    bool FlushBatch() {
+        if (batch_.empty()) {
+            return true;
+        }
+        const bool ok = link_.Write(batch_.data(), batch_.size());
+        batch_.clear();
+        return ok;
     }
 
     void SendClose() {
@@ -213,7 +240,9 @@ private:
     SessionHost& host_;
     ml::WsDecoder decoder_;
     uint8_t message_[kMessageCap];
-    uint8_t rbuf_[1024];
+    uint8_t rbuf_[2048];  // 通话中一次读多帧（下行成串到达时少几轮 select）
+    std::vector<uint8_t> batch_;
+    bool batching_ = false;
     size_t rpos_ = 0;
     size_t rlen_ = 0;
     size_t text_len_ = 0;

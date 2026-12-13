@@ -45,7 +45,7 @@ void PowerKey_OnClick() {
     // 通话期间策略保持 Full，待机界面会冻结刷新却等不到关屏；先挂断再待机
     if (PhoneCallGetSnapshot().phase != PhoneCallPhase::Idle) {
         ESP_LOGI(TAG, "power short during call -> hangup");
-        PhoneCallHangup();
+        PhoneCallHangup("power_key");
     }
     ESP_LOGI(TAG, "power short -> standby");
     PowerPolicy::GetInstance().PreparePowerKeyStandby();
