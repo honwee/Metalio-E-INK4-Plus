@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 #include "driver/gpio.h"
 #include "driver/uart.h"
 #include "uart_uhci.h"
@@ -127,6 +128,26 @@ public:
      */
     esp_err_t SendAtCollectUntil(const std::string& cmd, std::string& response, uint32_t timeout_ms,
                                  const char* done_marker);
+
+    /**
+     * @brief 发送需要「>」提示的命令（如 AT+CMGS），出现提示后写入 payload 并以 Ctrl-Z 结束，再等最终结果
+     * @param cmd 不带回车的命令
+     * @param payload 提示后写入的正文（如 PDU 十六进制），不含 Ctrl-Z
+     * @param response 返回提示之后的应答（含 +CMGS / +CMS ERROR）；提示前即报错时为报错内容
+     * @param prompt_timeout_ms 等待「>」的超时；超时会发 ESC 取消输入状态
+     * @param final_timeout_ms 写入正文后等待 OK / ERROR 的超时
+     * @return 成功 ESP_OK；模组报错 ESP_FAIL；未见提示或结果超时 ESP_ERR_TIMEOUT
+     * @note 与 SendAt 共用 at_mutex_ 串行化；内容可能含号码与正文，调用方不得记录。
+     */
+    esp_err_t SendAtWithPrompt(const std::string& cmd, const std::string& payload, std::string& response,
+                               uint32_t prompt_timeout_ms, uint32_t final_timeout_ms);
+
+    /**
+     * @brief 按行前缀订阅 URC（如 "+CMTI:"），须在 Start 前调用
+     * @note 回调在模组主任务中执行，不得阻塞或发送 AT；+CMT: / +CDS: 回调参数为「URC 行\nPDU 行」。
+     *       与 SetUrcCallback 的来电通知互不影响。
+     */
+    void AddUrcSubscription(const char* const* prefixes, size_t count, UrcCallback callback);
 
     /** @brief 查询网络初始化是否完成 */
     bool IsInitialized() const {
@@ -379,6 +400,17 @@ private:
     bool waiting_for_at_response_ = false;
     bool at_collect_until_done_ = false;
     std::string at_until_marker_;
+    bool at_wait_prompt_ = false;  // SendAtWithPrompt 等待「>」阶段
+
+    // 按前缀订阅的 URC；Start 前登记，运行期只读
+    struct UrcSubscription {
+        std::vector<std::string> prefixes;
+        UrcCallback callback;
+    };
+    std::vector<UrcSubscription> urc_subscriptions_;
+    int urc_pending_pdu_ = -1;     // +CMT/+CDS 行与 PDU 分在两帧时，等待下一帧的订阅下标
+    std::string urc_pending_line_;
+    void DispatchUrcLines(const std::string& response);
 
     // Callback
     UartEthModemEventCallback network_event_callback_;

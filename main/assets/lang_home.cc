@@ -477,6 +477,38 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(PHONE_REJECTED, "已拒接", "Call declined") \
     X(PHONE_MISSED, "未接来电", "Missed call") \
     X(PHONE_ANSWER_FAILED, "接听失败", "Couldn't answer the call") \
+    X(SMS_TAB, "短信", "Messages") \
+    X(SMS_EMPTY, "还没有短信", "No messages yet") \
+    X(SMS_NEW, "写短信", "New") \
+    X(SMS_COMPOSE_TITLE, "写短信", "New message") \
+    X(SMS_THREAD_TITLE, "短信", "Messages") \
+    X(SMS_TO, "收件人", "To") \
+    X(SMS_TO_HINT, "号码，漫游时用 +86 / +44 格式", "Number, use +86 / +44 when roaming") \
+    X(SMS_BODY, "内容", "Message") \
+    X(SMS_BODY_HINT, "输入短信内容", "Type a message") \
+    X(SMS_COUNTER_FMT, "%u 字 · %u 条短信", "%u chars · %u SMS") \
+    X(SMS_SEND, "发送", "Send") \
+    X(SMS_REPLY, "回复", "Reply") \
+    X(SMS_CONFIRM_FMT, "将发送 %u 条短信，可能产生国际漫游费用。确定发送吗？", "This will send %u SMS and may incur international roaming charges. Send now?") \
+    X(SMS_SENDING, "正在发送…", "Sending…") \
+    X(SMS_SENT, "已发送", "Sent") \
+    X(SMS_STATE_SENDING, "发送中", "Sending") \
+    X(SMS_STATE_FAILED, "未发出", "Not sent") \
+    X(SMS_STATE_PARTIAL_FMT, "未发完（%u/%u 段）", "Partly sent (%u of %u)") \
+    X(SMS_SEND_FAILED_FMT, "发送失败（错误 %d）", "Not sent (error %d)") \
+    X(SMS_SEND_FAILED, "发送失败", "Not sent") \
+    X(SMS_SEND_BUSY, "模组正忙（通话或切卡中），请稍后再试", "Modem busy (call or SIM switch). Try again later.") \
+    X(SMS_SEND_NOT_READY, "蜂窝网络未就绪", "Cellular network not ready") \
+    X(SMS_SEND_TIMEOUT, "发送超时", "Send timed out") \
+    X(SMS_TEXT_EMPTY, "短信内容为空", "Message is empty") \
+    X(SMS_TOO_LONG, "内容过长（最多 10 条短信）", "Too long (10 SMS max)") \
+    X(SMS_PREVIOUS_SENDING, "上一条还在发送", "Previous message still sending") \
+    X(SMS_INCOMPLETE_FMT, "不完整（收到 %u/%u 段）", "Incomplete (%u of %u parts)") \
+    X(SMS_RECEIVING_FMT, "接收中（%u/%u 段）", "Receiving (%u of %u parts)") \
+    X(SMS_UNDECODABLE, "无法识别的短信", "Unreadable message") \
+    X(SMS_NEW_TOAST_FMT, "收到 %u 条新短信", "%u new text message(s)") \
+    X(SMS_DELETE_THREAD, "删除会话", "Delete") \
+    X(SMS_LOADING, "正在读取…", "Loading…") \
     X(SETTINGS_TAB_INCOMING, "来电", "Incoming call") \
     X(SETTINGS_INCOMING_ALERT, "来电提醒", "Incoming call alerts") \
     X(SETTINGS_INCOMING_RINGTONE, "来电铃声", "Ringtone") \

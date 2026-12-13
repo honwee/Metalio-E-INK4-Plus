@@ -16,6 +16,7 @@
 #include "business/diagnostics/aging_test.h"
 #include "business/muse/muse_service.h"
 #include "business/telephony/phone_call.h"
+#include "business/telephony/sms_service.h"
 #include "config.h"
 #include "sdkconfig.h"
 #include "business/weather/weather_cache.h"
@@ -178,6 +179,8 @@ bool Application::Start() try {
 #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     // 须在模组启动前注册，首次联网即可接收来电
     PhoneCallInit();
+    // 短信：注册 +CMTI 等通知并启动短信任务，模组就绪后自行下发 CNMI 并收积压
+    SmsServiceInit();
 #endif
     /* 有已存 WiFi：等保网时长；失败不 SoftAP。无 SSID 跳过联网，到设置→网络机上配网 */
     board.StartNetwork();

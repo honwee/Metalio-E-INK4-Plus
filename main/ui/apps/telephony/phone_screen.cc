@@ -8,6 +8,9 @@
 #include "assets/lang_screen.h"
 #include "business/telephony/phone_call.h"
 #include "business/telephony/phone_contacts.h"
+#include "business/telephony/sms_service.h"
+#include "business/telephony/sms_store.h"
+#include "assets/lang_sms.h"
 #include "ui/apps/settings/settings_common.h"
 #include "ui/apps/telephony/phone_screen.h"
 #include "ui/apps/telephony/phone_views.h"
@@ -33,15 +36,20 @@ static constexpr lv_coord_t kTabInset = UiSx(8);
 static constexpr lv_coord_t kRadius = UiSx(10);
 static constexpr uint32_t kPollMs = 200;
 
-// 前三项对应底部分栏顺序；AddContact / EditContact 为通讯录的子页，隐藏分栏；Incoming 为整屏通话页
+// 前四项对应底部分栏顺序；AddContact / EditContact 为通讯录的子页，SmsThread / SmsCompose 为短信的子页，
+// 子页隐藏分栏；Incoming 为整屏通话页
 enum class PhoneTab : uint8_t {
     CallLog,      // 通话记录
     Contacts,     // 通讯录
     Dialpad,      // 拨号键盘
+    Messages,     // 短信会话列表
     AddContact,   // 新增联系人
     EditContact,  // 修改联系人
     Incoming,     // 整屏通话页（来电振铃、去电与通话中）
+    SmsThread,    // 短信会话详情
+    SmsCompose,   // 写短信
 };
+static constexpr int kTabCount = 4;
 
 struct PhoneShellUi {
     lv_obj_t* screen = nullptr;     // 页面根控件
@@ -49,7 +57,7 @@ struct PhoneShellUi {
     lv_obj_t* title = nullptr;      // 子页标题
     lv_obj_t* content = nullptr;    // 当前分栏内容
     lv_obj_t* tab_bar = nullptr;    // 底部分栏容器
-    lv_obj_t* tabs[3] = {};         // 底部分栏按钮
+    lv_obj_t* tabs[kTabCount] = {}; // 底部分栏按钮
     lv_coord_t content_top = 0;     // 状态栏下沿
     lv_coord_t content_w = 0;       // 内容区宽度
     lv_coord_t content_h = 0;       // 状态栏以下的整屏高度
@@ -66,6 +74,12 @@ static uint32_t s_seen_call_sequence = 0;  // 所有电话分栏共用错误通�
 static PhoneTab s_tab_before_call = PhoneTab::Dialpad;  // 进入通话页前所在分栏，通话结束后恢复
 static bool s_opened_for_call = false;                  // 电话页因来电打开，通话结束后返回上一页面
 static bool s_returning = false;                        // 已请求返回上一页面，等待导航执行
+static std::string s_sms_key;                           // 当前或待打开的短信会话
+static std::string s_sms_address;                       // 会话对方号码，用于标题与回复
+static std::string s_sms_title;                         // 会话页标题（联系人名或号码）
+static bool s_compose_from_thread = false;              // 写短信页由会话「回复」进入，返回时回到会话
+static uint32_t s_seen_send_sequence = 0;               // 已提示过的发送结果
+static uint32_t s_seen_unread = UINT32_MAX;             // 分栏上显示的未读数
 
 static bool ScrollPhoneList(void* context, int delta) {
     auto* list = static_cast<lv_obj_t*>(context);
@@ -75,6 +89,15 @@ static bool ScrollPhoneList(void* context, int delta) {
 
 static bool IsContactForm(PhoneTab tab) {
     return tab == PhoneTab::AddContact || tab == PhoneTab::EditContact;
+}
+
+static bool IsSmsSubPage(PhoneTab tab) {
+    return tab == PhoneTab::SmsThread || tab == PhoneTab::SmsCompose;
+}
+
+// 带返回键标题行、隐藏底部分栏的子页
+static bool IsSubPage(PhoneTab tab) {
+    return IsContactForm(tab) || IsSmsSubPage(tab);
 }
 
 // 来电、去电与通话中统一使用整屏通话页
@@ -92,6 +115,12 @@ static const char* TabTitle(PhoneTab tab) {
             return LangString_PHONE_ADD_TITLE;
         case PhoneTab::EditContact:
             return LangString_PHONE_EDIT_TITLE;
+        case PhoneTab::Messages:
+            return LangString_SMS_TAB;
+        case PhoneTab::SmsThread:
+            return s_sms_title.c_str();
+        case PhoneTab::SmsCompose:
+            return LangString_SMS_COMPOSE_TITLE;
         case PhoneTab::Dialpad:
         default:
             return LangString_PHONE_TAB_DIALPAD;
@@ -105,6 +134,9 @@ static void DestroyActiveView(bool clean) {
     }
     if (clean && s_tab == PhoneTab::Contacts) {
         ContactsViewCloseOverlay();
+    }
+    if (clean && s_tab == PhoneTab::SmsCompose) {
+        SmsComposeViewCloseOverlay();
     }
     switch (s_tab) {
         case PhoneTab::CallLog:
@@ -123,6 +155,15 @@ static void DestroyActiveView(bool clean) {
         case PhoneTab::Incoming:
             IncomingViewDestroy();
             break;
+        case PhoneTab::Messages:
+            SmsListViewDestroy();
+            break;
+        case PhoneTab::SmsThread:
+            SmsThreadViewDestroy();
+            break;
+        case PhoneTab::SmsCompose:
+            SmsComposeViewDestroy();
+            break;
     }
     if (clean && s_ui.content != nullptr) {
         lv_obj_clean(s_ui.content);
@@ -137,8 +178,8 @@ static void ShowTab(PhoneTab tab) try {
     }
     DestroyActiveView(true);
     s_tab = tab;
-    // 三个分栏页无标题行，内容紧贴状态栏；新增/修改联系人页显示带返回键的标题行并隐藏底部分栏
-    const bool sub_page = IsContactForm(tab);
+    // 分栏页无标题行，内容紧贴状态栏；联系人表单与短信子页显示带返回键的标题行并隐藏底部分栏
+    const bool sub_page = IsSubPage(tab);
     const bool full_page = tab == PhoneTab::Incoming;
     const lv_coord_t top = sub_page ? kTitleH : 0;
     const lv_coord_t height = s_ui.content_h - top - (sub_page || full_page ? 0 : s_ui.tab_bar_h);
@@ -174,6 +215,15 @@ static void ShowTab(PhoneTab tab) try {
         case PhoneTab::Incoming:
             IncomingViewCreate(area);
             break;
+        case PhoneTab::Messages:
+            SmsListViewCreate(area);
+            break;
+        case PhoneTab::SmsThread:
+            SmsThreadViewCreate(area, s_ui.tab_bar_h, s_sms_key, s_sms_address);
+            break;
+        case PhoneTab::SmsCompose:
+            SmsComposeViewCreate(area, s_ui.tab_bar_h, s_compose_from_thread ? s_sms_address : std::string());
+            break;
     }
 } catch (const std::bad_alloc&) {
     ESP_LOGE("PhoneUi", "operation=update_ui result=no_memory");
@@ -193,7 +243,8 @@ static void RequestTab(PhoneTab tab) {
 }
 
 static void RefreshTabBar() {
-    for (int i = 0; i < 3; ++i) {
+    s_seen_unread = SmsStoreUnreadTotal();
+    for (int i = 0; i < kTabCount; ++i) {
         lv_obj_t* cell = s_ui.tabs[i];
         if (cell == nullptr) {
             continue;
@@ -207,12 +258,21 @@ static void RefreshTabBar() {
             PhoneCreateGridGlyph(cell, fg);
         } else {
             lv_obj_t* icon = lv_label_create(cell);
-            lv_label_set_text(icon, i == static_cast<int>(PhoneTab::CallLog) ? FONT_AWESOME_CLOCK : FONT_AWESOME_USER);
+            lv_label_set_text(icon, i == static_cast<int>(PhoneTab::CallLog)    ? FONT_AWESOME_CLOCK
+                                    : i == static_cast<int>(PhoneTab::Messages) ? FONT_AWESOME_ENVELOPE
+                                                                                : FONT_AWESOME_USER);
             lv_obj_set_style_text_font(icon, &font_awesome_30_1, 0);
             lv_obj_set_style_text_color(icon, fg, 0);
         }
         lv_obj_t* label = lv_label_create(cell);
-        lv_label_set_text(label, TabTitle(static_cast<PhoneTab>(i)));
+        if (i == static_cast<int>(PhoneTab::Messages) && s_seen_unread > 0) {
+            // 短信分栏附未读数
+            char text[32];
+            std::snprintf(text, sizeof(text), "%s %u", LangString_SMS_TAB, static_cast<unsigned>(s_seen_unread));
+            lv_label_set_text(label, text);
+        } else {
+            lv_label_set_text(label, TabTitle(static_cast<PhoneTab>(i)));
+        }
         lv_obj_set_style_text_font(label, UiFont(active ? UiFontRole::CaptionEmphasis : UiFontRole::Caption), 0);
         lv_obj_set_style_text_color(label, fg, 0);
         for (uint32_t c = 0; c < lv_obj_get_child_count(cell); ++c) {
@@ -241,8 +301,8 @@ static void CreateTabBar(lv_obj_t* scr) {
     lv_obj_align(bar, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
     PhoneCreateFooterRule(bar, LV_HOR_RES, 0);
-    const lv_coord_t cell_w = (LV_HOR_RES - 2 * kTabInset) / 3;
-    for (int i = 0; i < 3; ++i) {
+    const lv_coord_t cell_w = (LV_HOR_RES - 2 * kTabInset) / kTabCount;
+    for (int i = 0; i < kTabCount; ++i) {
         lv_obj_t* cell = lv_obj_create(bar);
         lv_obj_remove_style_all(cell);
         lv_obj_set_size(cell, cell_w - 2 * kTabInset, cell_h);
@@ -292,6 +352,39 @@ static void PollViews() try {
             ScreenShowToast(message);
         }
     }
+    // 短信发送结束时提示结果（在电话页任意分栏）
+    const SmsSendSnapshot send = SmsGetSendSnapshot();
+    if (send.sequence != s_seen_send_sequence) {
+        s_seen_send_sequence = send.sequence;
+        if (!send.running && send.end != SmsSendEnd::None) {
+            char message[96];
+            switch (send.end) {
+                case SmsSendEnd::Sent:
+                    ScreenShowToast(LangString_SMS_SENT);
+                    break;
+                case SmsSendEnd::ModemBusy:
+                    ScreenShowToast(LangString_SMS_SEND_BUSY);
+                    break;
+                case SmsSendEnd::NotReady:
+                    ScreenShowToast(LangString_SMS_SEND_NOT_READY);
+                    break;
+                case SmsSendEnd::Timeout:
+                    ScreenShowToast(LangString_SMS_SEND_TIMEOUT);
+                    break;
+                default:
+                    if (send.cms_error >= 0) {
+                        std::snprintf(message, sizeof(message), LangString_SMS_SEND_FAILED_FMT, send.cms_error);
+                        ScreenShowToast(message);
+                    } else {
+                        ScreenShowToast(LangString_SMS_SEND_FAILED);
+                    }
+                    break;
+            }
+        }
+    }
+    if (SmsStoreUnreadTotal() != s_seen_unread && !lv_obj_has_flag(s_ui.tab_bar, LV_OBJ_FLAG_HIDDEN)) {
+        RefreshTabBar();
+    }
     // 通话期间整屏显示通话页；结束后回到通话前的页面或分栏
     const bool in_call = IsFullscreenCall(snap);
     if (in_call && s_tab != PhoneTab::Incoming) {
@@ -322,8 +415,15 @@ static void PollViews() try {
         case PhoneTab::Incoming:
             IncomingViewPoll();
             break;
+        case PhoneTab::Messages:
+            SmsListViewPoll();
+            break;
+        case PhoneTab::SmsThread:
+            SmsThreadViewPoll();
+            break;
         case PhoneTab::AddContact:
         case PhoneTab::EditContact:
+        case PhoneTab::SmsCompose:
             break;
     }
 } catch (const std::bad_alloc&) {
@@ -334,6 +434,10 @@ static void PollViews() try {
 static void OnBackClicked(lv_event_t*) {
     if (IsContactForm(s_tab)) {
         PhoneShellShowContacts();
+    } else if (s_tab == PhoneTab::SmsCompose && s_compose_from_thread) {
+        RequestTab(PhoneTab::SmsThread);
+    } else if (IsSmsSubPage(s_tab)) {
+        PhoneShellShowSmsList();
     } else {
         ScreenNavigateBack();
     }
@@ -346,7 +450,7 @@ static void OnLeave() {
 }
 
 static bool OnVkKey(const char* key) {
-    if (std::strcmp(key, "vk_home") == 0 && IsContactForm(s_tab)) {
+    if (std::strcmp(key, "vk_home") == 0 && IsSubPage(s_tab)) {
         OnBackClicked(nullptr);
         return true;
     }
@@ -363,8 +467,18 @@ static bool OnVkKey(const char* key) {
             return ContactsViewPage(delta);
         case PhoneTab::AddContact:
         case PhoneTab::EditContact:
+        case PhoneTab::SmsCompose:
             if (prev) {
-                PhoneShellShowContacts();
+                OnBackClicked(nullptr);
+            }
+            return true;
+        case PhoneTab::Messages:
+            return SmsListViewPage(delta);
+        case PhoneTab::SmsThread:
+            if (prev && !SmsThreadViewPage(delta)) {
+                OnBackClicked(nullptr);  // 已在顶部：返回会话列表
+            } else if (!prev) {
+                SmsThreadViewPage(delta);
             }
             return true;
         case PhoneTab::Incoming:
@@ -386,6 +500,16 @@ static bool OnPageKey(const char* key, bool long_press) {
         case PhoneTab::Contacts:
             if (!long_press) {
                 ContactsViewPage(delta);
+            }
+            return true;
+        case PhoneTab::Messages:
+            if (!long_press) {
+                SmsListViewPage(delta);
+            }
+            return true;
+        case PhoneTab::SmsThread:
+            if (!long_press) {
+                SmsThreadViewPage(delta);
             }
             return true;
         case PhoneTab::Incoming:
@@ -760,6 +884,29 @@ void PhoneShellShowContacts() {
     RequestTab(PhoneTab::Contacts);
 }
 
+void PhoneShellShowSmsList() {
+    RequestTab(PhoneTab::Messages);
+}
+
+void PhoneShellShowSmsThread(const std::string& key, const std::string& address) try {
+    s_sms_key = key;
+    s_sms_address = address;
+    s_sms_title = SmsDisplayName(PhoneContactsGet(), address);
+    RequestTab(PhoneTab::SmsThread);
+} catch (const std::bad_alloc&) {
+    ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
+}
+
+void PhoneShellShowSmsCompose(const std::string& address) try {
+    s_compose_from_thread = !address.empty() && s_tab == PhoneTab::SmsThread;
+    if (!address.empty()) {
+        s_sms_address = address;
+    }
+    RequestTab(PhoneTab::SmsCompose);
+} catch (const std::bad_alloc&) {
+    ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
+}
+
 void PhoneShellDial(const std::string& number) try {
     // 由列表行内按钮触发：推迟到下一轮 UI 再切页，避免在按钮自身的事件里删除它
     s_pending_dial = number;
@@ -793,6 +940,8 @@ bool PhoneScreen::IsActive() {
 lv_obj_t* PhoneScreen::Create() {
     s_ui = {};
     s_seen_call_sequence = PhoneCallGetSnapshot().sequence;
+    s_seen_send_sequence = SmsGetSendSnapshot().sequence;
+    s_seen_unread = UINT32_MAX;
     s_tab = PhoneTab::Dialpad;
     ScreenSetIsHome(false);
 

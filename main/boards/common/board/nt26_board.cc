@@ -279,6 +279,24 @@ bool Nt26Board::StartOrRestartModem(int timeout_ms, bool resume) {
                 }
             }
         });
+        // 短信与调试旁路按前缀订阅，不经过来电回调，RING/CLIP 处理保持不变
+        static const char* const kSmsUrc[] = {"+CMTI:", "+CMT:", "+CDS:", "+CDSI:"};
+        modem_->AddUrcSubscription(kSmsUrc, sizeof(kSmsUrc) / sizeof(kSmsUrc[0]),
+                                   [this, my_epoch](const std::string& urc) {
+                                       if (powered_.load(std::memory_order_acquire) &&
+                                           my_epoch == lifecycle_epoch_.load(std::memory_order_acquire)) {
+                                           if (auto callback = sms_urc_callback_.load(std::memory_order_acquire)) {
+                                               callback(urc);
+                                           }
+                                       }
+                                   });
+        static const char* const kTapUrc[] = {"+CMTI:", "+CMT:",   "+CDS:",   "+CDSI:", "+CIREGU:", "+CGEV:",
+                                              "+CEREG:", "+CREG:", "+CIREG:", "RING",   "+CLIP:",   "NO CARRIER"};
+        modem_->AddUrcSubscription(kTapUrc, sizeof(kTapUrc) / sizeof(kTapUrc[0]), [this](const std::string& urc) {
+            if (auto callback = urc_tap_callback_.load(std::memory_order_acquire)) {
+                callback(urc);
+            }
+        });
         started = modem_;
     }
 
@@ -570,6 +588,28 @@ esp_err_t Nt26Board::DisableRadioLocked() {
         ESP_LOGW(TAG, "operation=cell_radio stage=offline code=%d", int(error));
     }
     return error;
+}
+
+void Nt26Board::SetSmsUrcCallback(void (*callback)(const std::string&)) {
+    sms_urc_callback_.store(callback, std::memory_order_release);
+}
+
+void Nt26Board::SetUrcTapCallback(void (*callback)(const std::string&)) {
+    urc_tap_callback_.store(callback, std::memory_order_release);
+}
+
+esp_err_t Nt26Board::SendAtCommandWithPrompt(const std::string& cmd, const std::string& payload,
+                                             std::string& response, uint32_t prompt_timeout_ms,
+                                             uint32_t final_timeout_ms) {
+    std::shared_ptr<UartEthModem> modem;
+    {
+        std::lock_guard<std::mutex> lock(lifecycle_mu_);
+        modem = modem_;
+        if (!modem || !modem->IsInitialized()) {
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
+    return modem->SendAtWithPrompt(cmd, payload, response, prompt_timeout_ms, final_timeout_ms);
 }
 
 void Nt26Board::SetVoiceUrcCallback(void (*callback)(const std::string&)) {

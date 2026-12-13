@@ -435,6 +435,185 @@ esp_err_t UartEthModem::SendAtCollectUntil(const std::string& cmd, std::string& 
     return ESP_OK;
 }
 
+// 应答里是否已出现单独起行的「>」提示
+static bool HasInputPrompt(const std::string& text) {
+    bool line_start = true;
+    for (char c : text) {
+        if (c == '\r' || c == '\n') {
+            line_start = true;
+            continue;
+        }
+        if (line_start && c == '>') {
+            return true;
+        }
+        if (c != ' ') {
+            line_start = false;
+        }
+    }
+    return false;
+}
+
+static bool HasAtFailure(const std::string& text) {
+    return text.find("+CMS ERROR") != std::string::npos || text.find("+CME ERROR") != std::string::npos ||
+           text.find("ERROR") != std::string::npos;
+}
+
+esp_err_t UartEthModem::SendAtWithPrompt(const std::string& cmd, const std::string& payload, std::string& response,
+                                         uint32_t prompt_timeout_ms, uint32_t final_timeout_ms) {
+    std::lock_guard<std::mutex> lock(at_mutex_);
+    response.clear();
+    if (stop_flag_.load()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!handshake_done_.load() && !initializing_.load() && !initialized_.load()) {
+        ESP_LOGE(kTag, "Failed to send AT command: not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (payload.empty() || payload.size() + 1 > kMaxFrameSize - sizeof(FrameHeader)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const auto reset = [this]() {
+        waiting_for_at_response_ = false;
+        at_wait_prompt_ = false;
+        at_collect_until_done_ = false;
+        at_until_marker_.clear();
+    };
+
+    // 第一阶段：发命令，等「>」
+    at_command_response_.clear();
+    at_collect_until_done_ = false;
+    at_until_marker_.clear();
+    at_wait_prompt_ = true;
+    waiting_for_at_response_ = true;
+    xEventGroupClearBits(event_group_, kEventAtResponse);
+    const std::string cmd_with_cr = cmd + '\r';
+    esp_err_t ret =
+        SendFrame(reinterpret_cast<const uint8_t*>(cmd_with_cr.c_str()), cmd_with_cr.size(), FrameType::kAtCommand);
+    if (ret != ESP_OK) {
+        reset();
+        return ret;
+    }
+    EventBits_t bits = xEventGroupWaitBits(event_group_, kEventAtResponse | kEventStop, pdTRUE, pdFALSE,
+                                           pdMS_TO_TICKS(prompt_timeout_ms));
+    if (bits & kEventStop) {
+        reset();
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!(bits & kEventAtResponse)) {
+        reset();
+        // 模组可能已进入正文输入状态：发 ESC 取消，避免吞掉后续命令
+        static const uint8_t kEsc = 0x1B;
+        SendFrame(&kEsc, 1, FrameType::kAtCommand);
+        ESP_LOGW(kTag, "operation=at_prompt stage=prompt result=timeout");
+        return ESP_ERR_TIMEOUT;
+    }
+    // 先停止收集再切换阶段，避免主任务在切换中途写入
+    waiting_for_at_response_ = false;
+    const std::string prompt_stage = at_command_response_;
+    if (!HasInputPrompt(prompt_stage)) {
+        reset();
+        response = prompt_stage;
+        return ESP_FAIL;
+    }
+
+    // 第二阶段：写正文 + Ctrl-Z，收集到 OK 或 ERROR
+    at_command_response_.clear();
+    at_wait_prompt_ = false;
+    at_collect_until_done_ = true;
+    at_until_marker_ = "OK";
+    xEventGroupClearBits(event_group_, kEventAtResponse);
+    waiting_for_at_response_ = true;
+    std::string body = payload;
+    body.push_back('\x1A');
+    ret = SendFrame(reinterpret_cast<const uint8_t*>(body.data()), body.size(), FrameType::kAtCommand);
+    if (ret != ESP_OK) {
+        reset();
+        return ret;
+    }
+    bits = xEventGroupWaitBits(event_group_, kEventAtResponse | kEventStop, pdTRUE, pdFALSE,
+                               pdMS_TO_TICKS(final_timeout_ms));
+    waiting_for_at_response_ = false;
+    response = at_command_response_;
+    reset();
+    if (bits & kEventStop) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!(bits & kEventAtResponse)) {
+        ESP_LOGW(kTag, "operation=at_prompt stage=final result=timeout");
+        return ESP_ERR_TIMEOUT;
+    }
+    if (HasAtFailure(response)) {
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+void UartEthModem::AddUrcSubscription(const char* const* prefixes, size_t count, UrcCallback callback) {
+    UrcSubscription subscription;
+    for (size_t i = 0; i < count; ++i) {
+        subscription.prefixes.emplace_back(prefixes[i]);
+    }
+    subscription.callback = std::move(callback);
+    urc_subscriptions_.push_back(std::move(subscription));
+}
+
+// 在模组主任务中执行：逐行匹配订阅前缀；+CMT: / +CDS: 连同下一行 PDU 一起交给回调
+void UartEthModem::DispatchUrcLines(const std::string& response) {
+    std::vector<std::string> lines;
+    std::string current;
+    for (char c : response) {
+        if (c == '\r' || c == '\n') {
+            if (!current.empty()) {
+                lines.push_back(std::move(current));
+                current.clear();
+            }
+            continue;
+        }
+        current.push_back(c);
+    }
+    if (!current.empty()) {
+        lines.push_back(std::move(current));
+    }
+    size_t start = 0;
+    if (urc_pending_pdu_ >= 0) {
+        const int pending = urc_pending_pdu_;
+        urc_pending_pdu_ = -1;
+        if (!lines.empty() && static_cast<size_t>(pending) < urc_subscriptions_.size()) {
+            urc_subscriptions_[pending].callback(urc_pending_line_ + "\n" + lines[0]);
+            start = 1;
+        }
+        urc_pending_line_.clear();
+    }
+    for (size_t i = start; i < lines.size(); ++i) {
+        const std::string& line = lines[i];
+        const bool with_pdu = line.compare(0, 5, "+CMT:") == 0 || line.compare(0, 5, "+CDS:") == 0;
+        for (size_t s = 0; s < urc_subscriptions_.size(); ++s) {
+            const auto& subscription = urc_subscriptions_[s];
+            bool match = false;
+            for (const auto& prefix : subscription.prefixes) {
+                if (line.compare(0, prefix.size(), prefix) == 0) {
+                    match = true;
+                    break;
+                }
+            }
+            if (!match) {
+                continue;
+            }
+            if (!with_pdu) {
+                subscription.callback(line);
+            } else if (i + 1 < lines.size()) {
+                subscription.callback(line + "\n" + lines[i + 1]);
+            } else {
+                urc_pending_pdu_ = static_cast<int>(s);
+                urc_pending_line_ = line;
+            }
+        }
+        if (with_pdu && i + 1 < lines.size()) {
+            ++i;  // PDU 行已随 URC 交出
+        }
+    }
+}
+
 void UartEthModem::SetNetworkEventCallback(UartEthModemEventCallback callback) {
     network_event_callback_ = std::move(callback);
 }
@@ -1475,10 +1654,24 @@ void UartEthModem::HandleAtResponse(const char* data, size_t length) {
         urc_callback_(response);
     }
 
+    // 短信等订阅的 URC 同样可能夹在命令应答中，逐行分发后应答收集照常进行
+    if (!urc_subscriptions_.empty()) {
+        DispatchUrcLines(response);
+    }
+
     // Parse URC or response
     ParseAtResponse(response);
 
     if (!waiting_for_at_response_) {
+        return;
+    }
+
+    // SendAtWithPrompt 第一阶段：等「>」，提前出现 ERROR 也结束
+    if (at_wait_prompt_) {
+        at_command_response_ += response;
+        if (HasInputPrompt(at_command_response_) || HasAtFailure(at_command_response_)) {
+            xEventGroupSetBits(event_group_, kEventAtResponse);
+        }
         return;
     }
 

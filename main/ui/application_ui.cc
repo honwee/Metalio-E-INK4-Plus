@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <lvgl.h>
 #include <esp_log.h>
 #include "sdkconfig.h"
@@ -38,6 +39,9 @@
 #include "sysmgmt/power/standby_presentation.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "business/telephony/phone_call.h"
+#include "business/telephony/sms_service.h"
+#include "assets/lang_sms.h"
+#include "ui/common/widgets/screen_common.h"
 
 static constexpr const char* TAG = "ApplicationUi";
 
@@ -165,6 +169,23 @@ static void OnIncomingCall() {
         ESP_LOGW(TAG, "operation=incoming_call stage=schedule result=unavailable");
     }
 }
+
+// 在短信任务中调用：只投递到 UI 线程；待机时不提示也不唤醒，未读数留在短信分栏
+static void OnNewSms(uint32_t count) {
+    if (!ScreenLvAsync(
+            [](void* context) {
+                if (StandbyPresentation::IsActive()) {
+                    return;
+                }
+                char text[96];
+                std::snprintf(text, sizeof(text), LangString_SMS_NEW_TOAST_FMT,
+                              static_cast<unsigned>(reinterpret_cast<uintptr_t>(context)));
+                ScreenShowToast(text);
+            },
+            reinterpret_cast<void*>(static_cast<uintptr_t>(count)))) {
+        ESP_LOGW(TAG, "operation=sms_toast stage=schedule result=unavailable");
+    }
+}
 #endif
 
 void UiInitializeApplications() {
@@ -174,6 +195,7 @@ void UiInitializeApplications() {
                                OpenNetworkSettings, PollApplicationNavigation});
 #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     PhoneCallSetIncomingListener(OnIncomingCall);
+    SmsSetNewMessageListener(OnNewSms);
 #endif
     MuseScreen::InstallNotifications();
     // 待机桌搭简报：登记「新简报到达」钩子并在后台打开 SD 大字体、预热字形（SD 还没挂好时等简报读入后再做）

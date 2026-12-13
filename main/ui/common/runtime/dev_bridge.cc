@@ -41,6 +41,7 @@
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "ui/common/widgets/muse_desk.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
+#include "ui/common/runtime/dev_bridge_sms.h"
 
 static const char* TAG = "DevBridge";
 
@@ -1130,6 +1131,8 @@ static bool HandleLine(const char* line) {
         // 改了 SD 上的 muse_dev.txt / muse_sdk_token.txt 之后让会话层重读
         MuseServiceReload();
         ReplyMuseStatus("muse_reload", true, "requested");
+    } else if (DevBridgeSmsHandle(name, root, Reply)) {
+        // 蜂窝 AT 透传与短信调试命令，见 dev_bridge_sms.cc
     } else {
         ReplyStatus(name, false, "unknown_cmd");
     }
