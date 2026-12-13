@@ -317,9 +317,7 @@ static void CreateVowifiRow(lv_obj_t* scr) {
     lv_obj_set_width(label, LV_HOR_RES - 2 * (kUiCMargin + UiSx(4)) - UiSx(24));
     lv_obj_set_style_text_font(label, UiFont(UiFontRole::Caption), 0);
     lv_obj_align(label, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t* arrow = lv_label_create(row);
-    lv_label_set_text(arrow, FONT_AWESOME_ANGLE_RIGHT);
-    lv_obj_set_style_text_font(arrow, UiFont(UiFontRole::Caption), 0);
+    lv_obj_t* arrow = UiCCreateChevron(row);
     lv_obj_align(arrow, LV_ALIGN_RIGHT_MID, 0, 0);
     s_ui.vowifi_row = row;
     s_ui.vowifi_label = label;

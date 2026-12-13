@@ -46,6 +46,9 @@
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/runtime/screen_common_nav.h"
 
+// 当前阅读正文页（用于限定缺字提示只在阅读时出现）
+static lv_obj_t* s_reader_screen = nullptr;
+
 static bool s_reader_first_paint = false;
 
 static void FinishReaderFirstPaintGate() {
@@ -298,6 +301,14 @@ lv_obj_t* CreateReaderScreen(const BookInfo& info) {
     ScreenSetIsHome(false);
     // factory=ResumeReader：进Muse压栈后返回依 .pos 续读；短按 HOME 回详情
     VkKey_AttachScreen(scr, kScreenRead, BookAiLongPressDesc(ResumeReaderScreen));
+    s_reader_screen = scr;
+    lv_obj_add_event_cb(
+        scr, [](lv_event_t* e) {
+            if (s_reader_screen == lv_event_get_target(e)) {
+                s_reader_screen = nullptr;
+            }
+        },
+        LV_EVENT_DELETE, nullptr);
     StartOpenWorker(st.shelf.selected);
     return scr;
 }
@@ -309,6 +320,10 @@ static void OnFontHintView(lv_event_t* event) {
 }
 
 static void ShowMissingFontHint(void*) {
+    // 缺字通知是全局的（任何界面缺字形都会触发）；「补全字体」只对阅读正文有意义，其他界面不弹
+    if (s_reader_screen == nullptr || lv_screen_active() != s_reader_screen) {
+        return;
+    }
     auto* bar = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(bar);
     lv_obj_set_size(bar, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
