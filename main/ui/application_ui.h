@@ -10,7 +10,7 @@ enum class UiAppId : uint8_t {
     Settings, // 设置
     Phone = 7, // 电话；6 原为已移除的应用商店，数值保持不变
     Muse = 8, // Muse 推送收件箱
-    Esim = 9, // eSIM 配置（与设置→蜂窝网络→eSIM 配置同一页面）
+    Esim = 10, // eSIM 配置（与设置→蜂窝网络→eSIM 配置同一页面）；9 留给 muse-lite 的听记
 };
 
 struct UiAppInfo {
