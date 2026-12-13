@@ -2,7 +2,9 @@
  * muse_link 主机端到端自测：用真实的 muse_link_run() 连 tools/muse/fake_vm.py，
  * 走完「未配对 → kick → fetch_vms(401) → 刷新 token → 升级被拒 → 重连 → Noise 握手 →
  * link.register → link.invoke/link.result → 设备主动请求 → 断线重连 → link.unpaired」。
- * 用法：e2e_test <api_url> <noise_host> [main|revoked|reject]
+ * stream 模式测流式请求：订阅 /chat/subscribe（NDJSON）的同时发 /chat/stream，分块收 TTS、
+ * 并发上限、调用方关闭、等响应头超时、断线时流以 NOT_CONNECTED 结束。
+ * 用法：e2e_test <api_url> <noise_host> [main|revoked|reject|stream]
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <unistd.h>
@@ -296,15 +298,179 @@ static int RunReject(const muse_link_config_t& cfg) {
   return g_failed;
 }
 
+
+// ---- 流式请求 -------------------------------------------------------------------
+struct StreamProbe {
+  std::mutex mu;
+  int status = 0;
+  std::string data;
+  bool ended = false;
+  muse_link_err_t result = MUSE_LINK_OK;
+  int chunks = 0;
+};
+
+static void ProbeHead(muse_link_stream_t, int status, void* ctx) {
+  NoteThread();
+  auto* p = static_cast<StreamProbe*>(ctx);
+  std::lock_guard<std::mutex> lock(p->mu);
+  p->status = status;
+}
+static void ProbeData(muse_link_stream_t, const void* data, size_t len, void* ctx) {
+  NoteThread();
+  auto* p = static_cast<StreamProbe*>(ctx);
+  std::lock_guard<std::mutex> lock(p->mu);
+  p->data.append(static_cast<const char*>(data), len);
+  p->chunks++;
+}
+static void ProbeEnd(muse_link_stream_t, muse_link_err_t result, void* ctx) {
+  NoteThread();
+  auto* p = static_cast<StreamProbe*>(ctx);
+  std::lock_guard<std::mutex> lock(p->mu);
+  // on_end 只能来一次
+  if (p->ended) g_failed++;
+  p->ended = true;
+  p->result = result;
+}
+
+static muse_link_err_t OpenProbe(const char* method, const char* path, const char* body, StreamProbe* probe,
+                                 muse_link_stream_t* id, uint32_t timeout_ms = 10000,
+                                 const char* accept = nullptr) {
+  muse_link_request_t req = {};
+  req.method = method;
+  req.path = path;
+  req.body = body;
+  req.body_len = body ? std::strlen(body) : 0;
+  req.timeout_ms = timeout_ms;
+  req.accept = accept;
+  muse_link_stream_handlers_t h = {ProbeHead, ProbeData, ProbeEnd, probe};
+  return muse_link_stream_open(&req, &h, id);
+}
+
+template <typename F>
+static bool WaitFor(StreamProbe& p, F cond, int seconds) {
+  for (int i = 0; i < seconds * 20; i++) {
+    {
+      std::lock_guard<std::mutex> lock(p.mu);
+      if (cond(p)) return true;
+    }
+    usleep(50000);
+  }
+  return false;
+}
+
+static int RunStream(const muse_link_config_t& cfg) {
+  std::atomic<int> run_result{-1};
+  std::thread runner([&] {
+    g_run_thread = std::this_thread::get_id();
+    run_result = muse_link_run(&cfg);
+  });
+  // 没连上时打不开
+  StreamProbe early;
+  muse_link_stream_t id = 0;
+  CHECK(WaitState(MUSE_LINK_STATE_UNPAIRED, 5));
+  CHECK(OpenProbe("POST", "/chat/subscribe", "{}", &early, &id) == MUSE_LINK_ERR_NOT_CONNECTED && id == 0);
+  SetTokens("fake-access-0", "fake-refresh-0");
+  muse_link_kick();
+  CHECK(WaitState(MUSE_LINK_STATE_REGISTERED, 30));
+
+  // 1. 订阅（NDJSON）+ 同时发一条消息，回复按行流过来
+  StreamProbe sub;
+  muse_link_stream_t sub_id = 0;
+  CHECK(OpenProbe("POST", "/chat/subscribe", "{}", &sub, &sub_id, 10000, "application/x-ndjson") == MUSE_LINK_OK);
+  CHECK(sub_id != 0);
+  CHECK(WaitFor(sub, [](StreamProbe& p) { return p.status == 200; }, 10));
+  int status = 0;
+  std::string body;
+  CHECK(Post("/chat/stream", "{\"message\":\"hello stream\",\"output_modality\":\"text\",\"device_id\":\"gadget-e2e001\"}",
+             &status, &body) == MUSE_LINK_OK);
+  CHECK(status == 200 && body.find("fake-msg-1") != std::string::npos);
+  CHECK(WaitFor(sub, [](StreamProbe& p) { return p.data.find("\"task.status\"") != std::string::npos; }, 15));
+  {
+    std::lock_guard<std::mutex> lock(sub.mu);
+    CHECK(sub.data.find("\"delta.text_append\"") != std::string::npos);
+    CHECK(sub.data.find("流式回复") != std::string::npos);
+    CHECK(sub.data.find("\"message.user\"") != std::string::npos);
+    CHECK(!sub.data.empty() && sub.data.back() == '\n');  // 整行到达
+    CHECK(!sub.ended);
+  }
+
+  // 2. 第二条流：TTS 分三块，正常结束
+  StreamProbe tts;
+  muse_link_stream_t tts_id = 0;
+  CHECK(OpenProbe("GET", "/api/voice/tts-stream?message_id=r-fake-msg-1", nullptr, &tts, &tts_id, 10000,
+                  "audio/mpeg") == MUSE_LINK_OK);
+  CHECK(WaitFor(tts, [](StreamProbe& p) { return p.ended; }, 10));
+  {
+    std::lock_guard<std::mutex> lock(tts.mu);
+    CHECK(tts.result == MUSE_LINK_OK && tts.status == 200 && tts.data.size() == 15000);
+    CHECK(tts.chunks == 3);
+  }
+
+  // 3. 并发上限：订阅 + 一条挂着的流 = 2，第三条 BUSY；关掉挂着的那条 → CLOSED
+  StreamProbe hang;
+  muse_link_stream_t hang_id = 0;
+  CHECK(OpenProbe("GET", "/hang-stream", nullptr, &hang, &hang_id) == MUSE_LINK_OK);
+  CHECK(WaitFor(hang, [](StreamProbe& p) { return p.status == 200; }, 10));
+  StreamProbe third;
+  muse_link_stream_t third_id = 0;
+  CHECK(OpenProbe("GET", "/hang-stream", nullptr, &third, &third_id) == MUSE_LINK_ERR_BUSY);
+  muse_link_stream_close(hang_id);
+  CHECK(WaitFor(hang, [](StreamProbe& p) { return p.ended; }, 5));
+  CHECK(hang.result == MUSE_LINK_ERR_CLOSED);
+  muse_link_stream_close(hang_id);  // 重复关闭：什么都不做
+
+  // 4. 等响应头超时（假服务对 /hang 不应答）
+  StreamProbe slow;
+  muse_link_stream_t slow_id = 0;
+  CHECK(OpenProbe("POST", "/hang", "{}", &slow, &slow_id, 500) == MUSE_LINK_OK);
+  CHECK(WaitFor(slow, [](StreamProbe& p) { return p.ended; }, 5));
+  CHECK(slow.result == MUSE_LINK_ERR_TIMEOUT);
+
+  // 5. 关订阅：假服务看到 Reset
+  muse_link_stream_close(sub_id);
+  CHECK(WaitFor(sub, [](StreamProbe& p) { return p.ended; }, 5));
+  CHECK(sub.result == MUSE_LINK_ERR_CLOSED);
+
+  // 6. 再订阅一次，然后假服务断开连接：流以 NOT_CONNECTED 结束；重连后还能再开
+  StreamProbe sub2;
+  muse_link_stream_t sub2_id = 0;
+  CHECK(OpenProbe("POST", "/chat/subscribe", "{}", &sub2, &sub2_id) == MUSE_LINK_OK);
+  CHECK(WaitFor(sub2, [](StreamProbe& p) { return p.status == 200; }, 10));
+  CHECK(Post("/stream-phase-2", "{}", &status, &body) == MUSE_LINK_OK && status == 404);
+  CHECK(WaitFor(sub2, [](StreamProbe& p) { return p.ended; }, 30));
+  CHECK(sub2.result == MUSE_LINK_ERR_NOT_CONNECTED);
+  CHECK(WaitState(MUSE_LINK_STATE_REGISTERED, 40));
+  StreamProbe sub3;
+  muse_link_stream_t sub3_id = 0;
+  for (int i = 0; i < 40 && OpenProbe("POST", "/chat/subscribe", "{}", &sub3, &sub3_id) != MUSE_LINK_OK; i++) {
+    usleep(100000);  // 状态已是 REGISTERED，但流槽的 ready 可能还差一拍
+  }
+  CHECK(sub3_id != 0);
+  CHECK(WaitFor(sub3, [](StreamProbe& p) { return p.status == 200; }, 10));
+  CHECK(Post("/stream-done", "{}", &status, &body) == MUSE_LINK_OK && status == 404);
+
+  // 7. 停止：仍开着的流以 NOT_CONNECTED 结束
+  muse_link_stop();
+  for (int i = 0; i < 40 && run_result < 0; i++) usleep(50000);
+  CHECK(run_result == MUSE_LINK_OK);
+  runner.join();
+  CHECK(sub3.ended && sub3.result == MUSE_LINK_ERR_NOT_CONNECTED);
+  CHECK(g_wrong_thread == 0);  // 流回调也都在会话线程里
+  return g_failed;
+}
+
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::fprintf(stderr, "usage: %s <api_url> <noise_host> [main|revoked|reject]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s <api_url> <noise_host> [main|revoked|reject|stream]\n", argv[0]);
     return 2;
   }
   setvbuf(stdout, nullptr, _IOLBF, 0);
   muse_link_config_t cfg = MakeConfig(argv[1], argv[2]);
   std::string mode = argc > 3 ? argv[3] : "main";
-  int failed = mode == "revoked" ? RunRevoked(cfg) : mode == "reject" ? RunReject(cfg) : RunMain(cfg);
+  int failed = mode == "revoked" ? RunRevoked(cfg)
+               : mode == "reject"  ? RunReject(cfg)
+               : mode == "stream"  ? RunStream(cfg)
+                                   : RunMain(cfg);
   std::printf("%s (%s): %d failed\n", failed ? "FAILED" : "PASSED", mode.c_str(), failed);
   return failed ? 1 : 0;
 }

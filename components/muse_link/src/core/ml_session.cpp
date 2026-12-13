@@ -96,6 +96,7 @@ class Session {
     SessionResult result;
     result.outcome = RunInner();
     sp_.slot->EndSession();
+    EndStreams();
     if (registered_at_) result.registered_ms = p_.NowMs() - registered_at_;
     return result;
   }
@@ -426,6 +427,10 @@ class Session {
         std::lock_guard<std::mutex> lock(sp_.slot->mu);
         sp_.slot->ready = true;
       }
+      if (sp_.streams) {
+        std::lock_guard<std::mutex> lock(sp_.streams->mu);
+        sp_.streams->ready = true;
+      }
       sp_.host->OnRegistered();
     }
   }
@@ -580,7 +585,7 @@ class Session {
 
     req_stream_ = next_stream_++;
     req_service_ = req->gadget_api ? ServiceType::Gadget : ServiceType::Daemon;
-    int sent = SendRequest(*req);  // 1 已发出；0 请求本身不合法；-1 连接坏了
+    int sent = SendRequest(*req, req_service_, req_stream_);  // 1 已发出；0 请求本身不合法；-1 连接坏了
     std::lock_guard<std::mutex> lock(s.mu);
     if (sent <= 0) {
       if (s.abandoned) {
@@ -596,10 +601,10 @@ class Session {
     return true;
   }
 
-  int SendRequest(const muse_link_request_t& req) {
+  int SendRequest(const muse_link_request_t& req, ServiceType service, int64_t stream) {
     char request_id[37];
     NewUuid(request_id);
-    HeaderView headers[3];
+    HeaderView headers[4];
     size_t n = 0;
     headers[n].key = StringView("x-request-id");
     headers[n++].value = StringView(request_id);
@@ -608,6 +613,10 @@ class Session {
     if (req.body_len) {
       headers[n].key = StringView("Content-Type");
       headers[n++].value = StringView(req.content_type ? req.content_type : "application/json");
+    }
+    if (req.accept && *req.accept) {
+      headers[n].key = StringView("Accept");
+      headers[n++].value = StringView(req.accept);
     }
     const uint8_t* body = static_cast<const uint8_t*>(req.body);
     // 小 body 随请求头一起发；大的在请求之后按块发（每块 ≤ 8 KB）。
@@ -618,7 +627,7 @@ class Session {
     view.headers = Span<const HeaderView>(headers, n);
     view.end_body = inline_body;
     if (inline_body) view.body = ConstByteSpan(body, req.body_len);
-    auto r = ns_.StartOutboundApplicationRequest(req_service_, req_stream_, view,
+    auto r = ns_.StartOutboundApplicationRequest(service, stream, view,
                                                  ByteSpan(out_svc_, kOutScratch),
                                                  ByteSpan(out_env_, kOutScratch));
     if (!r.ok()) {
@@ -629,12 +638,161 @@ class Session {
     for (size_t off = 0; !inline_body && off < req.body_len;) {
       size_t part = req.body_len - off;
       if (part > kBodyChunkMax) part = kBodyChunkMax;
-      if (!SendBodyChunk(req_service_, req_stream_, body + off, part, off + part == req.body_len)) {
+      if (!SendBodyChunk(service, stream, body + off, part, off + part == req.body_len)) {
         return -1;
       }
       off += part;
     }
     return 1;
+  }
+
+  // ---- 流式请求（muse_link_stream_open） --------------------------------------
+
+  // 结束一条流：先回调 on_end（不持锁），再释放槽。只在会话任务里调用。
+  void FinishStream(StreamSlot& slot, muse_link_err_t result) {
+    const muse_link_stream_handlers_t handlers = slot.handlers;
+    const muse_link_stream_t id = slot.id;
+    if (handlers.on_end) handlers.on_end(id, result, handlers.ctx);
+    std::lock_guard<std::mutex> lock(sp_.streams->mu);
+    slot.state = StreamSlot::kFree;
+    slot.id = 0;
+    slot.handlers = {};
+    slot.stream_id = 0;
+    slot.head_seen = false;
+    // 释放拷来的请求（body 可能很大）
+    std::string().swap(slot.method);
+    std::string().swap(slot.path);
+    std::string().swap(slot.content_type);
+    std::string().swap(slot.accept);
+    std::string().swap(slot.body);
+  }
+
+  // 会话结束：所有未结束的流都以 NOT_CONNECTED（调用方已要关的以 CLOSED）结束。
+  void EndStreams() {
+    if (!sp_.streams) return;
+    {
+      std::lock_guard<std::mutex> lock(sp_.streams->mu);
+      sp_.streams->ready = false;
+    }
+    for (StreamSlot& slot : sp_.streams->slots) {
+      StreamSlot::State state;
+      {
+        std::lock_guard<std::mutex> lock(sp_.streams->mu);
+        state = slot.state;
+      }
+      if (state == StreamSlot::kFree) continue;
+      FinishStream(slot, state == StreamSlot::kClosing ? MUSE_LINK_ERR_CLOSED : MUSE_LINK_ERR_NOT_CONNECTED);
+    }
+  }
+
+  // 发出排着的流、替调用方关闭、处理等响应头超时。返回 false 表示会话不能再用。
+  bool PumpStreams() {
+    if (!sp_.streams) return true;
+    const uint64_t now = p_.NowMs();
+    for (StreamSlot& slot : sp_.streams->slots) {
+      StreamSlot::State state;
+      {
+        std::lock_guard<std::mutex> lock(sp_.streams->mu);
+        state = slot.state;
+        if (state == StreamSlot::kPending) slot.state = StreamSlot::kOpen;  // 发送期间被关会变成 kClosing
+      }
+      if (state == StreamSlot::kPending) {
+        muse_link_request_t req = {};
+        req.method = slot.method.c_str();
+        req.path = slot.path.c_str();
+        req.content_type = slot.content_type.empty() ? nullptr : slot.content_type.c_str();
+        req.accept = slot.accept.empty() ? nullptr : slot.accept.c_str();
+        req.body = slot.body.data();
+        req.body_len = slot.body.size();
+        req.gadget_api = slot.gadget_api;
+        slot.stream_id = next_stream_++;
+        const ServiceType service = slot.gadget_api ? ServiceType::Gadget : ServiceType::Daemon;
+        const int sent = SendRequest(req, service, slot.stream_id);
+        if (sent < 0) return false;  // 连接坏了：EndStreams 会结束它
+        if (sent == 0) {
+          slot.stream_id = 0;
+          FinishStream(slot, MUSE_LINK_ERR_FAILED);
+          if (!ns_.isEstablished()) return false;
+          continue;
+        }
+        slot.deadline_ms = now + slot.head_timeout_ms;
+        std::string().swap(slot.body);  // 已发完：body 不再需要
+        continue;
+      }
+      if (state == StreamSlot::kClosing) {
+        const bool reset = slot.stream_id != 0;
+        const ServiceType service = slot.gadget_api ? ServiceType::Gadget : ServiceType::Daemon;
+        const int64_t stream = slot.stream_id;
+        FinishStream(slot, MUSE_LINK_ERR_CLOSED);
+        if (reset && !SendReset(service, stream)) return false;
+        continue;
+      }
+      if (state == StreamSlot::kOpen && !slot.head_seen && now >= slot.deadline_ms) {
+        ML_LOGW("stream %u: no response head in time", (unsigned)slot.id);
+        const ServiceType service = slot.gadget_api ? ServiceType::Gadget : ServiceType::Daemon;
+        const int64_t stream = slot.stream_id;
+        FinishStream(slot, MUSE_LINK_ERR_TIMEOUT);
+        if (!SendReset(service, stream)) return false;
+      }
+    }
+    return true;
+  }
+
+  // 入站帧属于某条流时处理并返回 true。回调都不持锁。
+  bool OnStreamFrame(const ServiceFrameView& frame) {
+    if (!sp_.streams) return false;
+    StreamSlot* found = nullptr;
+    StreamSlot::State state = StreamSlot::kFree;
+    {
+      std::lock_guard<std::mutex> lock(sp_.streams->mu);
+      for (StreamSlot& slot : sp_.streams->slots) {
+        if (slot.state != StreamSlot::kFree && slot.stream_id != 0 && slot.stream_id == frame.stream_id) {
+          found = &slot;
+          state = slot.state;
+          break;
+        }
+      }
+    }
+    if (!found) return false;
+    StreamSlot& slot = *found;
+    if (state != StreamSlot::kOpen) return true;  // 正在关：数据丢掉，Reset 由 PumpStreams 发
+    const muse_link_stream_handlers_t& h = slot.handlers;
+    const ServiceType service = slot.gadget_api ? ServiceType::Gadget : ServiceType::Daemon;
+    ConstByteSpan data;
+    bool ended = false;
+    if (frame.kind == ServiceFrameKind::Response) {
+      if (slot.head_seen || frame.response.status < 100 || frame.response.status > 599) {
+        const int64_t stream = slot.stream_id;
+        FinishStream(slot, MUSE_LINK_ERR_FAILED);
+        if (!SendReset(service, stream)) End(Outcome::kClosed);
+        return true;
+      }
+      slot.head_seen = true;
+      if (h.on_head) h.on_head(slot.id, frame.response.status, h.ctx);
+      {
+        std::lock_guard<std::mutex> lock(sp_.streams->mu);
+        if (slot.state != StreamSlot::kOpen) return true;  // 回调里关掉了
+      }
+      data = frame.response.body;
+      ended = frame.response.end_body;
+    } else if (frame.kind == ServiceFrameKind::BodyChunk && slot.head_seen) {
+      data = frame.body_chunk.data;
+      ended = frame.body_chunk.end_body;
+    } else if (frame.kind == ServiceFrameKind::Reset) {
+      FinishStream(slot, MUSE_LINK_ERR_FAILED);
+      return true;
+    } else {
+      const int64_t stream = slot.stream_id;
+      FinishStream(slot, MUSE_LINK_ERR_FAILED);  // body 先于响应头
+      if (!SendReset(service, stream)) End(Outcome::kClosed);
+      return true;
+    }
+    if (data.size() && h.on_data) h.on_data(slot.id, data.data(), data.size(), h.ctx);
+    if (ended) {
+      // 回调里刚被关掉的也按正常结束算：服务端已经结束了响应体，不必再发 Reset
+      FinishStream(slot, MUSE_LINK_OK);
+    }
+    return true;
   }
 
   // ---- 入站：一条 WebSocket 二进制消息 ----------------------------------------
@@ -653,7 +811,7 @@ class Session {
     }
     const ServiceFrameView& frame = r.frame;
     if (frame.stream_id != kControlStream) {
-      OnRequestFrame(frame);
+      if (!OnStreamFrame(frame)) OnRequestFrame(frame);
       return;
     }
     ConstByteSpan data;
@@ -726,6 +884,7 @@ class Session {
     while (!done_) {
       if (ShouldStop()) break;
       if (!PumpRequest()) return Finished(Outcome::kClosed);
+      if (!PumpStreams()) return Finished(Outcome::kClosed);
 
       WsEvent ev;
       Rx rx = Next(kPollMs, ev);

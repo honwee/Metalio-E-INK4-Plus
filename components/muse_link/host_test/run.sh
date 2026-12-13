@@ -37,7 +37,7 @@ scenario() {  # scenario <名字> <e2e 模式> <fake_vm 的参数…>
   wait_port "$NOISE_PORT" && wait_port "$API_PORT" || { cat "$log"; kill $pid 2>/dev/null; fail=1; return; }
   "$BUILD/e2e_test" "$API" "$NOISE" "$mode" 2>"$BUILD/device.$name.log" || fail=1
   local fake_rc=0
-  if [ "$mode" = main ]; then wait $pid; fake_rc=$?; else kill $pid 2>/dev/null; wait $pid 2>/dev/null; fi
+  if [ "$mode" = main ] || [ "$mode" = stream ]; then wait $pid; fake_rc=$?; else kill $pid 2>/dev/null; wait $pid 2>/dev/null; fi
   sed 's/^/  fake_vm| /' "$log"
   [ $fake_rc -eq 0 ] || { echo "fake_vm exited with $fake_rc"; fail=1; }
   LAST_LOG="$log"
@@ -78,6 +78,22 @@ expect "chat request headers" "设备请求 POST /chat/stream（service=SERVICE_
 expect "chunked upload" "设备请求 POST /echo（service=SERVICE_DAEMON，body 20000 字节"
 expect "request cancel" "设备取消了 stream"
 expect "after reconnect" '"id": "inv-8", "ok": true'
+
+scenario stream stream --exit-when-done \
+  --do 'expect-subscribe 30' \
+  --do 'expect-request /chat/stream' \
+  --do 'expect-request /api/voice/tts-stream?message_id=r-fake-msg-1' \
+  --do 'expect-unsubscribe 20' \
+  --do 'expect-request /stream-phase-2' \
+  --do 'close' \
+  --do 'wait-register 60' \
+  --do 'expect-request /stream-done'
+expect "subscribe accept header" "订阅已打开（stream"
+expect "subscribe accept value" "accept=application/x-ndjson"
+expect "fake reply pushed" "假回复已推完（r-fake-msg-1"
+expect "tts accept" "accept=audio/mpeg"
+expect "device closed the subscription" "设备关闭了订阅 stream"
+expect "hang stream cancelled" "设备取消了 stream"
 
 scenario revoked revoked --revoked
 expect "refresh rejected" "refresh → 401"

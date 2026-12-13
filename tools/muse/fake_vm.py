@@ -27,6 +27,23 @@ noise_host 设为 ws://<Mac 的 IP>:8781，凭据写成本脚本启动时打印�
   close                           断开当前连接（设备应重连）
   expect-request <路径> [秒]      等设备主动发来一个该路径的请求（如 /chat/stream）
   wait-register [秒]              等下一次 link.register
+  expect-subscribe [秒]           等设备打开 /chat/subscribe（流式）
+  expect-unsubscribe [秒]         等设备关掉（Reset）订阅
+  chat-event <JSON>               往所有打开的订阅推一行聊天事件（NDJSON）
+  remote-turn <文字>              模拟手机上的一轮：推 message.user 与流式回复
+
+聊天相关（设备主动请求）：
+  POST /chat/subscribe      200，响应体不结束，之后按行推事件（NDJSON）
+  POST /chat/stream         回 {"ok":true,"result":{"message_id":…}}；有订阅时随后推一轮假回复
+                            （agent.status → message.user → delta.* → message.assistant → task.status）
+  GET  /chat/history?limit=&session_id=&channel=
+                            {"ok":true,"result":{"channel":…,"chat_events":[…]}}：形状照真机 GET /chat/history?limit=1
+                            的返回（chat_context.chat_id / chat_kind / originating_channel、display_text、role、
+                            event_name、message_id、created_at）；默认跨全部会话，session_id / channel=main 过滤
+  POST /chat/subscribe {"session_id":X}  只推这个会话的事件；没有的旁聊回 404（同 SDK open_side_chat）
+  POST /chat/stream {"session_id":X}     没见过的 X 由这条消息创建旁聊；确认带 session_id 与 is_thread
+  GET  /api/voice/tts-stream?message_id=…  分三块回假字节；给了 --tts-file 时回那个 MP3 文件
+预置三个会话：主聊天（main-session-1）、旁聊 trip-123、旁聊 notes-456，各有两条历史。
   sleep <秒>
   quit
 """
@@ -58,12 +75,12 @@ def import_sdk(sdk_root: str):
         import websockets  # noqa: F401
         from musegadget.link_client import encode_message
         from musegadget.noise import ApplicationResponse, ServiceFrame
-        from musegadget.noise.envelope import ServiceType
+        from musegadget.noise.envelope import BodyChunk, ServiceType
         from test_link_client import FakeVm
     except ImportError as exc:
         sys.exit(f"缺少依赖（{exc}）。请用：uv run --with cryptography --with websockets "
                  "--with pytest tools/muse/fake_vm.py …")
-    return FakeVm, ServiceFrame, ApplicationResponse, ServiceType, encode_message
+    return FakeVm, ServiceFrame, ApplicationResponse, ServiceType, encode_message, BodyChunk
 
 
 def say(text: str) -> None:
@@ -186,7 +203,8 @@ class Hub:
     """当前会话与命令执行。"""
 
     def __init__(self, sdk, state: State, args) -> None:
-        self.FakeVm, self.ServiceFrame, self.ApplicationResponse, self.ServiceType, self.encode_message = sdk
+        (self.FakeVm, self.ServiceFrame, self.ApplicationResponse, self.ServiceType, self.encode_message,
+         self.BodyChunk) = sdk
         self.state = state
         self.args = args
         self.vm = None
@@ -199,6 +217,18 @@ class Hub:
         self.request_event = asyncio.Event()
         self.invoke_seq = 0
         self.failed = False
+        self.subs: dict[int, tuple] = {}        # stream_id -> (vm, 会话 key)（打开着的 /chat/subscribe）
+        self.main_key = "main-session-1"
+        self.chats: dict[str, list] = {}         # 会话 key -> 历史事件（chat_events 的元素）
+        self.history_seq = 0
+        self.seed_history()
+        self.subscribes = 0
+        self.unsubscribes = 0
+        self.chat_seq = 0
+        self.turn_seq = 0
+        self.tasks: set = set()
+        self.expected: dict[str, int] = {}
+        self.texts_seen: list[str] = []
 
     # ---- WebSocket 升级前的检查 ------------------------------------------------
 
@@ -260,10 +290,16 @@ class Hub:
                             await self.answer(vm, frame.stream_id, *pending.pop(frame.stream_id))
                 elif frame.kind == "reset":
                     pending.pop(frame.stream_id, None)
+                    if self.subs.pop(frame.stream_id, None) is not None:
+                        self.unsubscribes += 1
+                        self.request_event.set()
+                        say(f"[vm] 设备关闭了订阅 stream {frame.stream_id}")
                     say(f"[vm] 设备取消了 stream {frame.stream_id}")
         except Exception as exc:
             say(f"[vm] 连接结束：{type(exc).__name__}")
         finally:
+            for stream_id in [k for k, v in self.subs.items() if v[0] is vm]:
+                self.subs.pop(stream_id, None)
             if self.vm is vm:
                 self.vm = self.ws = None
                 self.registered.clear()
@@ -320,13 +356,98 @@ class Hub:
             self.requests_seen.append(request.path)
             self.request_event.set()
             return
-        if request.path == "/chat/stream" and request.verb == "POST":
+        if request.path == "/chat/subscribe" and request.verb == "POST":
+            accept = headers.get("accept")
             try:
-                text = json.loads(bytes(body)).get("message")
+                key = (json.loads(bytes(body) or b"{}") or {}).get("session_id") or self.main_key
             except Exception:
-                text = None
-            say(f"       message={text!r}")
-            status, reply = 200, {"ok": True, "message_id": f"fake-msg-{len(self.requests_seen) + 1}"}
+                key = self.main_key
+            self.requests_seen.append(request.path)
+            self.request_event.set()
+            if key not in self.chats:
+                say(f"[vm] 订阅旁聊 {key}：不存在 → 404")
+                await self.send_frame(vm, self.ServiceFrame.response(stream_id, self.ApplicationResponse(
+                    status=404, body=b'{"ok":false}', end_body=True)))
+                return
+            await self.send_frame(vm, self.ServiceFrame.response(stream_id, self.ApplicationResponse(
+                status=200, body=b'{"type":"subscribed","ok":true}\n', end_body=False)))
+            self.subs[stream_id] = (vm, key)
+            self.subscribes += 1
+            say(f"[vm] 订阅已打开（stream {stream_id}，accept={accept}，会话={'main' if key == self.main_key else key}）")
+            await self.push_event({"event": "agent.status", "payload": {
+                "session_id": key, "is_thread": key != self.main_key, "activity_code": "online"}}, key)
+            return
+        if request.path.startswith("/api/voice/tts-stream") and request.verb == "GET":
+            say(f"[vm] TTS 请求：{request.path}，accept={headers.get('accept')}")
+            await self.send_frame(vm, self.ServiceFrame.response(stream_id, self.ApplicationResponse(
+                status=200, body=b"", end_body=False)))
+            if self.args.tts_file:
+                data = open(self.args.tts_file, "rb").read()
+                parts = [data[i:i + 3000] for i in range(0, len(data), 3000)]
+            else:
+                parts = [bytes([0x41 + i]) * 5000 for i in range(3)]
+            for i, part in enumerate(parts):
+                await asyncio.sleep(0.05)
+                await self.send_frame(vm, self.ServiceFrame.body_chunk(stream_id, self.BodyChunk(
+                    data=part, end_body=i == len(parts) - 1)))
+            self.requests_seen.append(request.path)
+            self.request_event.set()
+            return
+        if request.path == "/hang-stream":   # 回响应头后什么都不发，测设备端主动关闭
+            await self.send_frame(vm, self.ServiceFrame.response(stream_id, self.ApplicationResponse(
+                status=200, body=b"", end_body=False)))
+            self.requests_seen.append(request.path)
+            self.request_event.set()
+            return
+        if request.path.startswith("/chat/history") and request.verb == "GET":
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.path).query)
+            limit = int((query.get("limit") or ["20"])[0])
+            session = (query.get("session_id") or [None])[0]
+            channel = (query.get("channel") or ["all"])[0]
+            if session:
+                rows = list(self.chats.get(session, []))
+            elif channel == "main":
+                rows = list(self.chats.get(self.main_key, []))
+            else:
+                rows = sorted((e for chat in self.chats.values() for e in chat), key=lambda e: e["created_at"])
+            rows = rows[-limit:]
+            say(f"[vm] 历史：limit={limit} session={'有' if session else '无'} channel={channel} → {len(rows)} 条")
+            status, reply = 200, {"ok": True, "result": {"channel": channel, "chat_events": rows}}
+        elif request.path == "/chat/stream" and request.verb == "POST":
+            try:
+                parsed = json.loads(bytes(body))
+            except Exception:
+                parsed = {}
+            text = parsed.get("message")
+            if text:
+                self.texts_seen.append(text)
+            items = parsed.get("items") or []
+            voice = None
+            for item in items:
+                if isinstance(item, dict) and item.get("mime_type") == "audio/wav":
+                    import base64 as _b64
+                    raw = _b64.b64decode(item.get("data_base64") or "")
+                    rate = int.from_bytes(raw[24:28], "little") if len(raw) >= 44 else 0
+                    voice = len(raw)
+                    say(f"       voice note: wav {len(raw)} 字节，RIFF={raw[:4]!r} rate={rate} "
+                        f"pcm≈{max(0, len(raw) - 44) / 32000:.1f}s device={parsed.get('device')}")
+            key = parsed.get("session_id") or self.main_key
+            created = key not in self.chats
+            if created:
+                self.chats[key] = []
+            say(f"       message={text!r} output_modality={parsed.get('output_modality')} "
+                f"device_id={parsed.get('device_id')} items={len(items)} "
+                f"session={'main' if key == self.main_key else key}{'（新建旁聊）' if created else ''}")
+            self.turn_seq += 1
+            message_id = f"fake-msg-{self.turn_seq}"
+            thread = key != self.main_key
+            status, reply = 200, {"ok": True, "result": {"message_id": message_id, "session_id": key,
+                                                         "is_thread": thread},
+                                  "message_id": message_id}
+            user_text = text if text else ("（语音转写）今天天气怎么样" if voice else "")
+            task = asyncio.get_running_loop().create_task(self.fake_turn(message_id, user_text, key=key))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
         elif request.path == "/api/gadget/me":
             status, reply = 200, {"ok": True, "result": {"api_version": 1, "muse_name": "Fake Muse"}}
         elif request.path == "/echo":
@@ -337,6 +458,79 @@ class Hub:
             status=status, body=json.dumps(reply).encode(), end_body=True)))
         self.requests_seen.append(request.path)
         self.request_event.set()
+
+    # ---- 聊天订阅 ----------------------------------------------------------------
+
+    def seed_history(self) -> None:
+        for key, pairs in ((self.main_key, [("今天有什么安排", "好的，我来帮你整理今天的重点。")]),
+                           ("trip-123", [("帮我规划一个上海三日旅行计划吧", "好的。下面是一份上海三日旅行计划。")]),
+                           ("notes-456", [("读书笔记：总结一下这本书", "这本书的核心观点是保持独立思考。")])):
+            self.chats[key] = []
+            for user, answer in pairs:
+                uid = f"h-{key}-u"
+                self.add_history(key, "user", uid, user)
+                self.add_history(key, "assistant", f"h-{key}-a", answer, parent=uid)
+
+    def add_history(self, key: str, role: str, message_id: str, text: str, parent: str | None = None) -> None:
+        self.history_seq += 1
+        row = {"agent_id": None,
+               "chat_context": {"chat_id": key, "chat_kind": "direct" if key == self.main_key else "thread",
+                                "event_kind": "message", "originating_channel": "main",
+                                "require_mention": False},
+               "display_text": text, "role": role, "event_name": f"message.{role}", "message_id": message_id,
+               "created_at": f"2026-12-13T{8 + self.history_seq // 60:02d}:{self.history_seq % 60:02d}:00Z"}
+        if parent:
+            row["reply_to_message_id"] = parent
+        self.chats.setdefault(key, []).append(row)
+
+    async def push_event(self, event: dict, key: str | None = None) -> None:
+        """往订阅了这个会话（默认主聊天）的订阅推一行事件。"""
+        key = key or self.main_key
+        self.chat_seq += 1
+        line = {"type": "event", "seq": self.chat_seq, **event}
+        data = (json.dumps(line, ensure_ascii=False) + "\n").encode()
+        for stream_id, (vm, sub_key) in list(self.subs.items()):
+            if sub_key != key:
+                continue
+            try:
+                await self.send_frame(vm, self.ServiceFrame.body_chunk(stream_id, self.BodyChunk(data=data)))
+            except Exception as exc:
+                say(f"[vm] 推送事件失败：{type(exc).__name__}")
+
+    async def fake_turn(self, user_id: str, user_text: str, delay: float = 0.3, key: str | None = None) -> None:
+        """一轮假回复：思考中 → 用户消息 → 分几块流式回复 → 完成；同时记进历史。"""
+        key = key or self.main_key
+        reply_id = f"r-{user_id}"
+        pieces = ["好的，", "这是假 Muse 的", "流式回复，", "第二句话在这里。"]
+        if user_text:
+            self.add_history(key, "user", user_id, user_text)
+        self.add_history(key, "assistant", reply_id, "".join(pieces), parent=user_id)
+        await asyncio.sleep(0.1)
+        main = {"session_id": key, "is_thread": key != self.main_key}
+        push = self.push_event
+
+        async def send(event):
+            await push(event, key)
+        await send({"event": "agent.status", "payload": {**main, "activity_code": "thinking",
+                                                                   "activity_text": "正在思考"}})
+        if user_text:
+            await send({"event": "message.user", "payload": {**main, "message_id": user_id,
+                                                                       "role": "user", "content": user_text}})
+        await send({"event": "delta.message_start", "payload": {
+            **main, "message_id": reply_id, "reply_to_message_id": user_id, "role": "assistant"}})
+        for piece in pieces:
+            await asyncio.sleep(delay)
+            await send({"event": "delta.text_append", "payload": {
+                **main, "message_id": reply_id, "reply_to_message_id": user_id, "text": piece}})
+        full = "".join(pieces)
+        await send({"event": "delta.message_done", "payload": {
+            **main, "message_id": reply_id, "reply_to_message_id": user_id, "content": full}})
+        await send({"event": "message.assistant", "payload": {
+            **main, "message_id": reply_id, "reply_to_message_id": user_id, "role": "assistant",
+            "display_text": full}})
+        await send({"event": "agent.status", "payload": {**main, "activity_code": "online"}})
+        await send({"event": "task.status", "payload": {**main, "status": "completed"}})
+        say(f"[vm] 假回复已推完（{reply_id}，{len(full)} 字符）")
 
     # ---- 命令 ------------------------------------------------------------------
 
@@ -356,6 +550,42 @@ class Hub:
                 await asyncio.wait_for(self._wait(lambda: self.registrations > before), timeout)
             except asyncio.TimeoutError:
                 say("[cmd] wait-register 超时")
+                return False
+            return True
+        if name in ("expect-subscribe", "expect-unsubscribe"):
+            # 按计数消费：每条 expect 等「比上一次 expect 时多一次」，事件先于命令发生也不会漏
+            timeout = float(parts[1]) if len(parts) > 1 else 30
+            attr = "subscribes" if name == "expect-subscribe" else "unsubscribes"
+            consumed = self.expected.get(attr, 0)
+            try:
+                await asyncio.wait_for(self._wait(lambda: getattr(self, attr) > consumed), timeout)
+            except asyncio.TimeoutError:
+                say(f"[cmd] {name} 超时")
+                return False
+            self.expected[attr] = consumed + 1
+            say(f"[cmd] {name} 完成")
+            return True
+        if name == "chat-event":
+            try:
+                event = json.loads(line.strip().split(None, 1)[1])
+            except (IndexError, ValueError) as exc:
+                say(f"[cmd] chat-event 需要一个 JSON 对象：{exc}")
+                return False
+            event.pop("type", None)
+            await self.push_event(event)
+            say(f"[cmd] 已推送事件（{len(self.subs)} 个订阅）")
+            return True
+        if name == "remote-turn":
+            text = line.strip().split(None, 1)[1] if len(parts) > 1 else "手机上的一句话"
+            self.turn_seq += 1
+            await self.fake_turn(f"phone-{self.turn_seq}", text)
+            return True
+        if name == "expect-text":   # 等设备发来一条含这段文字的消息（看 /chat/stream 的 message）
+            want = line.strip().split(None, 1)[1]
+            try:
+                await asyncio.wait_for(self._wait(lambda: any(want in t for t in self.texts_seen)), 60)
+            except asyncio.TimeoutError:
+                say(f"[cmd] 没等到设备发「{want}」")
                 return False
             return True
         if name == "expect-request":
@@ -482,6 +712,7 @@ def main() -> None:
     parser.add_argument("--payload-wrap", action="store_true", help="刷新响应包在 payload 里")
     parser.add_argument("--fragment", action="store_true", help="把发给设备的每条 WebSocket 消息拆成两个分片")
     parser.add_argument("--print-register", action="store_true", help="打印完整的 link.register")
+    parser.add_argument("--tts-file", help="TTS 请求回这个 MP3 文件（默认回假字节）")
     parser.add_argument("--do", action="append", default=[], metavar="CMD",
                         help="启动后依次执行的命令（可重复）")
     parser.add_argument("--exit-when-done", action="store_true",

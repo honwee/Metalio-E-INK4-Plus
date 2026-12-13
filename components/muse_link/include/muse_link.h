@@ -42,6 +42,7 @@ typedef enum {
     MUSE_LINK_ERR_TIMEOUT,
     MUSE_LINK_ERR_TOO_LARGE,          /* 响应放不进调用方给的缓冲 */
     MUSE_LINK_ERR_FAILED,
+    MUSE_LINK_ERR_CLOSED,             /* 流式请求被调用方关闭（muse_link_stream_close） */
 } muse_link_err_t;
 
 typedef enum {
@@ -162,7 +163,8 @@ typedef struct {
     const void *body;         /* 可为 NULL */
     size_t body_len;
     bool gadget_api;          /* true = 发往 VM 的 Gadget API（/api/gadget/…），false = daemon */
-    uint32_t timeout_ms;      /* 0 = 60 秒 */
+    uint32_t timeout_ms;      /* 0 = 60 秒；流式请求里只限「等响应头」这一段 */
+    const char *accept;       /* 非空时带 Accept 头（如 "application/x-ndjson"）；可为 NULL */
 } muse_link_request_t;
 
 /* 在当前会话上发一个 HTTP 请求并等完整响应（同步）。只有 REGISTERED 状态可用，
@@ -170,6 +172,39 @@ typedef struct {
  * 不能在命令 handler 或其他组件回调里调用（会返回 MUSE_LINK_ERR_FAILED）。 */
 muse_link_err_t muse_link_request(const muse_link_request_t *request, int *status_out,
                                   char *resp, size_t resp_cap, size_t *resp_len);
+
+/* ---- 流式请求：响应体按块回调（/chat/subscribe 的 NDJSON、TTS 的 MP3 …） ------------------
+ *
+ * 与 muse_link_request() 互不占用：可以一边开着订阅一边发普通请求。最多同时
+ * MUSE_LINK_MAX_STREAMS 条。三个回调都在会话任务里执行，必须很快返回（拷走数据再交给
+ * 别的任务处理），不能在里面调用 muse_link_request()；可以调用 muse_link_stream_close()。
+ * 每条打开成功的流，on_end 恰好调用一次，之后不再有任何回调；handlers.ctx 要保持有效到那时。 */
+
+#define MUSE_LINK_MAX_STREAMS 2
+
+typedef uint32_t muse_link_stream_t; /* 0 = 无效 */
+
+typedef struct {
+    /* 收到响应头。可为 NULL。 */
+    void (*on_head)(muse_link_stream_t stream, int status, void *ctx);
+    /* 一块响应体，只在调用期间有效。可为 NULL。 */
+    void (*on_data)(muse_link_stream_t stream, const void *data, size_t len, void *ctx);
+    /* 流结束：OK = 服务端正常结束了响应体；CLOSED = 调用方关闭；NOT_CONNECTED = 会话断了；
+     * TIMEOUT = 超时没等到响应头；FAILED = 被服务端 Reset、请求发不出去或帧顺序不对。不能为 NULL。 */
+    void (*on_end)(muse_link_stream_t stream, muse_link_err_t result, void *ctx);
+    void *ctx;
+} muse_link_stream_handlers_t;
+
+/* 打开一个流式请求（不阻塞）：request 里的字符串与 body 会被拷走，返回后即可释放。
+ * 成功时 *out 为流的编号；只有 REGISTERED 状态可用。没有空位返回 MUSE_LINK_ERR_BUSY。
+ * 任意任务可调（包括流回调里）。 */
+muse_link_err_t muse_link_stream_open(const muse_link_request_t *request,
+                                      const muse_link_stream_handlers_t *handlers,
+                                      muse_link_stream_t *out);
+
+/* 关闭流（不阻塞）：会话随后给它发 Reset，再以 MUSE_LINK_ERR_CLOSED 调用 on_end。
+ * 流已结束或编号无效时什么都不做。任意任务可调。 */
+void muse_link_stream_close(muse_link_stream_t stream);
 
 #ifdef __cplusplus
 }

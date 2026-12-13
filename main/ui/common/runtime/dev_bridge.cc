@@ -11,6 +11,7 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <vector>
 #include <cJSON.h>
 #include <driver/usb_serial_jtag.h>
 #include <esp_app_desc.h>
@@ -25,6 +26,7 @@
 #include "boards/common/storage/sd_access.h"
 #include "business/diagnostics/panel_vcom.h"
 #include "business/muse/muse_briefs.h"
+#include "business/muse/muse_chat.h"
 #include "business/muse/muse_inbox.h"
 #include "business/muse/muse_pairing.h"
 #include "business/muse/muse_service.h"
@@ -545,6 +547,196 @@ static void HandleMuseRequest(const cJSON* root) {
     Reply("{\"cmd\":\"muse_req_end\",\"ok\":true}");
 }
 
+// ---- Muse 对话（muse_chat.h）：只回显状态、长度与计数；消息正文不回显 -------------------------
+
+static void ReplyJson(cJSON* obj) {
+    char* printed = obj ? cJSON_PrintUnformatted(obj) : nullptr;
+    if (printed) {
+        Reply(printed);
+        cJSON_free(printed);
+    } else {
+        Reply("{\"ok\":false,\"detail\":\"no_memory\"}");
+    }
+    cJSON_Delete(obj);
+}
+
+static std::string ChatSessionArg(const cJSON* value) {
+    const char* text = cJSON_IsString(value) ? value->valuestring : "";
+    return strcmp(text, "main") == 0 ? std::string() : std::string(text);
+}
+
+// {"cmd":"muse_say","text":"…","chat":"<session_id>|main"}：走与屏幕输入相同的文字发送
+static void HandleMuseSay(const cJSON* root) try {
+    const cJSON* text = cJSON_GetObjectItemCaseSensitive(root, "text");
+    const cJSON* chat = cJSON_GetObjectItemCaseSensitive(root, "chat");
+    if (!cJSON_IsString(text)) {
+        ReplyStatus("muse_say", false, "need_text");
+        return;
+    }
+    if (cJSON_IsString(chat)) {
+        if (!MuseChatOpenSession(ChatSessionArg(chat))) {
+            ReplyStatus("muse_say", false, "busy");
+            return;
+        }
+        MuseChatPostUiRequest(MuseChatUiRequest::ShowConversation);
+    }
+    const MuseChatError error = MuseChatSendText(text->valuestring);
+    snprintf(s_json, sizeof(s_json), "{\"cmd\":\"muse_say\",\"ok\":%s,\"detail\":\"%s\",\"bytes\":%u}",
+             error == MuseChatError::None ? "true" : "false", MuseChatErrorName(error),
+             static_cast<unsigned>(strlen(text->valuestring)));
+    Reply(s_json);
+} catch (const std::bad_alloc&) {
+    ReplyStatus("muse_say", false, "no_memory");
+}
+
+// {"cmd":"muse_chat_status","tts":0|1}：订阅、最近一轮的事件计数、录音状态等；带 tts 时顺便改「朗读回复」
+static void HandleMuseChatStatus(const cJSON* root) {
+    const cJSON* tts = cJSON_GetObjectItemCaseSensitive(root, "tts");
+    if (cJSON_IsNumber(tts)) {
+        MuseChatSetTtsEnabled(tts->valueint != 0);
+    }
+    const MuseChatStatus st = MuseChatGetStatus();
+    uint32_t reply_bytes = 0;
+    bool reply_done = false;
+    bool have_reply = false;
+    uint32_t user_bytes = 0;
+    for (const auto& entry : MuseChatGetEntries()) {
+        if (entry.role == MuseChatRole::Assistant) {
+            reply_bytes = static_cast<uint32_t>(entry.text.size());
+            reply_done = entry.done;
+            have_reply = true;
+        } else {
+            user_bytes = static_cast<uint32_t>(entry.text.size());
+        }
+    }
+    cJSON* obj = cJSON_CreateObject();
+    cJSON_AddStringToObject(obj, "cmd", "muse_chat_status");
+    cJSON_AddBoolToObject(obj, "ok", true);
+    cJSON_AddStringToObject(obj, "session", st.session.empty() ? "main" : st.session.c_str());
+    cJSON_AddNumberToObject(obj, "title_bytes", static_cast<double>(st.title.size()));
+    cJSON_AddStringToObject(obj, "sub", MuseChatSubStateName(st.sub));
+    cJSON_AddNumberToObject(obj, "watch", st.watch_state);
+    cJSON_AddStringToObject(obj, "phase", MuseChatPhaseName(st.phase));
+    cJSON_AddStringToObject(obj, "rec", MuseChatRecStateName(st.rec));
+    cJSON_AddNumberToObject(obj, "record_ms", st.record_ms);
+    cJSON_AddNumberToObject(obj, "level", st.level);
+    cJSON_AddStringToObject(obj, "error", MuseChatErrorName(st.error));
+    cJSON_AddBoolToObject(obj, "agent_busy", st.agent_busy);
+    cJSON_AddNumberToObject(obj, "activity_bytes", static_cast<double>(st.activity_text.size()));
+    cJSON_AddBoolToObject(obj, "voice_mode", st.voice_mode);
+    cJSON_AddBoolToObject(obj, "tts_enabled", st.tts_enabled);
+    cJSON_AddBoolToObject(obj, "tts_active", st.tts_active);
+    cJSON_AddNumberToObject(obj, "subscribes", st.subscribes);
+    cJSON_AddNumberToObject(obj, "events", st.events);
+    cJSON_AddNumberToObject(obj, "turn_events", st.turn_events);
+    cJSON_AddNumberToObject(obj, "turn_deltas", st.turn_deltas);
+    cJSON_AddNumberToObject(obj, "dropped_lines", st.dropped_lines);
+    cJSON_AddNumberToObject(obj, "rx_bytes", st.rx_bytes);
+    cJSON_AddNumberToObject(obj, "sends", st.sends);
+    cJSON_AddNumberToObject(obj, "send_failures", st.send_failures);
+    cJSON_AddNumberToObject(obj, "last_http", st.last_http_status);
+    cJSON_AddNumberToObject(obj, "last_voice_bytes", st.last_voice_bytes);
+    cJSON_AddNumberToObject(obj, "entries", st.entries);
+    cJSON_AddNumberToObject(obj, "last_user_bytes", user_bytes);
+    if (have_reply) {
+        cJSON_AddNumberToObject(obj, "last_reply_bytes", reply_bytes);
+        cJSON_AddBoolToObject(obj, "last_reply_done", reply_done);
+    }
+    cJSON_AddNumberToObject(obj, "sessions", st.sessions);
+    cJSON_AddNumberToObject(obj, "main_unseen", st.main_unseen);
+    cJSON_AddBoolToObject(obj, "history_loading", st.history_loading);
+    ReplyJson(obj);
+}
+
+// {"cmd":"muse_rec","act":"start|stop|cancel"}：模拟按住说话（松开即发送；cancel 丢弃）
+static void HandleMuseRec(const cJSON* root) {
+    const cJSON* act = cJSON_GetObjectItemCaseSensitive(root, "act");
+    const char* action = cJSON_IsString(act) ? act->valuestring : "";
+    const char* detail = "ok";
+    bool ok = true;
+    if (!strcmp(action, "start")) {
+        const MuseChatError error = MuseChatRecordStart();
+        ok = error == MuseChatError::None;
+        detail = MuseChatErrorName(error);
+    } else if (!strcmp(action, "stop") || !strcmp(action, "cancel")) {
+        MuseChatRecordStop(!strcmp(action, "stop"));
+    } else {
+        ok = false;
+        detail = "bad_act";
+    }
+    snprintf(s_json, sizeof(s_json), "{\"cmd\":\"muse_rec\",\"ok\":%s,\"detail\":\"%s\",\"rec\":\"%s\"}",
+             ok ? "true" : "false", detail, MuseChatRecStateName(MuseChatGetStatus().rec));
+    Reply(s_json);
+}
+
+// {"cmd":"muse_chats"}：刷新并列出会话（等刷新最多 25 秒，每个会话一行 muse_chats_item，最后 muse_chats_end）
+static void HandleMuseChats() {
+    MuseChatRefreshSessions();
+    const int64_t deadline = esp_timer_get_time() + 25LL * 1000000;
+    vTaskDelay(pdMS_TO_TICKS(300));
+    while (MuseChatGetStatus().sessions_loading && esp_timer_get_time() < deadline) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    const std::vector<MuseChatSession> sessions = MuseChatGetSessions();
+    int index = 0;
+    for (const auto& session : sessions) {
+        cJSON* obj = cJSON_CreateObject();
+        cJSON_AddStringToObject(obj, "cmd", "muse_chats_item");
+        cJSON_AddNumberToObject(obj, "i", index++);
+        cJSON_AddStringToObject(obj, "id", session.main ? "main" : session.id.c_str());
+        cJSON_AddBoolToObject(obj, "main", session.main);
+        cJSON_AddBoolToObject(obj, "local", session.local);
+        cJSON_AddNumberToObject(obj, "messages", session.messages);
+        cJSON_AddStringToObject(obj, "title", session.title.substr(0, 60).c_str());
+        cJSON_AddNumberToObject(obj, "preview_bytes", static_cast<double>(session.preview.size()));
+        cJSON_AddStringToObject(obj, "when", session.when.c_str());
+        cJSON_AddStringToObject(obj, "channel", session.channel.c_str());
+        ReplyJson(obj);
+    }
+    snprintf(s_json, sizeof(s_json), "{\"cmd\":\"muse_chats_end\",\"ok\":true,\"count\":%d,\"loading\":%s}", index,
+             MuseChatGetStatus().sessions_loading ? "true" : "false");
+    Reply(s_json);
+}
+
+// {"cmd":"muse_open","chat":"<session_id>|main"}
+static void HandleMuseOpen(const cJSON* root) {
+    const cJSON* chat = cJSON_GetObjectItemCaseSensitive(root, "chat");
+    if (!cJSON_IsString(chat)) {
+        ReplyStatus("muse_open", false, "need_chat");
+        return;
+    }
+    const bool ok = MuseChatOpenSession(ChatSessionArg(chat));
+    if (ok) {
+        MuseChatPostUiRequest(MuseChatUiRequest::ShowConversation);
+    }
+    ReplyStatus("muse_open", ok, ok ? "opened" : "busy");
+}
+
+// {"cmd":"muse_new_chat","title":"…"}
+static void HandleMuseNewChat(const cJSON* root) {
+    const cJSON* title = cJSON_GetObjectItemCaseSensitive(root, "title");
+    const std::string id = MuseChatNewSideChat(cJSON_IsString(title) ? title->valuestring : "");
+    if (!id.empty()) {
+        MuseChatPostUiRequest(MuseChatUiRequest::ShowConversation);
+    }
+    snprintf(s_json, sizeof(s_json), "{\"cmd\":\"muse_new_chat\",\"ok\":%s,\"id\":\"%s\"}", id.empty() ? "false" : "true",
+             id.c_str());
+    Reply(s_json);
+}
+
+// {"cmd":"muse_voice","act":"enter|exit"}：Muse 页面不在前台时，请求留到页面打开
+static void HandleMuseVoice(const cJSON* root) {
+    const cJSON* act = cJSON_GetObjectItemCaseSensitive(root, "act");
+    const char* action = cJSON_IsString(act) ? act->valuestring : "";
+    const bool enter = !strcmp(action, "enter");
+    if (!enter && strcmp(action, "exit")) {
+        ReplyStatus("muse_voice", false, "bad_act");
+        return;
+    }
+    MuseChatPostUiRequest(enter ? MuseChatUiRequest::VoiceEnter : MuseChatUiRequest::VoiceExit);
+    ReplyStatus("muse_voice", true, enter ? "enter_requested" : "exit_requested");
+}
+
 static bool HandleLine(const char* line) {
     // 兼容 Muse SDK 主机工具的确认指令
     if (!strcmp(line, ">pair.confirm")) {
@@ -650,6 +842,20 @@ static bool HandleLine(const char* line) {
         ReplyWeather("weather_refresh", ok, ok ? "queued" : "task_unavailable");
     } else if (!strcmp(name, "weather_status")) {
         ReplyWeather("weather_status", true, "");
+    } else if (!strcmp(name, "muse_say")) {
+        HandleMuseSay(root);
+    } else if (!strcmp(name, "muse_chat_status")) {
+        HandleMuseChatStatus(root);
+    } else if (!strcmp(name, "muse_rec")) {
+        HandleMuseRec(root);
+    } else if (!strcmp(name, "muse_chats")) {
+        HandleMuseChats();
+    } else if (!strcmp(name, "muse_open")) {
+        HandleMuseOpen(root);
+    } else if (!strcmp(name, "muse_new_chat")) {
+        HandleMuseNewChat(root);
+    } else if (!strcmp(name, "muse_voice")) {
+        HandleMuseVoice(root);
     } else if (!strcmp(name, "muse_reload")) {
         // 改了 SD 上的 muse_dev.txt / muse_sdk_token.txt 之后让会话层重读
         MuseServiceReload();
