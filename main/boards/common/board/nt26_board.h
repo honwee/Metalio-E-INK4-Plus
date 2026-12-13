@@ -41,6 +41,8 @@ protected:
     std::atomic<bool> network_busy_{false};
     std::atomic<bool> recover_busy_{false};
     std::atomic<void (*)(const std::string&)> voice_urc_callback_{nullptr}; // 来电通知，不持有捕获状态
+    std::atomic<void (*)(const std::string&)> sms_urc_callback_{nullptr};   // 短信通知（+CMTI/+CMT/+CDS）
+    std::atomic<void (*)(const std::string&)> urc_tap_callback_{nullptr};   // 调试旁路，未开启时为空
 
     virtual std::string GetBoardJson() override;
 
@@ -124,6 +126,22 @@ public:
      * @note 回调在模组主任务中执行，不得阻塞或发送 AT 命令。
      */
     void SetVoiceUrcCallback(void (*callback)(const std::string&));
+
+    /**
+     * @brief 设置短信通知（+CMTI/+CMT/+CDS）回调，对已运行和之后重建的模组均生效
+     * @note 回调在模组主任务中执行，不得阻塞或发送 AT 命令；内容含号码与 PDU，不得记录。
+     */
+    void SetSmsUrcCallback(void (*callback)(const std::string&));
+
+    /** @brief 调试用 URC 旁路（+CMTI/+CMT/+CDS/+CIREGU/+CGEV 等），nullptr 关闭；回调须自行脱敏 */
+    void SetUrcTapCallback(void (*callback)(const std::string&));
+
+    /** @brief 发送需要「>」提示的命令（AT+CMGS），见 UartEthModem::SendAtWithPrompt */
+    esp_err_t SendAtCommandWithPrompt(const std::string& cmd, const std::string& payload, std::string& response,
+                                      uint32_t prompt_timeout_ms, uint32_t final_timeout_ms);
+
+    /** @brief 模组生命周期编号：每次停止或重建递增，业务据此判断易失配置（如 CNMI）是否需要重新下发 */
+    uint32_t ModemEpoch() const { return lifecycle_epoch_.load(std::memory_order_acquire); }
 
     /** @brief 发送 AT 命令并收集后续通知，直到完成标记出现、超时或底层失败 */
     esp_err_t SendAtCommandCollectUntil(const std::string& cmd, std::string& response, uint32_t timeout_ms,

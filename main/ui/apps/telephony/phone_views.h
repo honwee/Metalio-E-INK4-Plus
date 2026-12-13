@@ -132,6 +132,15 @@ void PhoneShellShowContacts();
 /** @brief 直接拨号并打开整屏通话页（不经拨号键盘）；推迟到下一轮 UI 执行，可在列表按钮事件里调用。 */
 void PhoneShellDial(const std::string& number);
 
+/** @brief 回到短信会话列表分栏；推迟到下一轮 UI 执行。 */
+void PhoneShellShowSmsList();
+
+/** @brief 打开短信会话（隐藏底部分栏）；address 为对方号码或名称，用于标题与回复。 */
+void PhoneShellShowSmsThread(const std::string& key, const std::string& address);
+
+/** @brief 打开写短信页；address 非空时预填收件人。 */
+void PhoneShellShowSmsCompose(const std::string& address);
+
 // 拨号键盘
 /** @brief 创建拨号键盘和通话状态控件。 */
 void DialpadViewCreate(const PhoneViewArea& area);
@@ -193,3 +202,43 @@ bool CallLogViewPage(int delta);
 
 /** @brief 释放通话记录页面状态。 */
 void CallLogViewDestroy();
+
+// 短信：会话列表
+/** @brief 创建短信会话列表。 */
+void SmsListViewCreate(const PhoneViewArea& area);
+
+/** @brief 会话或联系人快照变化时重建列表。 */
+void SmsListViewPoll();
+
+/** @brief 按指定方向翻动会话列表，返回是否消费按键。 */
+bool SmsListViewPage(int delta);
+
+/** @brief 释放会话列表状态。 */
+void SmsListViewDestroy();
+
+// 短信：会话详情（气泡）
+/** @brief 创建会话详情并请求后台载入；底部为回复与删除。 */
+void SmsThreadViewCreate(const PhoneViewArea& area, lv_coord_t footer_height, const std::string& key,
+                         const std::string& address);
+
+/** @brief 会话内容变化时重建气泡，新到短信标为已读。 */
+void SmsThreadViewPoll();
+
+/** @brief 按指定方向翻动会话，返回是否消费按键。 */
+bool SmsThreadViewPage(int delta);
+
+/** @brief 释放会话详情状态并关闭后台快照。 */
+void SmsThreadViewDestroy();
+
+// 短信：写短信
+/** @brief 创建写短信页；address 非空时预填收件人。 */
+void SmsComposeViewCreate(const PhoneViewArea& area, lv_coord_t footer_height, const std::string& address);
+
+/** @brief 关闭挂在屏幕上的键盘与确认浮层；仅在切页时调用。 */
+void SmsComposeViewCloseOverlay();
+
+/** @brief 释放写短信页状态。 */
+void SmsComposeViewDestroy();
+
+/** @brief 短信页显示用的对方名称：联系人姓名优先，否则格式化号码或原样的字母数字名称。 */
+std::string SmsDisplayName(const PhoneContactList& contacts, const std::string& address);
