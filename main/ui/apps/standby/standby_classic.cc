@@ -56,7 +56,10 @@ void StandbyClassic_ApplyWeatherUi() {
             lv_obj_add_flag(StandbyClassic_State().meta_split, LV_OBJ_FLAG_HIDDEN);
         }
         if (StandbyClassic_State().lunar_lbl != nullptr) {
-            lv_label_set_text(StandbyClassic_State().lunar_lbl, "");
+            // 农历不依赖天气：没有天气时照常显示
+            char sub[24];
+            WeatherView_FormatLunarOrWeekday(sub, sizeof(sub), snap.lunar);
+            lv_label_set_text(StandbyClassic_State().lunar_lbl, sub);
         }
         return;
     }

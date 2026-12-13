@@ -13,7 +13,7 @@
 
 enum class MuseBoardMode : uint8_t {
     Overview,  // 概览：每个分栏一张卡片，条目「▪ 标题｜一句话」
-    Section,   // 分栏：该栏所有条目，标题 + 一句话 + 正文前两行
+    Section,   // 分栏：该栏所有条目，标题 + 一句话 + 说明（detail，没有时取正文）前两行
     Detail,    // 详情：一条的完整正文
 };
 

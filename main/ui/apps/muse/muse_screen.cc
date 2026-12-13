@@ -89,6 +89,7 @@ struct MuseUi {
     lv_obj_t* keep_online = nullptr;   // 设置视图「保持在线」开关
     lv_obj_t* standby_brief = nullptr; // 设置视图「待机显示简报」开关
     lv_obj_t* orient_value = nullptr;  // 设置视图「简报方向」行右侧的标签
+    lv_obj_t* carousel_value = nullptr;  // 设置视图「待机轮播」行右侧的标签
     lv_coord_t status_bar_h = 0;
     lv_coord_t content_top = 0;        // 有标题行时内容区的起点
     lv_coord_t content_h = 0;          // 有标题行、不含底栏时的内容高度
@@ -129,6 +130,7 @@ static std::optional<PowerNeedHold> s_network_hold;
 static std::optional<PowerNeedHold> s_awake_hold;
 static bool s_power_paused = false;         // 系统正在待机（PauseApplications 到 ResumeApplications 之间）
 static std::string s_about_orient;          // 设置视图「简报方向」当前显示的文字
+static std::string s_about_carousel;        // 设置视图「待机轮播」当前显示的文字
 
 // 方向切换要重建页面：重建前把视图状态存在这里，Create() 里取回
 struct MuseRestore {
@@ -1069,6 +1071,31 @@ static void OnOrientClicked(lv_event_t*) {
     }
 }
 
+static std::string CarouselText(int minutes) {
+    if (minutes <= 0) {
+        return LangString_MUSE_BRIEF_CAROUSEL_OFF;
+    }
+    char text[48];
+    std::snprintf(text, sizeof(text), LangString_MUSE_BRIEF_CAROUSEL_FMT, minutes);
+    return text;
+}
+
+// 点一下换一档：关闭 → 2 → 5 → 10 → 15 分钟 → 关闭。下次进待机时生效。
+static void OnCarouselClicked(lv_event_t*) {
+    const int current = MuseCarouselMinutes();
+    constexpr size_t kCount = sizeof(kMuseCarouselOptions) / sizeof(kMuseCarouselOptions[0]);
+    size_t index = 0;
+    while (index < kCount && kMuseCarouselOptions[index] != current) {
+        ++index;
+    }
+    const int next = kMuseCarouselOptions[(index + 1) % kCount];
+    MuseSetCarouselMinutes(next);
+    if (s_ui.carousel_value != nullptr) {
+        s_about_carousel = CarouselText(next);
+        lv_label_set_text(s_ui.carousel_value, s_about_carousel.c_str());
+    }
+}
+
 static std::string AboutMuseName(const MuseServiceStatus& status) {
     return status.muse_name[0] != '\0' ? status.muse_name : status.vm_name[0] != '\0' ? status.vm_name : "-";
 }
@@ -1106,8 +1133,13 @@ static void BuildAbout() {
     lv_obj_t* orient_row = SettingsCreateListRow(brief_group, LangString_MUSE_BRIEF_ORIENT, s_about_orient.c_str(),
                                                  OnOrientClicked, 0, false);
     s_ui.orient_value = lv_obj_get_child(orient_row, 1);
+    s_about_carousel = CarouselText(MuseCarouselMinutes());
+    lv_obj_t* carousel_row = SettingsCreateListRow(brief_group, LangString_MUSE_BRIEF_CAROUSEL,
+                                                   s_about_carousel.c_str(), OnCarouselClicked, 0, false);
+    s_ui.carousel_value = lv_obj_get_child(carousel_row, 1);
     SettingsCreateSectionHint(brief, LangString_MUSE_STANDBY_BRIEF_HINT);
     SettingsCreateSectionHint(brief, LangString_MUSE_BRIEF_ORIENT_HINT);
+    SettingsCreateSectionHint(brief, LangString_MUSE_BRIEF_CAROUSEL_HINT);
 
     lv_obj_t* power = SettingsCreateSection(column);
     s_ui.keep_online = SettingsCreateToggle(SettingsCreateListGroup(power), LangString_MUSE_KEEP_ONLINE, OnKeepOnlineChanged);
@@ -1159,6 +1191,7 @@ static void ShowView(MuseView view) try {
     s_ui.keep_online = nullptr;
     s_ui.standby_brief = nullptr;
     s_ui.orient_value = nullptr;
+    s_ui.carousel_value = nullptr;
     s_ui.status = s_ui.title_status;
     lv_label_set_text(s_ui.title, ViewTitle(view));
     lv_label_set_text(s_ui.title_status, s_status_text.c_str());
@@ -1306,6 +1339,10 @@ static void Poll() try {
             if (s_ui.orient_value != nullptr && s_about_orient != OrientText(MuseBriefOrientPref())) {
                 s_about_orient = OrientText(MuseBriefOrientPref());
                 lv_label_set_text(s_ui.orient_value, s_about_orient.c_str());
+            }
+            if (s_ui.carousel_value != nullptr && s_about_carousel != CarouselText(MuseCarouselMinutes())) {
+                s_about_carousel = CarouselText(MuseCarouselMinutes());
+                lv_label_set_text(s_ui.carousel_value, s_about_carousel.c_str());
             }
             break;
         }

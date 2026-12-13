@@ -1,226 +1,394 @@
 #include <atomic>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <string>
+#include <esp_log.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <cJSON.h>
-#include <esp_log.h>
 #include "infra/tasks/task_create.h"
 #include "weather_cache.h"
-#include "assets/lang_config.h"
 #include "boards/common/board/board.h"
-#include "infra/network/endpoints/api_endpoints.h"
-#include "infra/network/http/api_http.h"
+#include "boards/common/storage/sd_access.h"
+#include "business/weather/lunar_calendar.h"
+#include "business/weather/open_meteo.h"
+#include "infra/storage/sd_paths.h"
 #include "infra/storage/settings.h"
+
+// 天气来源：Open-Meteo（免密钥）。位置只来自 Muse 的 ink.set_location 或 SD 上的 weather_location.txt，
+// 不做 IP 定位（设备走漫游卡时 IP 会被定位到别的国家）。没有位置就不显示天气。
+// 农历在本地算（lunar_calendar），与天气来源、网络都无关。
 
 static const char* TAG = "Weather";
 static constexpr int kHttpTimeoutMs = 15000;
-static constexpr const char* kWeatherNs = "weather";
-static WeatherSnap s_cache;
-static char s_cache_day[9] = {};
-static std::mutex s_cache_mutex;
+static constexpr size_t kResponseMaxBytes = 8 * 1024;
+static constexpr const char* kNs = "wx";                         // 新命名空间；出厂固件的 weather 缓存不再读取
+static constexpr int64_t kRefreshIntervalUs = 60LL * 60 * 1000000;   // 成功后一小时再取
+static constexpr int64_t kRetryIntervalUs = 10LL * 60 * 1000000;     // 失败后十分钟再试
+static constexpr int64_t kNoLocationRecheckUs = 30LL * 60 * 1000000; // 没有位置时隔半小时再看一次 SD 文件
+static constexpr int64_t kMaxAgeSeconds = 24 * 60 * 60;              // 超过一天的天气不再显示
+
+static std::mutex s_mutex;            // 保护下面这些状态
+static WeatherSnap s_cache;           // 天气部分（lunar 在快照时现算）
+static WeatherLocation s_location;
+static bool s_location_loaded = false;  // 已从 NVS 读过位置
+static bool s_location_dirty = false;   // 内存里的位置还没落盘
+static int64_t s_fetched_us = 0;        // 本次开机最近一次成功的单调时间；0 = 没有
+static int64_t s_attempt_us = 0;        // 最近一次尝试（含读 SD）的单调时间
+static WeatherStatus s_status;
+
 static std::mutex s_fetch_mutex;
-static std::atomic<bool> s_refresh_requested{false};
+static std::atomic<bool> s_task_running{false};
+static std::atomic<bool> s_again{false};
+static std::atomic<bool> s_force{false};
 static void (*s_refresh_completed)() = nullptr;
 
-
-
-static void WeatherStoreCache(const WeatherSnap& snap, const char* day) {
-    std::lock_guard<std::mutex> lock(s_cache_mutex);
-    s_cache = snap;
-    strlcpy(s_cache_day, day != nullptr ? day : "", sizeof(s_cache_day));
+static int64_t NowEpoch() {
+    const time_t now = time(nullptr);
+    return now >= 1577836800 ? static_cast<int64_t>(now) : 0;  // 2020 年之前视为未对时
 }
 
-static bool WeatherLoadNvs(WeatherSnap& out, char* day_out, size_t day_len) {
-    out = WeatherSnap{};
-    if (day_out != nullptr && day_len > 0) {
-        day_out[0] = '\0';
-    }
-    Settings settings(kWeatherNs, false);
-    const std::string day = settings.GetString("day");
-    if (day.size() != 8) {
-        return false;
-    }
-    if (day_out != nullptr && day_len > 0) {
-        strlcpy(day_out, day.c_str(), day_len);
-    }
-    const std::string text = settings.GetString("text");
-    const std::string icon = settings.GetString("icon");
-    const std::string lunar = settings.GetString("lunar");
-    strlcpy(out.text, text.c_str(), sizeof(out.text));
-    strlcpy(out.icon_code, icon.c_str(), sizeof(out.icon_code));
-    strlcpy(out.lunar, lunar.c_str(), sizeof(out.lunar));
-    out.has_temp = settings.GetBool("ht", false);
-    out.temp = settings.GetInt("temp", 0);
-    out.valid = (out.text[0] != '\0') || out.has_temp;
-    if (out.valid && !settings.GetBool("lunar_ok", false)) {
-        return false;
-    }
-    return out.valid;
+static void FormatCoord(double value, char* out, size_t capacity) {
+    std::snprintf(out, capacity, "%.5f", value);
 }
 
-static void WeatherSaveNvs(const WeatherSnap& snap, const char* day) {
-    if (day == nullptr || day[0] == '\0' || !snap.valid) {
+// ---- NVS（内部 RAM 栈的后台任务里调用） ---------------------------------------------
+
+static void LoadLocationLocked(Settings& settings) {
+    const std::string city = settings.GetString("city");
+    const std::string lat = settings.GetString("lat");
+    const std::string lon = settings.GetString("lon");
+    s_location = {};
+    if (city.empty() || lat.empty() || lon.empty()) {
         return;
     }
-    Settings settings(kWeatherNs, true);
-    settings.SetString("day", day);
-    settings.SetString("text", snap.text);
-    settings.SetString("icon", snap.icon_code);
-    settings.SetString("lunar", snap.lunar);
-    settings.SetInt("temp", snap.temp);
-    settings.SetBool("ht", snap.has_temp);
-    settings.SetBool("lunar_ok", true);
-    if (!settings.Commit()) {
-        ESP_LOGW(TAG, "operation=save_weather_cache result=storage_error; RAM retained");
+    const double latitude = std::strtod(lat.c_str(), nullptr);
+    const double longitude = std::strtod(lon.c_str(), nullptr);
+    if (!WeatherLocationValid(city, latitude, longitude) || city.size() >= sizeof(s_location.city)) {
+        return;
+    }
+    s_location.valid = true;
+    strlcpy(s_location.city, city.c_str(), sizeof(s_location.city));
+    s_location.latitude = latitude;
+    s_location.longitude = longitude;
+}
+
+static bool SameLocation(const WeatherLocation& a, double latitude, double longitude) {
+    return a.valid && std::fabs(a.latitude - latitude) < 1e-4 && std::fabs(a.longitude - longitude) < 1e-4;
+}
+
+// 上次存下的天气（同一位置、一天以内）读回内存：开机后不联网也能显示
+static void LoadSnapshotLocked(Settings& settings) {
+    const std::string lat = settings.GetString("s_lat");
+    const std::string lon = settings.GetString("s_lon");
+    const int64_t at = settings.GetInt("s_at", 0);
+    const int64_t now = NowEpoch();
+    if (lat.empty() || lon.empty() || at <= 0 ||
+        !SameLocation(s_location, std::strtod(lat.c_str(), nullptr), std::strtod(lon.c_str(), nullptr)) ||
+        (now != 0 && (now - at > kMaxAgeSeconds || now < at))) {
+        return;
+    }
+    WeatherSnap snap;
+    const std::string icon = settings.GetString("s_icon");
+    strlcpy(snap.icon_code, icon.c_str(), sizeof(snap.icon_code));
+    if (const WeatherPhenom* phenom = WeatherFindPhenom(snap.icon_code)) {
+        strlcpy(snap.text, phenom->zh, sizeof(snap.text));
+    }
+    snap.has_temp = true;
+    snap.temp = settings.GetInt("s_temp", 0);
+    snap.humidity = settings.GetInt("s_hum", -1);
+    snap.has_range = settings.GetBool("s_hr", false);
+    snap.temp_max = settings.GetInt("s_tmax", 0);
+    snap.temp_min = settings.GetInt("s_tmin", 0);
+    snap.fetched_at = at;
+    snap.valid = true;
+    s_cache = snap;
+    ESP_LOGI(TAG, "operation=load_snapshot age_s=%ld", static_cast<long>(now ? now - at : -1));
+}
+
+static void SaveLocation(const WeatherLocation& location, const char* file_line) {
+    Settings settings(kNs, true);
+    char lat[24];
+    char lon[24];
+    FormatCoord(location.latitude, lat, sizeof(lat));
+    FormatCoord(location.longitude, lon, sizeof(lon));
+    bool ok = settings.SetString("city", location.city) && settings.SetString("lat", lat) && settings.SetString("lon", lon);
+    if (file_line != nullptr) {
+        ok = settings.SetString("loc_file", file_line) && ok;
+    }
+    if (!ok || !settings.Commit()) {
+        ESP_LOGW(TAG, "operation=save_location result=storage_error; RAM retained");
     }
 }
 
-static bool WeatherParseJson(const std::string& body, WeatherSnap& out, std::string& err) {
-    out = WeatherSnap{};
-    cJSON* root = cJSON_Parse(body.c_str());
-    if (root == nullptr) {
-        err = LangString_STANDBY_PARSE_FAIL;
-        return false;
+static void SaveSnapshot(const WeatherSnap& snap, const WeatherLocation& location) {
+    Settings settings(kNs, true);
+    char lat[24];
+    char lon[24];
+    FormatCoord(location.latitude, lat, sizeof(lat));
+    FormatCoord(location.longitude, lon, sizeof(lon));
+    const bool ok = settings.SetString("s_lat", lat) && settings.SetString("s_lon", lon) &&
+                    settings.SetInt("s_at", static_cast<int32_t>(snap.fetched_at)) &&
+                    settings.SetString("s_icon", snap.icon_code) && settings.SetInt("s_temp", snap.temp) &&
+                    settings.SetInt("s_hum", snap.humidity) && settings.SetBool("s_hr", snap.has_range) &&
+                    settings.SetInt("s_tmax", snap.temp_max) && settings.SetInt("s_tmin", snap.temp_min);
+    if (!ok || !settings.Commit()) {
+        ESP_LOGW(TAG, "operation=save_snapshot result=storage_error; RAM retained");
     }
-    cJSON* code = cJSON_GetObjectItemCaseSensitive(root, "code");
-    if (!cJSON_IsNumber(code) || code->valueint != 0) {
-        cJSON* msg = cJSON_GetObjectItemCaseSensitive(root, "msg");
-        err = (cJSON_IsString(msg) && msg->valuestring != nullptr) ? msg->valuestring : LangString_STANDBY_WEATHER_FAIL;
-        cJSON_Delete(root);
-        return false;
-    }
-    cJSON* data = cJSON_GetObjectItemCaseSensitive(root, "data");
-    if (!cJSON_IsObject(data)) {
-        err = LangString_STANDBY_NO_DATA;
-        cJSON_Delete(root);
-        return false;
-    }
-
-    cJSON* text = cJSON_GetObjectItemCaseSensitive(data, "text");
-    if (cJSON_IsString(text) && text->valuestring != nullptr) {
-        strlcpy(out.text, text->valuestring, sizeof(out.text));
-    }
-
-    cJSON* lunar = cJSON_GetObjectItemCaseSensitive(data, "lunar");
-    if (cJSON_IsString(lunar) && lunar->valuestring != nullptr) {
-        strlcpy(out.lunar, lunar->valuestring, sizeof(out.lunar));
-    }
-
-    cJSON* temp = cJSON_GetObjectItemCaseSensitive(data, "temp");
-    if (cJSON_IsNumber(temp)) {
-        out.temp = temp->valueint;
-        out.has_temp = true;
-    }
-
-    char num_buf[8] = {};
-    const char* api_code = nullptr;
-    cJSON* phen = cJSON_GetObjectItemCaseSensitive(data, "phenomena");
-    if (phen == nullptr) {
-        phen = cJSON_GetObjectItemCaseSensitive(data, "phenomenon");
-    }
-    if (cJSON_IsString(phen) && phen->valuestring != nullptr) {
-        api_code = phen->valuestring;
-    } else if (cJSON_IsNumber(phen)) {
-        WeatherFormatCode(num_buf, sizeof(num_buf), phen->valueint);
-        api_code = num_buf;
-    }
-    if (WeatherCodeKnown(api_code)) {
-        strlcpy(out.icon_code, api_code, sizeof(out.icon_code));
-    } else if (const char* mapped = WeatherMapTextToCode(out.text)) {
-        strlcpy(out.icon_code, mapped, sizeof(out.icon_code));
-    }
-
-    out.valid = (out.text[0] != '\0') || out.has_temp;
-    cJSON_Delete(root);
-    if (!out.valid) {
-        err = LangString_STANDBY_NO_WEATHER;
-        return false;
-    }
-    return true;
 }
 
-static bool WeatherHttpGet(std::string& body_out, std::string& err_out) {
-    body_out.clear();
+// SD 上的 weather_location.txt：内容与上次采用的不同时才采用（之后 Muse 设置的位置不会被旧文件覆盖）
+static void AdoptSdLocationFile() {
+    std::string line;
+    {
+        SdAccessTransaction access;
+        if (!access) {
+            return;
+        }
+        std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(SD_PATH_WEATHER_LOCATION, "rb"), std::fclose);
+        if (!file) {
+            return;
+        }
+        char buffer[160];
+        const size_t n = std::fread(buffer, 1, sizeof(buffer) - 1, file.get());
+        buffer[n] = '\0';
+        line.assign(buffer, n);
+    }
+    const size_t newline = line.find_first_of("\r\n");
+    if (newline != std::string::npos) {
+        line.resize(newline);
+    }
+    if (line.empty()) {
+        return;
+    }
+    std::string adopted;
+    {
+        Settings settings(kNs, false);
+        adopted = settings.GetString("loc_file");
+    }
+    if (adopted == line) {
+        return;
+    }
+    WeatherLocationText parsed;
+    if (!WeatherParseLocationLine(line, parsed) || parsed.city.size() >= sizeof(WeatherLocation::city)) {
+        ESP_LOGW(TAG, "operation=sd_location result=invalid bytes=%u", static_cast<unsigned>(line.size()));
+        return;
+    }
+    WeatherLocation location;
+    location.valid = true;
+    strlcpy(location.city, parsed.city.c_str(), sizeof(location.city));
+    location.latitude = parsed.latitude;
+    location.longitude = parsed.longitude;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (!SameLocation(s_location, location.latitude, location.longitude)) {
+            s_cache = {};
+            s_fetched_us = 0;
+        }
+        s_location = location;
+        s_location_dirty = false;
+    }
+    SaveLocation(location, line.c_str());
+    ESP_LOGI(TAG, "operation=sd_location result=adopted");
+}
+
+// ---- HTTP -------------------------------------------------------------------------
+
+static bool FetchOpenMeteo(const WeatherLocation& location, OpenMeteoNow& now, int& http_status, const char*& error) {
+    http_status = 0;
+    char url[256];
+    if (!OpenMeteoBuildUrl(location.latitude, location.longitude, url, sizeof(url))) {
+        error = "bad location";
+        return false;
+    }
     auto network = Board::GetInstance().GetNetwork();
     if (network == nullptr) {
-        err_out = LangString_STANDBY_NO_NETWORK;
+        error = "no network";
         return false;
     }
     auto http = network->CreateHttp(0);
     if (http == nullptr) {
-        err_out = LangString_STANDBY_CONN_FAIL;
-        return false;
-    }
-    const std::string url = ApiWeatherLatestUrl();
-    if (url.empty()) {
-        err_out = "weather api not configured";
-        ESP_LOGI(TAG, "skip weather: cloud endpoints blank");
+        error = "http unavailable";
         return false;
     }
     http->SetTimeout(kHttpTimeoutMs);
-    ApiApplyCommonHeaders(http);
+    // 第三方接口：不带设备的公共请求头（里面有设备标识）
     if (!http->Open("GET", url)) {
-        err_out = LangString_STANDBY_REQUEST_FAIL;
+        error = "connect failed";
         return false;
     }
-    const int status = http->GetStatusCode();
-    body_out = http->ReadAll();
+    http_status = http->GetStatusCode();
+    std::string body = http->ReadAll();
     http->Close();
-    if (status < 200 || status >= 300) {
-        err_out = LangString_STANDBY_REQUEST_FAIL;
+    if (http_status < 200 || http_status >= 300) {
+        error = "http status";
+        return false;
+    }
+    if (body.empty() || body.size() > kResponseMaxBytes) {
+        error = "bad body size";
+        return false;
+    }
+    if (!OpenMeteoParse(body.c_str(), body.size(), now)) {
+        error = "parse failed";
         return false;
     }
     return true;
 }
 
-bool WeatherCacheIsToday() {
-    char today[9];
-    if (!WeatherFormatToday(today, sizeof(today))) {
+// ---- 对外接口 ---------------------------------------------------------------------
+
+static bool NeedsWorkLocked(int64_t now_us) {
+    if (!s_location_loaded || s_location_dirty || s_force.load()) {
+        return true;
+    }
+    if (!s_location.valid) {
+        return s_attempt_us == 0 || now_us - s_attempt_us >= kNoLocationRecheckUs;
+    }
+    if (s_fetched_us != 0 && now_us - s_fetched_us < kRefreshIntervalUs) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(s_cache_mutex);
-    return s_cache.valid && std::strcmp(s_cache_day, today) == 0;
+    return s_attempt_us == 0 || now_us - s_attempt_us >= kRetryIntervalUs;
+}
+
+bool WeatherCacheIsToday() {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return !NeedsWorkLocked(esp_timer_get_time());
+}
+
+bool WeatherLunarToday(char* out, size_t capacity) {
+    if (out == nullptr || capacity == 0) {
+        return false;
+    }
+    out[0] = '\0';
+    const time_t now = time(nullptr);
+    struct tm local = {};
+    if (now < 1577836800 || localtime_r(&now, &local) == nullptr) {
+        return false;
+    }
+    return LunarFormatDate(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, out, capacity);
 }
 
 WeatherSnap WeatherCacheSnapshot() {
-    std::lock_guard<std::mutex> lock(s_cache_mutex);
-    return s_cache;
+    WeatherSnap snap;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        snap = s_location.valid ? s_cache : WeatherSnap{};
+    }
+    const int64_t now = NowEpoch();
+    if (snap.valid && snap.fetched_at != 0 && now != 0 && now - snap.fetched_at > kMaxAgeSeconds) {
+        snap = WeatherSnap{};  // 太旧：不显示
+    }
+    WeatherLunarToday(snap.lunar, sizeof(snap.lunar));
+    return snap;
 }
 
 void WeatherEnsureCached() {
     std::lock_guard<std::mutex> request(s_fetch_mutex);
-    if (WeatherCacheIsToday()) {
-        return;
+    const bool force = s_force.exchange(false);
+    bool load = false;
+    WeatherLocation dirty;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        load = !s_location_loaded;
+        if (s_location_dirty) {
+            dirty = s_location;
+            s_location_dirty = false;
+        }
     }
-    char today[9];
-    if (!WeatherFormatToday(today, sizeof(today))) {
-        return;
+    if (load) {
+        Settings settings(kNs, false);
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (!s_location_loaded) {
+            // 加载期间有人设了位置：以内存里的新值为准
+            if (!dirty.valid && !s_location_dirty) {
+                LoadLocationLocked(settings);
+            }
+            if (s_location.valid && !s_cache.valid) {
+                LoadSnapshotLocked(settings);
+            }
+            s_location_loaded = true;
+        }
     }
-    WeatherSnap snapshot;
-    char saved_day[9] = {};
-    if (WeatherLoadNvs(snapshot, saved_day, sizeof(saved_day)) && !std::strcmp(saved_day, today)) {
-        WeatherStoreCache(snapshot, today);
+    if (dirty.valid) {
+        SaveLocation(dirty, nullptr);
+    }
+    AdoptSdLocationFile();
+
+    WeatherLocation location;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        const int64_t now_us = esp_timer_get_time();
+        if (!force && !NeedsWorkLocked(now_us)) {
+            return;
+        }
+        location = s_location;
+        s_attempt_us = now_us;
+    }
+    if (!location.valid) {
+        ESP_LOGI(TAG, "operation=refresh result=no_location");
         return;
     }
     if (!Board::GetInstance().IsNetworkReady()) {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        strlcpy(s_status.last_error, "network not ready", sizeof(s_status.last_error));
+        s_attempt_us = 0;  // 没联网不算一次尝试：联网后的下一次调用立即取
         return;
     }
-    std::string body, error;
-    if (!WeatherHttpGet(body, error)) {
-        ESP_LOGW(TAG, "operation=refresh stage=http result=failed; cache retained");
-        return;
+    OpenMeteoNow now;
+    int http_status = 0;
+    const char* error = nullptr;
+    const int64_t started = esp_timer_get_time();
+    bool ok = false;
+    try {
+        ok = FetchOpenMeteo(location, now, http_status, error);
+    } catch (const std::bad_alloc&) {
+        error = "no memory";
     }
-    if (!WeatherParseJson(body, snapshot, error)) {
-        ESP_LOGE(TAG, "operation=refresh stage=response result=invalid; cache retained");
-        return;
+    WeatherSnap snap;
+    if (ok) {
+        const char* code = OpenMeteoPhenomCode(now.code);
+        if (code != nullptr) {
+            strlcpy(snap.icon_code, code, sizeof(snap.icon_code));
+            if (const WeatherPhenom* phenom = WeatherFindPhenom(code)) {
+                strlcpy(snap.text, phenom->zh, sizeof(snap.text));
+            }
+        }
+        snap.has_temp = true;
+        snap.temp = now.temp;
+        snap.humidity = now.humidity;
+        snap.has_range = now.has_range;
+        snap.temp_max = now.temp_max;
+        snap.temp_min = now.temp_min;
+        snap.fetched_at = NowEpoch();
+        snap.valid = true;
     }
-    WeatherSaveNvs(snapshot, today);
-    WeatherStoreCache(snapshot, today);
+    bool still_current = false;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        ++s_status.attempts;
+        s_status.last_attempt = NowEpoch();
+        s_status.last_http = http_status;
+        strlcpy(s_status.last_error, ok ? "" : (error ? error : "failed"), sizeof(s_status.last_error));
+        // 取数据期间位置被改了：这次结果作废
+        still_current = SameLocation(s_location, location.latitude, location.longitude);
+        if (ok && still_current) {
+            ++s_status.successes;
+            s_cache = snap;
+            s_fetched_us = esp_timer_get_time();
+        }
+    }
+    ESP_LOGI(TAG, "operation=refresh source=open_meteo ok=%d http=%d wmo=%d temp=%d ms=%d%s%s", ok, http_status,
+             now.code, now.temp, static_cast<int>((esp_timer_get_time() - started) / 1000), ok ? "" : " error=",
+             ok ? "" : (error ? error : "failed"));
+    if (ok && still_current) {
+        SaveSnapshot(snap, location);
+    }
 }
 
 void WeatherFormatCode(char* out, size_t out_len, int n) {
@@ -253,29 +421,91 @@ bool WeatherFormatToday(char* out, size_t out_len) {
 }
 
 static void WeatherRefreshTask(void*) {
+    do {
+        s_again.store(false);
+        try {
+            WeatherEnsureCached();
+        } catch (const std::bad_alloc&) {
+            ESP_LOGW(TAG, "operation=weather_refresh stage=fetch result=no_memory");
+        }
+    } while (s_again.exchange(false));
     const auto completed = s_refresh_completed;
-    try {
-        WeatherEnsureCached();
-    } catch (const std::bad_alloc&) {
-        ESP_LOGW(TAG, "operation=weather_refresh stage=fetch result=no_memory");
-    }
-    s_refresh_requested.store(false, std::memory_order_release);
+    s_task_running.store(false, std::memory_order_release);
     if (completed != nullptr) {
         completed();
     }
     vTaskDelete(nullptr);
 }
 
-bool WeatherRequestEnsure(void (*completed)()) {
-    if (WeatherCacheIsToday() || s_refresh_requested.exchange(true, std::memory_order_acq_rel)) {
+static bool StartRefreshTask(void (*completed)()) {
+    if (completed != nullptr) {
+        s_refresh_completed = completed;
+    }
+    if (s_task_running.exchange(true, std::memory_order_acq_rel)) {
+        s_again.store(true);  // 正在跑：跑完再来一轮
         return true;
     }
-    s_refresh_completed = completed;
-    if (FirmwareCreateTask(WeatherRefreshTask, "weather_refresh", 10 * 1024, nullptr,
-                                tskIDLE_PRIORITY + 2, nullptr, 0, 0) != pdPASS) {
-        s_refresh_requested.store(false, std::memory_order_release);
+    // 内部 RAM 栈：要读写 NVS、做 TLS 握手
+    if (FirmwareCreateTask(WeatherRefreshTask, "weather_refresh", 10 * 1024, nullptr, tskIDLE_PRIORITY + 2, nullptr, 0,
+                           0) != pdPASS) {
+        s_task_running.store(false, std::memory_order_release);
         ESP_LOGW(TAG, "operation=weather_refresh stage=create_task result=no_memory");
         return false;
     }
     return true;
+}
+
+bool WeatherRequestEnsure(void (*completed)()) {
+    if (WeatherCacheIsToday()) {
+        return true;
+    }
+    {
+        // 位置已读出、网络没起来：不必起任务（联网后的下一次调用再取）
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (s_location_loaded && !s_location_dirty && !s_force.load() && s_location.valid &&
+            !Board::GetInstance().IsNetworkReady()) {
+            return true;
+        }
+    }
+    return StartRefreshTask(completed);
+}
+
+bool WeatherRequestRefresh() {
+    s_force.store(true);
+    return StartRefreshTask(nullptr);
+}
+
+WeatherLocation WeatherGetLocation() {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return s_location;
+}
+
+bool WeatherSetLocation(const char* city, double latitude, double longitude) {
+    if (city == nullptr || !WeatherLocationValid(city, latitude, longitude) ||
+        std::strlen(city) >= sizeof(WeatherLocation::city)) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (!SameLocation(s_location, latitude, longitude)) {
+            s_cache = {};  // 旧位置的天气不再显示
+            s_fetched_us = 0;
+        }
+        s_location.valid = true;
+        strlcpy(s_location.city, city, sizeof(s_location.city));
+        s_location.latitude = latitude;
+        s_location.longitude = longitude;
+        s_location_dirty = true;
+    }
+    ESP_LOGI(TAG, "operation=set_location city_bytes=%u", static_cast<unsigned>(std::strlen(city)));
+    WeatherRequestRefresh();
+    return true;
+}
+
+WeatherStatus WeatherGetStatus() {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    WeatherStatus status = s_status;
+    status.location = s_location;
+    status.busy = s_task_running.load();
+    return status;
 }

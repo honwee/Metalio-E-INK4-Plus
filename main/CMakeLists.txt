@@ -405,6 +405,7 @@ idf_component_register(
         "ui/common/drawing/font/ttf_convert.cc"
         "ui/common/drawing/font/ttf_face.cc"
         "ui/common/drawing/font/ttf_runtime.cc"
+        "ui/common/drawing/font/muse_fonts.cc"
         "ui/common/drawing/font/font_misans_regular_160_2.c"
         "ui/common/drawing/font/font_awesome_30_1.c"
         "infra/image/image_decode.cc"

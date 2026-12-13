@@ -174,7 +174,7 @@ void HomeHero_ApplyWeatherUi() {
     if (HomeHero_State().kind == HeroKind::Slash) {
         if (HomeHero_State().lunar_lbl != nullptr) {
             char lunar[24] = {};
-            if (weather_ok && std::strcmp(LangCode, "zh-CN") == 0) {
+            if (std::strcmp(LangCode, "zh-CN") == 0) {
                 WeatherView_FormatLunarOrWeekday(lunar, sizeof(lunar), snap.lunar);
             }
             if (std::strcmp(lunar, HomeHero_State().last_lunar) != 0) {
@@ -209,7 +209,10 @@ void HomeHero_ApplyWeatherUi() {
             lv_obj_add_flag(HomeHero_State().meta_split, LV_OBJ_FLAG_HIDDEN);
         }
         if (HomeHero_State().lunar_lbl != nullptr) {
-            lv_label_set_text(HomeHero_State().lunar_lbl, "");
+            // 农历不依赖天气：没有天气时照常显示
+            char sub[24];
+            WeatherView_FormatLunarOrWeekday(sub, sizeof(sub), snap.lunar);
+            lv_label_set_text(HomeHero_State().lunar_lbl, sub);
         }
         return;
     }

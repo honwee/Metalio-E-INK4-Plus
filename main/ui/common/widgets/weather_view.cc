@@ -24,6 +24,8 @@ bool WeatherView_Copy(WeatherUiView* out) {
     }
     *out = WeatherUiView{};
     const WeatherSnap snap = WeatherCacheSnapshot();
+    // 农历在本地算，没有天气（没设位置、数据过期）时也照常给出
+    strlcpy(out->lunar, snap.lunar, sizeof(out->lunar));
     if (!snap.valid) {
         return false;
     }

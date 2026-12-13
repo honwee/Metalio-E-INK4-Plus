@@ -39,10 +39,42 @@ public:
     static bool UsesWallpaper();
 
     /**
-     * @brief 「Muse 简报」待机样式：内存里有更新的一期时重画待机画面；须在 LVGL 线程调用。
-     * @return 重画了返回 true；之后等 IsPaintReady() 再 EnterEpdSleep() 上墨。面板唤醒与 flush 解冻由调用方负责。
+     * @brief 「Muse 简报」待机轮播下次换页的时刻（esp_timer 微秒）；0 = 不轮播（关闭、只有一页、
+     *        没进简报待机或预渲染失败）。任意任务可调。
      */
-    static bool RefreshMuseBrief();
+    static int64_t MuseCarouselDueUs();
+
+    /**
+     * @brief 待机期间换到下一页：在 LVGL 线程把预渲染好的下一页位图写进帧缓冲并上墨，等物理刷新完成。
+     *        不重排版、不读 SD、不联网；调用方须已恢复面板电源轨（power_hw_standby_rails_restore）。
+     *        无论成败都把下次换页顺延一个间隔。不能在 LVGL 线程调用（会排队并等待它）。
+     * @return 换页并刷新成功返回 true
+     */
+    static bool MuseCarouselStep();
+
+    /** @brief 这次不换页，把下次换页顺延一个间隔（面板电源轨没恢复时用）。任意任务可调。 */
+    static void MuseCarouselPostpone();
+
+    struct MusePreviewInfo {
+        bool ok = false;
+        int page = 0;
+        int pages = 0;
+        int orient = 0;
+        bool ttf = false;          // 用上了 SD 大字体
+        unsigned frame_bytes = 0;  // 预渲染位图压缩后的字节数
+        bool roundtrip = false;    // 压缩再解压与帧缓冲逐字节一致
+        unsigned render_ms = 0;
+    };
+
+    /**
+     * @brief 调试：不进待机，把待机简报的某一页按指定方向画到屏上（与待机同一套版式与预渲染压缩），
+     *        点屏幕或调用 MusePreviewClose() 关闭。须在 LVGL 线程调用。
+     * @param orient -1 = 按「简报方向」设置；0 竖屏；1 横屏；2 横屏反向
+     */
+    static MusePreviewInfo MusePreview(int page, int orient);
+
+    /** @brief 关闭调试预览并恢复原页面与方向；没有预览时为空操作。须在 LVGL 线程调用。 */
+    static void MusePreviewClose();
 
     /** @brief LVGL flush 末包完成时调用（供 epdiy flush_cb） */
     static void NotifyFlushCompleted();

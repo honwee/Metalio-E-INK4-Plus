@@ -22,6 +22,7 @@
 #include "business/muse/muse_briefs.h"
 #include "business/muse/muse_inbox.h"
 #include "business/muse/muse_store.h"
+#include "business/weather/weather_cache.h"
 #include "infra/storage/settings.h"
 #include "infra/tasks/task_create.h"
 #include "muse_link.h"
@@ -42,63 +43,64 @@ static constexpr int64_t kNetworkKickMinIntervalUs = 15LL * 1000000;  // 联网�
 static const char kGuide[] =
     "# Metalio E-Ink4 Plus\n"
     "\n"
-    "A pocket e-ink reader on the user's desk. 4.7-inch black-and-white e-paper, about 680x1212 px "
-    "(portrait or landscape). Slow refresh, no color, no images. It keeps the last page without power and "
-    "shows the latest briefing on its standby screen. The user reads it at a glance, like a newspaper page.\n"
+    "A 4.7-inch black-and-white e-ink screen standing on the user's desk, always on (it keeps the image "
+    "without power). Its standby screen is a newspaper-style desk brief made from your latest ink.brief, "
+    "turning to the next page every few minutes; the user reads it at a glance from across the desk. Slow "
+    "refresh, no color, no images.\n"
     "\n"
     "## Commands\n"
-    "- `ink.brief`: a structured briefing, laid out as a newspaper-style board: each section is a bordered "
-    "card, each item one line \"title | summary\"; the user taps an item to read its body. USE THIS for every "
-    "periodic digest (定时简报、聚合简报、日报、情报摘要). Latest 12 kept.\n"
-    "- `ink.push`: one plain-text message (latest 30 kept). For ordinary notes and reminders (普通消息、提醒), "
-    "not for digests.\n"
-    "- `ink.status`: battery, whether the Muse page is in the foreground, unread count.\n"
+    "- `ink.brief`: a structured briefing. USE THIS for every periodic digest (定时简报、聚合简报、日报、情报摘要). "
+    "Latest 12 kept.\n"
+    "- `ink.push`: one plain-text message (latest 30 kept), for notes and reminders, not digests.\n"
+    "- `ink.status`: battery, whether the Muse page is open, unread count.\n"
+    "- `ink.set_location`: the city for the weather shown on the screen. When the user tells you where "
+    "they are (我在 XX), look up that city's latitude and longitude and call it once.\n"
+    "\n"
+    "## How the desk screen lays out a brief\n"
+    "- Each page: one headline plus up to 4 smaller items, about 5 items per page.\n"
+    "- The FIRST item of each section becomes a headline (big bold \"title，summary\", about 26 Chinese "
+    "characters fit, then 2-4 lines of body). The other items follow in order as smaller items: title on "
+    "one line (about 13 Chinese characters fit), then `detail` in two lines.\n"
     "\n"
     "## ink.brief fields\n"
-    "- `title`: name of the briefing, at most 12 Chinese characters, e.g. \"聚合简报\". No date in it.\n"
-    "- `issue` (optional): issue or time label, e.g. \"12-12 23:58\".\n"
-    "- `sections`: 1 to 8 sections, each {\"name\": 2-4 Chinese characters, \"items\": 1 to 12 items}. At most "
-    "40 items in total. Most important section first.\n"
-    "- item `title`: REQUIRED. A short headline, at most 20 Chinese characters (标题不超过 20 个汉字; hard "
-    "limit 40 characters). A phrase, not a full sentence; no trailing punctuation.\n"
-    "- item `summary` (optional): ONE short sentence, at most 24 Chinese characters (一句话不超过 24 个汉字; "
-    "hard limit 48). Shown after the title on the board. Do not repeat the title.\n"
-    "- item `body` (optional): the full text, shown when the user opens the item. Paragraphs separated by "
-    "\"\\n\".\n"
-    "- item `sources` (optional): short tags such as [\"X\",\"LD\"]. Do not write [X] inside the text.\n"
-    "- `note` (optional): one closing line, at most 40 Chinese characters.\n"
-    "- The whole params JSON: at most 24576 bytes. A rejected call says which field is over its limit: "
-    "shorten it and call again.\n"
+    "- `title`: briefing name, at most 12 Chinese characters, no date. `issue` (optional): e.g. \"12-12 23:58\".\n"
+    "- `sections`: 1-8, each {\"name\": 2-4 Chinese characters, \"items\": 1-12}; at most 40 items. Most "
+    "important section first; put its strongest item first.\n"
+    "- item `title` (required): a short phrase, at most 20 Chinese characters (hard limit 40), no trailing "
+    "punctuation.\n"
+    "- item `summary`: one short clause completing the headline, at most 24 Chinese characters (hard limit "
+    "60). Do not repeat the title.\n"
+    "- item `detail`: shown under a smaller item. 30-50 Chinese characters (hard limit 60), one or two "
+    "sentences, must carry the key fact (number, name, what changed), must not repeat the title. Always "
+    "fill it.\n"
+    "- item `body`: full text, shown when the user opens the item. Paragraphs separated by \"\\n\".\n"
+    "- item `sources`: short tags like [\"X\",\"LD\"]. Do not write [X] in the text. `note`: one closing line.\n"
+    "- Whole params at most 24576 bytes. A rejected call names the field over its limit: shorten it and "
+    "resend.\n"
     "\n"
-    "Example:\n"
-    "{\"title\":\"聚合简报\",\"issue\":\"12-12 23:58\",\"sections\":[{\"name\":\"主线\",\"items\":[{\"title\":"
-    "\"OpenAI 营收吃紧\",\"summary\":\"GPT-6.3 Astra 被推出来救场\",\"body\":\"转述《华尔街日报》称……\","
-    "\"sources\":[\"X\"]}]},{\"name\":\"社区\",\"items\":[{\"title\":\"联发科路由器认证绕过漏洞\",\"summary\":"
-    "\"有这类设备的值得查一下\",\"sources\":[\"LD\"]}]}]}\n"
+    "`detail` for the title \"联发科路由器认证绕过漏洞\":\n"
+    "- Good: \"联发科方案的 Wi-Fi 路由器可绕过登录认证直接进后台，有这类设备的尽快查固件更新。\"\n"
+    "- Bad: \"联发科路由器出现认证绕过漏洞，值得关注。\" (repeats the title, no fact)\n"
+    "\n"
+    "Example item: {\"title\":\"OpenAI 营收吃紧\",\"summary\":\"GPT-6.3 Astra 被推出来救场\",\"detail\":"
+    "\"WSJ 转述：11 月企业营收比目标低 42%，大客户在上一代的花费少了约 95%。\",\"body\":\"转述《华尔街日报》"
+    "称……\",\"sources\":[\"X\"]}\n"
     "\n"
     "## Writing for this screen\n"
-    "- Everything is PLAIN TEXT (纯文本). No Markdown: no #, *, **, backticks, tables, links or HTML; they "
-    "are shown literally.\n"
-    "- `ink.push`: `text` at most about 1500 Chinese characters (hard limit 8192 UTF-8 bytes), `title` at "
-    "most 20 Chinese characters, `source` a short origin name. Short paragraphs separated by a blank line.\n"
-    "- Emoji and rare symbols may not render (the font covers CJK and Latin). Avoid them.\n"
-    "- Write in the user's language, usually Simplified Chinese.\n"
+    "- PLAIN TEXT only (纯文本): no Markdown, no #, *, backticks, tables, links or HTML.\n"
+    "- Emoji and rare symbols may not render. Write in the user's language, usually Simplified Chinese.\n"
+    "- `ink.push`: `text` at most about 1500 Chinese characters (hard limit 8192 bytes), `title` at most 20.\n"
     "\n"
     "## Etiquette\n"
-    "- Do not push often (不要频繁推送). About once an hour at most for scheduled briefings; merge small "
-    "updates into one.\n"
-    "- `urgent: true` shows a banner even when the user is in another app. Only for things that cannot "
-    "wait.\n"
-    "- A push is not a chat reply: the user cannot answer on this link.\n"
-    "- When the device is asleep or off the network the call fails or times out. Do not retry in a tight "
-    "loop; try again at the next scheduled time.\n"
+    "- Push at most about once an hour (不要频繁推送); merge small updates. `urgent: true` only for things "
+    "that cannot wait.\n"
+    "- The user cannot reply on this link. When the device is asleep or offline the call fails: try again "
+    "at the next scheduled time, not in a loop.\n"
     "\n"
     "## Results\n"
-    "- `ink.brief` returns {\"shown\":true,\"id\":N,\"sections\":N,\"items\":N,\"foreground\":bool,"
-    "\"unread\":N}; `ink.push` returns {\"shown\":true,\"id\":N,\"foreground\":bool,\"unread\":N}. "
-    "`foreground` tells whether the Muse page was open.\n"
-    "- Errors are plain sentences, e.g. \"sections[0].items[2].title is too long (max 40 characters...)\", "
-    "\"too many items in total\", \"params too large\", \"text is required\".\n";
+    "- `ink.brief`: {\"shown\":true,\"id\":N,\"sections\":N,\"items\":N,\"foreground\":bool,\"unread\":N}. "
+    "`ink.set_location`: {\"ok\":true,\"city\":\"...\"}.\n"
+    "- Errors are plain sentences, e.g. \"sections[0].items[2].detail is too long (max 60 characters...)\".\n";
 static_assert(sizeof(kGuide) - 1 <= MUSE_LINK_GUIDE_MAX, "device.guide 超过 4096 字节");
 
 static std::atomic<bool> s_started{false};
@@ -116,13 +118,14 @@ static std::atomic<int> s_keep_online_pending{-1};     // 待落盘的值；-1 =
 static std::atomic<int64_t> s_last_network_kick_us{0};
 
 // 整数偏好（与「保持在线」同一个命名空间）：内存里立即生效，落盘在存储任务里做
-enum IntPref : uint8_t { kPrefStandbyBrief, kPrefBriefOrient, kPrefCount };
-static constexpr const char* const kIntPrefKeys[kPrefCount] = {"standby_brief", "brief_orient"};
-static constexpr int kIntPrefDefaults[kPrefCount] = {-1, -1};  // 待机简报：未设置；方向：自动
+enum IntPref : uint8_t { kPrefStandbyBrief, kPrefBriefOrient, kPrefCarousel, kPrefCount };
+static constexpr const char* const kIntPrefKeys[kPrefCount] = {"standby_brief", "brief_orient", "brief_carousel"};
+// 待机简报：未设置；方向：自动；待机轮播：每 5 分钟
+static constexpr int kIntPrefDefaults[kPrefCount] = {-1, -1, kMuseCarouselDefaultMinutes};
 static constexpr int kNoPending = INT32_MIN;
-static std::atomic<int> s_int_pref[kPrefCount] = {{-1}, {-1}};
+static std::atomic<int> s_int_pref[kPrefCount] = {{-1}, {-1}, {kMuseCarouselDefaultMinutes}};
 static std::atomic<bool> s_int_pref_touched[kPrefCount] = {};
-static std::atomic<int> s_int_pref_pending[kPrefCount] = {{kNoPending}, {kNoPending}};
+static std::atomic<int> s_int_pref_pending[kPrefCount] = {{kNoPending}, {kNoPending}, {kNoPending}};
 static std::atomic<int> s_brief_last_orient{0};  // 自动方向最近一次确认的方向（只在内存里）
 
 // Muse 的名字（GET /identity 的 name）：注册成功后取一次，缓存到 NVS 供离线显示
@@ -259,6 +262,39 @@ static void HandleInkBrief(const char* params_json, muse_link_reply_t* reply, vo
     muse_link_reply_ok(reply, payload);
 }
 
+// ink.set_location {city, latitude, longitude}：只改内存，落盘与取天气在天气的后台任务里做
+static void HandleInkSetLocation(const char* params_json, muse_link_reply_t* reply, void*) {
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_Parse(params_json ? params_json : "{}"), cJSON_Delete);
+    const cJSON* city = cJSON_GetObjectItemCaseSensitive(root.get(), "city");
+    const cJSON* latitude = cJSON_GetObjectItemCaseSensitive(root.get(), "latitude");
+    const cJSON* longitude = cJSON_GetObjectItemCaseSensitive(root.get(), "longitude");
+    if (!cJSON_IsString(city) || !cJSON_IsNumber(latitude) || !cJSON_IsNumber(longitude)) {
+        muse_link_reply_error(reply, "city (string), latitude and longitude (numbers) are required");
+        return;
+    }
+    std::string name = city->valuestring;
+    while (!name.empty() && name.back() == ' ') {
+        name.pop_back();
+    }
+    while (!name.empty() && name.front() == ' ') {
+        name.erase(0, 1);
+    }
+    if (!WeatherSetLocation(name.c_str(), latitude->valuedouble, longitude->valuedouble)) {
+        muse_link_reply_error(reply,
+                              "invalid location: city must be 1-24 characters without quotes, latitude -90..90, "
+                              "longitude -180..180");
+        return;
+    }
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> result(cJSON_CreateObject(), cJSON_Delete);
+    std::unique_ptr<char, decltype(&cJSON_free)> payload(
+        result && cJSON_AddBoolToObject(result.get(), "ok", true) &&
+                cJSON_AddStringToObject(result.get(), "city", name.c_str())
+            ? cJSON_PrintUnformatted(result.get())
+            : nullptr,
+        cJSON_free);
+    muse_link_reply_ok(reply, payload ? payload.get() : "{\"ok\":true}");
+}
+
 static void HandleInkStatus(const char*, muse_link_reply_t* reply, void*) {
     int level = 0;
     bool charging = false;
@@ -280,14 +316,16 @@ static void HandleInkStatus(const char*, muse_link_reply_t* reply, void*) {
 static const muse_link_command_t kCommands[] = {
     {
         "ink.brief",
-        "Show a structured briefing as a newspaper-style board on the e-ink screen (also on its standby "
-        "screen). Use this, not ink.push, for every periodic digest. Limits: 8 sections, 12 items per "
-        "section, 40 items, 24576 bytes. Returns {\"shown\":true,\"id\":N,\"sections\":N,\"items\":N,"
-        "\"foreground\":bool,\"unread\":N}. Read device.guide first.",
+        "Show a structured briefing on the e-ink screen: the latest one is also the desk brief on its "
+        "standby screen (first item of each section as a headline). Use this, not ink.push, for every "
+        "periodic digest. Limits: 8 sections, 12 items per section, 40 items, 24576 bytes. Returns "
+        "{\"shown\":true,\"id\":N,\"sections\":N,\"items\":N,\"foreground\":bool,\"unread\":N}. Read "
+        "device.guide first.",
         "{\"title\":{\"type\":\"string\",\"description\":\"Briefing name, at most 12 Chinese characters.\"},"
-        "\"sections\":{\"type\":\"array\",\"description\":\"[{name, items:[{title, summary?, body?, sources?}]}]. "
-        "Item title: at most 20 Chinese characters. summary: one sentence, at most 24 Chinese characters. body: "
-        "full plain text. sources: short tags like [\\\"X\\\"]. Plain text only, no Markdown.\"}}",
+        "\"sections\":{\"type\":\"array\",\"description\":\"[{name, items:[{title, summary?, detail?, body?, "
+        "sources?}]}]. title: at most 20 Chinese characters. summary: one clause, at most 24 Chinese "
+        "characters. detail: 30-50 Chinese characters with the key fact, not repeating the title (max 60). "
+        "body: full plain text. sources: short tags like [\\\"X\\\"]. Plain text only, no Markdown.\"}}",
         "{\"issue\":{\"type\":\"string\",\"description\":\"Issue or time label, e.g. 12-12 23:58.\"},"
         "\"note\":{\"type\":\"string\",\"description\":\"One closing line.\"},"
         "\"urgent\":{\"type\":\"boolean\",\"description\":\"Default false; use sparingly.\"}}",
@@ -308,6 +346,18 @@ static const muse_link_command_t kCommands[] = {
         "app. Default false; use sparingly.\"}}",
         10000,
         HandleInkPush,
+        nullptr,
+    },
+    {
+        "ink.set_location",
+        "Set the city whose weather the screen shows (Open-Meteo). Call when the user tells you where they "
+        "are; look up the coordinates yourself. Do not use IP geolocation. Returns {\"ok\":true,\"city\":\"...\"}.",
+        "{\"city\":{\"type\":\"string\",\"description\":\"City name as the user says it, at most 24 characters.\"},"
+        "\"latitude\":{\"type\":\"number\",\"description\":\"-90 to 90.\"},"
+        "\"longitude\":{\"type\":\"number\",\"description\":\"-180 to 180.\"}}",
+        nullptr,
+        5000,
+        HandleInkSetLocation,
         nullptr,
     },
     {
@@ -409,8 +459,9 @@ static void LoadPrefs() {
             s_muse_name = std::move(name);
         }
     }
-    ESP_LOGI(kTag, "operation=load_prefs keep_online=%d standby_brief=%d brief_orient=%d", s_keep_online.load(),
-             s_int_pref[kPrefStandbyBrief].load(), s_int_pref[kPrefBriefOrient].load());
+    ESP_LOGI(kTag, "operation=load_prefs keep_online=%d standby_brief=%d brief_orient=%d carousel=%d",
+             s_keep_online.load(), s_int_pref[kPrefStandbyBrief].load(), s_int_pref[kPrefBriefOrient].load(),
+             s_int_pref[kPrefCarousel].load());
 }
 
 // ---- Muse 的名字 ------------------------------------------------------------------
@@ -782,6 +833,24 @@ int MuseBriefOrientPref() {
 void MuseSetBriefOrientPref(int orient) {
     SetIntPref(kPrefBriefOrient,
                orient >= kMuseBriefOrientAuto && orient <= kMuseBriefOrientLandRight ? orient : kMuseBriefOrientAuto);
+}
+
+static bool CarouselMinutesValid(int minutes) {
+    for (const int option : kMuseCarouselOptions) {
+        if (option == minutes) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int MuseCarouselMinutes() {
+    const int value = s_int_pref[kPrefCarousel].load();
+    return CarouselMinutesValid(value) ? value : kMuseCarouselDefaultMinutes;
+}
+
+void MuseSetCarouselMinutes(int minutes) {
+    SetIntPref(kPrefCarousel, CarouselMinutesValid(minutes) ? minutes : kMuseCarouselDefaultMinutes);
 }
 
 int MuseBriefLastOrient() {

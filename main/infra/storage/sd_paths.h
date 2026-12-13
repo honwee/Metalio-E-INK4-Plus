@@ -18,6 +18,7 @@
  * | .../fonts_ttf | 系统与阅读 .ttf/.otf（支持直接加载或转换为 .ef） |
  * | .../settings/muse_sdk_token.txt | Muse SDK token（用户放入，一行） |
  * | .../settings/muse_dev.txt | 可选：Muse 开发配置（两行：api_url、noise_host） |
+ * | .../settings/weather_location.txt | 可选：天气位置（一行：城市,纬度,经度） |
  * | .../muse/inbox.json | Muse 推送收件箱（最近 30 条） |
  * | .../wallpaper | 壁纸库（关机/待机启用仅 NVS 记文件名；关机无/坏图则用固件内置 bg_shutdown.a2i1） |
  */
@@ -112,6 +113,7 @@ static inline size_t SdUtf8PrefixLength(const char* text, size_t max_bytes) {
 
 #define SD_PATH_MUSE_SDK_TOKEN SD_PATH_SETTINGS "/muse_sdk_token.txt"  // Muse SDK token（一行 mgst_…），用户经 U 盘模式放入
 #define SD_PATH_MUSE_DEV SD_PATH_SETTINGS "/muse_dev.txt"  // 可选的 Muse 开发配置：第一行 api_url，第二行 noise_host
+#define SD_PATH_WEATHER_LOCATION SD_PATH_SETTINGS "/weather_location.txt"  // 可选的天气位置：一行「城市,纬度,经度」
 #define SD_PATH_SYSTEM SD_PATH_SETTINGS "/system"  // 系统持久数据
 #define SD_PATH_TELEPHONY SD_PATH_SYSTEM "/telephony"  // 通讯录与通话记录
 #define SD_PATH_PHONE_CONTACTS SD_PATH_TELEPHONY "/contacts.json"

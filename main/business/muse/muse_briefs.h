@@ -43,5 +43,12 @@ MuseBriefPtr MuseBriefsFind(uint32_t id);
 /** @brief 快照变化计数（新简报、已读、加载完成都会变）。 */
 uint32_t MuseBriefsVersion();
 
+/**
+ * @brief 最新一期变了（新简报入库、开机读入历史）时调用的钩子；界面层用它在后台预热大字号字体。
+ *        钩子在调用 MuseBriefsAdd 的任务或存储任务里执行（可能持有本模块的锁），只能投递后台工作、
+ *        不能回调本模块的接口。
+ */
+void MuseBriefsSetLatestHook(void (*hook)());
+
 /** @brief 标记已读并在后台更新索引。 */
 void MuseBriefsMarkRead(uint32_t id);

@@ -1,6 +1,7 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_sleep.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include "infra/storage/key_bindings.h"
@@ -178,6 +179,17 @@ static bool IsKeyWakeCause(esp_sleep_wakeup_cause_t cause) {
     return cause == ESP_SLEEP_WAKEUP_GPIO || cause == ESP_SLEEP_WAKEUP_EXT1;
 }
 
+// 浅睡一片的上限：不超过自动关机剩余时间，也不越过下次待机简报换页
+static uint64_t CapSliceForCarousel(uint64_t slice) {
+    const int64_t due = StandbyPresentation::MuseCarouselDueUs();
+    if (due == 0) {
+        return slice;
+    }
+    const int64_t until = due - esp_timer_get_time();
+    const uint64_t cap = until > 1000 ? static_cast<uint64_t>(until) : 1000;
+    return slice < cap ? slice : cap;
+}
+
 static bool RunLightSleepSlice() {
     const int64_t deadline = esp_timer_get_time() + 5000000;
     while (power_hw_standby_rails_park() != ESP_OK) {
@@ -200,6 +212,7 @@ static bool RunLightSleepSlice() {
     if (slice < 1000) {
         slice = 1000;
     }
+    slice = CapSliceForCarousel(slice);
 
     xSemaphoreTake(power_policy_mu, portMAX_DELAY);
     CloseStandbyAwakeSegmentLocked();
@@ -259,10 +272,42 @@ static bool RunDelaySlice() {
     if (slice < 1000) {
         slice = 1000;
     }
+    slice = CapSliceForCarousel(slice);
     const uint32_t delay_ms = static_cast<uint32_t>(slice / 1000 > 0 ? slice / 1000 : 1);
     ESP_LOGI(TAG, "LP slice delay %lu ms (light sleep off, elapsed %ld s)", static_cast<unsigned long>(delay_ms),
              static_cast<long>(elapsed_s));
     return DelayMsWithStandbyKeyPoll(delay_ms);
+}
+
+// 待机简报轮播：到点时恢复面板电源轨，让 LVGL 线程把预渲染好的下一页写进帧缓冲上墨；
+// 下一片浅睡开始时 RunLightSleepSlice 会照常再停放电源轨。不退出待机页、不碰 SD 与网络，
+// 不记作用户活动（不动 last_user_activity，自动关机计时照常累计）。返回 true 表示期间有按键要唤醒。
+static bool RunMuseCarouselIfDue() {
+    const int64_t due = StandbyPresentation::MuseCarouselDueUs();
+    if (due == 0 || esp_timer_get_time() < due) {
+        return false;
+    }
+    const int64_t deadline = esp_timer_get_time() + 3000000;
+    esp_err_t rails = power_hw_standby_rails_restore();
+    while (rails != ESP_OK && esp_timer_get_time() < deadline) {
+        if (DelayMsWithStandbyKeyPoll(200)) {
+            return true;
+        }
+        rails = power_hw_standby_rails_restore();
+    }
+    if (rails != ESP_OK) {
+        // 面板没电就不刷，只把下次换页顺延一个间隔
+        ESP_LOGW(TAG, "standby carousel: rail restore failed, skip this page");
+        StandbyPresentation::MuseCarouselPostpone();
+        return PollStandbyPhysicalKeys();
+    }
+    if (PollStandbyPhysicalKeys()) {
+        return true;
+    }
+    const bool ok = StandbyPresentation::MuseCarouselStep();
+    ESP_LOGI(TAG, "LP phase carousel ok=%d next_in_s=%ld", ok,
+             static_cast<long>((StandbyPresentation::MuseCarouselDueUs() - esp_timer_get_time()) / 1000000));
+    return PollStandbyPhysicalKeys();
 }
 
 static bool StandbyLpShouldContinue() {
@@ -296,6 +341,9 @@ static bool RunStandbyLpMainLoop() {
         xSemaphoreGive(power_policy_mu);
 
         if (PollStandbyPhysicalKeys()) {
+            return true;
+        }
+        if (RunMuseCarouselIfDue()) {
             return true;
         }
 

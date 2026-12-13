@@ -19,7 +19,8 @@ inline constexpr size_t kMuseBriefMaxSources = 4;             // 每条保留的
 inline constexpr size_t kMuseBriefTitleMaxChars = 24;         // 简报标题（字符数，超过则拒绝）
 inline constexpr size_t kMuseBriefSectionNameMaxChars = 12;   // 分栏名
 inline constexpr size_t kMuseBriefItemTitleMaxChars = 40;     // 条目标题（建议 ≤20 个汉字）
-inline constexpr size_t kMuseBriefItemSummaryMaxChars = 48;   // 条目一句话（建议 ≤24 个汉字）
+inline constexpr size_t kMuseBriefItemSummaryMaxChars = 60;   // 条目一句话（建议 ≤24 个汉字）
+inline constexpr size_t kMuseBriefItemDetailMaxChars = 60;    // 桌面简报次要条目的说明（建议 30～50 个汉字）
 inline constexpr size_t kMuseBriefIssueMaxBytes = 48;         // 期号，超过则截断
 inline constexpr size_t kMuseBriefNoteMaxBytes = 240;         // 底部一句话，超过则截断
 inline constexpr size_t kMuseBriefSourceMaxBytes = 16;        // 单个来源标签，超过则截断
@@ -28,6 +29,7 @@ struct MuseBriefItem {
     std::string title;                 // 短标题，单行
     std::string summary;               // 一句话，单行，可为空
     std::string body;                  // 完整正文，可含换行，可为空
+    std::string detail;                // 桌面简报里次要条目的说明（一到两句），单行，可为空
     std::vector<std::string> sources;  // 来源短标签，已去重
 };
 
@@ -86,3 +88,35 @@ size_t MuseUtf8Prefix(const std::string& text, size_t max_bytes);
 
 /** @brief UTF-8 字符数（不合法的字节各算一个）。 */
 size_t MuseUtf8Chars(const std::string& text);
+
+// ---- 桌面简报（待机页与 Muse 概览共用）的编排：与版面无关，可在主机上单测 ----------------
+
+struct MuseDeskEntry {
+    uint8_t section = 0;
+    uint8_t item = 0;
+};
+
+/** @brief 条目顺序：先各分栏的第一条，再其余条目按原顺序。 */
+std::vector<MuseDeskEntry> MuseDeskOrder(const MuseBrief& brief);
+
+struct MuseDeskPaging {
+    int pages = 1;     // 页数 = ceil(总数 / 5)
+    int per_page = 0;  // 每页条数 = ceil(总数 / 页数)；每页第一条做头条
+};
+
+MuseDeskPaging MuseDeskPaginate(size_t total);
+
+/** @brief 头条大标题：标题 +「，」+ 一句话（没有一句话时只有标题）。 */
+std::string MuseDeskHeroTitle(const MuseBriefItem& item);
+
+/**
+ * @brief 头条正文：正文合成一段，超过 limit_chars 时优先在句末（。；）截断，
+ *        找不到合适的句末才硬截并补「…」。没有正文时用 detail。
+ */
+std::string MuseDeskHeroBody(const MuseBriefItem& item, size_t limit_chars);
+
+/**
+ * @brief 次要条目的说明：有 detail 用 detail；否则一句话太短（<16 字）或正文以标题开头时用正文，
+ *        一句话不在正文里时用「一句话。正文」，再否则正文或一句话。
+ */
+std::string MuseDeskDetail(const MuseBriefItem& item);

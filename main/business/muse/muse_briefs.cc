@@ -32,6 +32,13 @@ static std::vector<MuseBriefPtr> s_pending_write;  // 待写的单期文件
 static std::vector<uint32_t> s_pending_delete;     // 待删的单期文件
 static std::unique_ptr<SdAccessDeferredTransaction> s_access;  // 新简报到达后预留，待机卸卡会等它写完
 static std::atomic<uint32_t> s_version{0};
+static std::atomic<void (*)()> s_latest_hook{nullptr};  // 最新一期变了（新到、开机读入）时通知
+
+static void NotifyLatestChanged() {
+    if (auto hook = s_latest_hook.load()) {
+        hook();
+    }
+}
 
 static void BriefPath(uint32_t id, char* out, size_t size) {
     std::snprintf(out, size, SD_PATH_MUSE_BRIEFS "/%u.json", static_cast<unsigned>(id));
@@ -248,6 +255,10 @@ static void BriefsWorker() {
                 MergeLoadedLocked(std::move(loaded));
                 s_loaded = true;
                 ESP_LOGI(kTag, "operation=load result=ok briefs=%u", static_cast<unsigned>(s_snapshot->size()));
+                if (!s_snapshot->empty()) {
+                    // 钩子只投递后台工作，不回调本模块：持锁调用不会自锁
+                    NotifyLatestChanged();
+                }
             } else if (!SaveAll(writes, deletes, index)) {
                 ESP_LOGW(kTag, "operation=save result=failed; kept in memory");
                 std::lock_guard<std::mutex> lock(s_mutex);
@@ -328,7 +339,12 @@ uint32_t MuseBriefsAdd(MuseBrief&& brief) {
     ESP_LOGI(kTag, "operation=add id=%u sections=%u items=%u from_text=%d", static_cast<unsigned>(id),
              static_cast<unsigned>(stored->sections.size()), static_cast<unsigned>(stored->ItemCount()),
              stored->from_text);
+    NotifyLatestChanged();
     return id;
+}
+
+void MuseBriefsSetLatestHook(void (*hook)()) {
+    s_latest_hook.store(hook);
 }
 
 MuseBriefList MuseBriefsGet() {

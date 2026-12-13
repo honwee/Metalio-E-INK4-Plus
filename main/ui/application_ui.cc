@@ -27,6 +27,7 @@
 #include "ui/apps/settings/network/network_screen.h"
 #include "ui/apps/standby/standby_screen.h"
 #include "ui/apps/muse/muse_screen.h"
+#include "ui/common/widgets/muse_desk.h"
 #include "ui/apps/telephony/phone_screen.h"
 #include "ui/apps/wallpaper/wallpaper_screen.h"
 #include "ui/home/home_screen.h"
@@ -175,6 +176,8 @@ void UiInitializeApplications() {
     PhoneCallSetIncomingListener(OnIncomingCall);
 #endif
     MuseScreen::InstallNotifications();
+    // 待机桌搭简报：登记「新简报到达」钩子并在后台打开 SD 大字体、预热字形（SD 还没挂好时等简报读入后再做）
+    MuseDeskPrepare();
     // AI 键（默认 BOOT）：任何页面打开 Muse；在 Muse 页面时把按下/抬起交给页面（按住说话的预留入口）
     BindingDispatchConfigureAi({MuseScreen::IsActive,
                                 [] {

@@ -140,6 +140,13 @@ public:
     /** @brief 冻结或恢复 LVGL 绘制及 LVGL→EPD flush */
     void FreezeFlush(bool on);
 
+    /**
+     * @brief 立即把当前整屏重画进帧缓冲（同步，须在 LVGL 线程、未冻结时调用）。
+     *        进待机攒帧期间（BeginStandbyEnterPaint 之后）只写帧缓冲不上墨，供离屏预渲染多页待机画面。
+     * @return 绘制被冻结、显示忙超时等未画成时返回 false
+     */
+    bool RenderScreenNow();
+
 protected:
     bool Lock(int timeout_ms = 0) override;
     void Unlock() override;

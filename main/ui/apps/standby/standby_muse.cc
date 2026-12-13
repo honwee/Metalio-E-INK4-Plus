@@ -1,26 +1,160 @@
 #include "ui/apps/standby/standby_muse.h"
 
-#include <cstdio>
-#include <ctime>
+#include <algorithm>
+#include <atomic>
+#include <cstring>
 #include <new>
-#include <string>
+#include <vector>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_timer.h>
 #include "sdkconfig.h"
-#include "assets/lang_config.h"
-#include "assets/lang_muse.h"
-#include "boards/common/board/board.h"
 #include "business/muse/muse_briefs.h"
-#include "business/muse/muse_inbox.h"
 #include "business/muse/muse_service.h"
 #include "business/wallpaper/wallpaper_active.h"
+#include "ui/common/drawing/adapter/epd_refresh.h"
+#include "ui/common/drawing/adapter/lv_adapter_display.h"
 #include "ui/common/drawing/display_orient.h"
+#include "ui/common/drawing/font/muse_fonts.h"
 #include "ui/common/drawing/ui_theme.h"
-#include "ui/common/widgets/muse_board.h"
+#include "ui/common/widgets/muse_desk.h"
 
 static constexpr const char* kTag = "StandbyMuse";
 
-static lv_obj_t* s_root = nullptr;
-static uint32_t s_shown_id = 0;  // 画面上那一期的 id
+namespace {
+
+// 一页预渲染的位图：面板原生 4bpp 帧缓冲按 PackBits 压缩，放 PSRAM
+struct Frame {
+    uint8_t* data = nullptr;
+    size_t size = 0;
+};
+
+lv_obj_t* s_root = nullptr;
+MuseBriefPtr s_brief;                  // 本次待机画的那一期（内容不可变）
+MuseDeskChrome s_chrome;               // 进待机那一刻的日期、天气、电量
+std::vector<Frame> s_frames;           // 下标 = 页
+int s_page = 0;                        // 屏上是第几页
+int s_pages = 1;
+std::atomic<int64_t> s_interval_us{0};
+std::atomic<int64_t> s_due_us{0};      // 下次换页；0 = 不轮播
+std::atomic<size_t> s_frame_bytes{0};  // 全部位图的字节数（日志与调试）
+
+void FreeFrames() {
+    for (Frame& frame : s_frames) {
+        heap_caps_free(frame.data);
+    }
+    s_frames.clear();
+    s_frame_bytes.store(0);
+}
+
+// PackBits：控制字节 0..127 = 后面 n+1 个原样字节；129..255 = 下一个字节重复 257-n 次
+size_t PackBound(size_t bytes) {
+    return bytes + bytes / 128 + 16;
+}
+
+size_t Pack(const uint8_t* in, size_t n, uint8_t* out) {
+    size_t o = 0;
+    size_t i = 0;
+    while (i < n) {
+        size_t run = 1;
+        while (i + run < n && run < 128 && in[i + run] == in[i]) {
+            ++run;
+        }
+        if (run >= 3) {
+            out[o++] = static_cast<uint8_t>(257 - run);
+            out[o++] = in[i];
+            i += run;
+            continue;
+        }
+        size_t j = i;
+        while (j < n && j - i < 128) {
+            if (j + 2 < n && in[j] == in[j + 1] && in[j] == in[j + 2]) {
+                break;
+            }
+            ++j;
+        }
+        const size_t length = j - i;
+        out[o++] = static_cast<uint8_t>(length - 1);
+        std::memcpy(out + o, in + i, length);
+        o += length;
+        i = j;
+    }
+    return o;
+}
+
+bool Unpack(const uint8_t* in, size_t n, uint8_t* out, size_t capacity) {
+    size_t i = 0;
+    size_t o = 0;
+    while (i < n) {
+        const uint8_t control = in[i++];
+        if (control < 128) {
+            const size_t length = static_cast<size_t>(control) + 1;
+            if (i + length > n || o + length > capacity) {
+                return false;
+            }
+            std::memcpy(out + o, in + i, length);
+            i += length;
+            o += length;
+        } else if (control > 128) {
+            const size_t length = 257 - static_cast<size_t>(control);
+            if (i >= n || o + length > capacity) {
+                return false;
+            }
+            std::memset(out + o, in[i++], length);
+            o += length;
+        }
+    }
+    return o == capacity;
+}
+
+size_t FrameBytes(const EpdFrameBuffer& fb) {
+    return fb.pixels ? static_cast<size_t>(fb.stride) * static_cast<size_t>(fb.height) : 0;
+}
+
+// 把当前帧缓冲压缩成一份位图
+bool Capture(Frame& out) {
+    const EpdFrameBuffer fb = EpdGetFrameBuffer();
+    const size_t bytes = FrameBytes(fb);
+    if (bytes == 0) {
+        return false;
+    }
+    auto* scratch = static_cast<uint8_t*>(heap_caps_malloc(PackBound(bytes), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (scratch == nullptr) {
+        return false;
+    }
+    const size_t packed = Pack(fb.pixels, bytes, scratch);
+    auto* data = static_cast<uint8_t*>(heap_caps_realloc(scratch, packed, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    out.data = data ? data : scratch;
+    out.size = packed;
+    return true;
+}
+
+bool Restore(const Frame& frame) {
+    const EpdFrameBuffer fb = EpdGetFrameBuffer();
+    const size_t bytes = FrameBytes(fb);
+    return bytes != 0 && frame.data != nullptr && Unpack(frame.data, frame.size, fb.pixels, bytes);
+}
+
+bool BuildPage(int page) try {
+    if (s_root == nullptr || !s_brief) {
+        return false;
+    }
+    lv_obj_clean(s_root);
+    MuseDeskRequest request;
+    request.brief = s_brief.get();
+    request.chrome = &s_chrome;
+    request.width = LV_HOR_RES;
+    request.height = LV_VER_RES;
+    request.page = page;
+    const MuseDeskResult result = MuseDeskBuild(s_root, request);
+    s_pages = result.page_count;
+    return result.root != nullptr;
+} catch (const std::bad_alloc&) {
+    ESP_LOGE(kTag, "operation=build result=no_memory");
+    return false;
+}
+
+}  // namespace
 
 bool StandbyMuse_Enabled() {
     const int pref = MuseStandbyBriefPref();
@@ -43,82 +177,9 @@ int StandbyMuse_Orient() {
     return orient == kDisplayUiLandLeft || orient == kDisplayUiLandRight ? orient : kDisplayUiPortrait;
 }
 
-// 「豆米 (Doumi)」→「豆米」：刊头左侧只有一小格
-static std::string ShortName(const char* name) {
-    std::string text = name ? name : "";
-    const size_t paren = text.find(" (");
-    if (paren != std::string::npos && paren > 0) {
-        text.resize(paren);
-    }
-    return text.empty() ? std::string("MUSE") : text;
-}
-
-// 底部一行：「期号 · 更新于 HH:MM · 电量 85%」
-static std::string FooterText(const MuseBrief& brief) {
-    std::string text = brief.issue;
-    const auto append = [&text](const char* part) {
-        if (!text.empty()) {
-            text.append(" · ");
-        }
-        text.append(part);
-    };
-    if (brief.received_at >= kMuseMinValidEpoch) {
-        const std::time_t when = static_cast<std::time_t>(brief.received_at);
-        std::tm date{};
-        localtime_r(&when, &date);
-        char updated[48];
-        std::snprintf(updated, sizeof(updated), LangString_MUSE_BRIEF_UPDATED_FMT, date.tm_hour, date.tm_min);
-        append(updated);
-    }
-    int level = 0;
-    bool charging = false;
-    bool discharging = false;
-    if (Board::GetInstance().GetBatteryLevel(level, charging, discharging)) {
-        char battery[32];
-        std::snprintf(battery, sizeof(battery), LangString_MUSE_BRIEF_BATTERY_FMT, level);
-        append(battery);
-    }
-    return text;
-}
-
-static bool Render() try {
-    if (s_root == nullptr) {
-        return false;
-    }
-    const MuseBriefPtr brief = MuseBriefsLatest();
-    if (!brief) {
-        return false;
-    }
-    lv_obj_clean(s_root);
-    const std::string left = ShortName(MuseServiceGetStatus().muse_name);
-    const std::string footer = FooterText(*brief);
-    MuseBoardRequest request;
-    request.brief = brief.get();
-    request.width = LV_HOR_RES;
-    request.height = LV_VER_RES;
-    request.mode = MuseBoardMode::Overview;
-    request.left_text = left.c_str();
-    request.footer_text = footer.c_str();
-    request.show_page_number = false;
-    MuseBoardResult result = MuseBoardBuild(s_root, request);
-    if (result.page_count > 1) {
-        // 一屏放不下：待机只显示第一页，状态行注明页数
-        lv_obj_clean(s_root);
-        request.show_page_number = true;
-        result = MuseBoardBuild(s_root, request);
-    }
-    s_shown_id = brief->id;
-    ESP_LOGI(kTag, "operation=render brief=%u pages=%d size=%dx%d", static_cast<unsigned>(brief->id),
-             result.page_count, static_cast<int>(request.width), static_cast<int>(request.height));
-    return result.root != nullptr;
-} catch (const std::bad_alloc&) {
-    ESP_LOGE(kTag, "operation=render result=no_memory");
-    return false;
-}
-
 void StandbyMuse_Build(lv_obj_t* root) {
+    StandbyMuse_Teardown();
     s_root = root;
-    s_shown_id = 0;
     if (root == nullptr) {
         return;
     }
@@ -128,29 +189,174 @@ void StandbyMuse_Build(lv_obj_t* root) {
     lv_obj_set_style_pad_all(root, 0, 0);
     lv_obj_set_style_border_width(root, 0, 0);
     lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
-    Render();
+    s_brief = MuseBriefsLatest();
+    if (!s_brief) {
+        return;
+    }
+    try {
+        s_chrome = MuseDeskMakeChrome(*s_brief, MuseCarouselMinutes());
+    } catch (const std::bad_alloc&) {
+        s_chrome = {};
+    }
+    s_page = 0;
+    BuildPage(0);
+    ESP_LOGI(kTag, "operation=build brief=%u pages=%d size=%dx%d fonts=%s", static_cast<unsigned>(s_brief->id),
+             s_pages, static_cast<int>(LV_HOR_RES), static_cast<int>(LV_VER_RES),
+             MuseFontsUsable() ? "sd" : "builtin");
+}
+
+bool StandbyMuse_Prerender() {
+#if CONFIG_DISPLAY_BACKEND_EPDIY
+    auto* display = LVAdapterDisplay::Instance();
+    if (s_root == nullptr || !s_brief || display == nullptr) {
+        return false;
+    }
+    const int64_t started = esp_timer_get_time();
+    // 字体还没打开（开机后还没准备过、或换过卡）：趁 SD 还在同步打开；文件不在时很快返回
+    if (!MuseFontsUsable()) {
+        MuseFontsOpen();
+    }
+    bool ok = true;
+    try {
+        s_frames.assign(static_cast<size_t>(std::max(1, s_pages)), Frame{});
+        // 先画后面的页，最后画第一页：结束时帧缓冲与控件树都停在第一页
+        for (int step = 1; ok && step <= s_pages; ++step) {
+            const int page = step % s_pages;
+            ok = BuildPage(page) && display->RenderScreenNow() && Capture(s_frames[page]);
+        }
+    } catch (const std::bad_alloc&) {
+        ok = false;
+    }
+    size_t total = 0;
+    for (const Frame& frame : s_frames) {
+        total += frame.size;
+    }
+    if (!ok) {
+        FreeFrames();
+        BuildPage(0);
+        ESP_LOGW(kTag, "operation=prerender result=failed pages=%d; LVGL paints page 1, no carousel", s_pages);
+        return false;
+    }
+    s_frame_bytes.store(total);
+    s_page = 0;
+    // 冻结：之后 SD 停放、字体回退内置引起的重绘都不会再改动这一帧，Park 原样上墨
+    display->FreezeFlush(true);
+    const int minutes = MuseCarouselMinutes();
+    s_interval_us.store(static_cast<int64_t>(minutes) * 60 * 1000000);
+    s_due_us.store(minutes > 0 && s_pages > 1 ? esp_timer_get_time() + s_interval_us.load() : 0);
+    ESP_LOGI(kTag, "operation=prerender result=ok pages=%d bytes=%u ms=%d carousel_min=%d fonts=%s", s_pages,
+             static_cast<unsigned>(total), static_cast<int>((esp_timer_get_time() - started) / 1000), minutes,
+             MuseFontsUsable() ? "sd" : "builtin");
+    return true;
+#else
+    return false;
+#endif
 }
 
 void StandbyMuse_Teardown() {
+    s_due_us.store(0);
+    FreeFrames();
     s_root = nullptr;
-    s_shown_id = 0;
+    s_brief.reset();
+    s_page = 0;
+    s_pages = 1;
 }
 
-// 下一阶段（待机期间定时醒来取新简报）调用本函数前必须满足：
-//   1. 在 UI 任务里调用（lv_epdiy_tick），且该任务在运行——浅睡期间它是停的，要先结束这一轮浅睡；
-//   2. 面板已由 Park 上墨并冻结了 flush：要先让显示适配层解冻并重新进入「待机入场」状态
-//      （相当于 WakeEpdFromStandby 之后再 BeginStandbyEnterPaint），否则这里改了控件树也不会落到帧缓冲；
-//   3. 重画返回 true 后，等 StandbyPresentation::IsPaintReady()（本帧 flush 完成）再 EnterEpdSleep() 上墨；
-//      standby_screen.cc 的 StandbyPresentation::RefreshMuseBrief() 已经在重画前换了新的绘制令牌；
-//   4. 面板与字库所需的电源轨已恢复（power_hw_standby_rails_restore）；若系统字体来自 SD，还要先恢复 SD；
-//   5. 新简报已经在内存里（MuseBriefsAdd 之后）——这里不读 SD、不联网。
-bool StandbyMuseBriefRefresh() {
-    if (s_root == nullptr) {
+int64_t StandbyMuse_CarouselDueUs() {
+    return s_due_us.load();
+}
+
+void StandbyMuse_CarouselPostpone() {
+    const int64_t interval = s_interval_us.load();
+    int64_t due = s_due_us.load();
+    // 只在仍在轮播时顺延（与 Teardown 清零竞争时不复活）
+    while (due != 0 && interval > 0 && !s_due_us.compare_exchange_weak(due, esp_timer_get_time() + interval)) {
+    }
+}
+
+bool StandbyMuse_CarouselStep() {
+#if CONFIG_DISPLAY_BACKEND_EPDIY
+    if (s_due_us.load() == 0 || s_frames.size() < 2 || s_root == nullptr) {
         return false;
     }
-    const MuseBriefPtr brief = MuseBriefsLatest();
-    if (!brief || brief->id == s_shown_id) {
+    // 先顺延：无论这次成败都不会在下一片浅睡里反复重试
+    s_due_us.store(esp_timer_get_time() + s_interval_us.load());
+    const int next = (s_page + 1) % static_cast<int>(s_frames.size());
+    auto* display = LVAdapterDisplay::Instance();
+    DisplayLockGuard lock(display);
+    if (!lock) {
         return false;
     }
-    return Render();
+    display->FreezeFlush(true);  // 已冻结；防御：不让 LVGL 在这期间往帧缓冲里画
+    if (!Restore(s_frames[next])) {
+        // 帧缓冲内容可能已被改：把当前页写回，保持与屏上一致
+        Restore(s_frames[s_page]);
+        ESP_LOGW(kTag, "operation=carousel result=restore_failed page=%d", next);
+        return false;
+    }
+    // 与待机定格同一种刷新（按「页面刷新方式」：直接刷新为差分、推白为先清再显）；
+    // 每轮回到第一页时做一次完整全刷，残影最多留一轮。
+    EpdRequestScreenChange(true);
+    const bool full = next == 0;
+    const int64_t started = esp_timer_get_time();
+    const bool ok = EpdWait(EpdSubmit(full));
+    ESP_LOGI(kTag, "operation=carousel page=%d/%d full=%d ok=%d ms=%d", next + 1, static_cast<int>(s_frames.size()),
+             full, ok, static_cast<int>((esp_timer_get_time() - started) / 1000));
+    if (ok) {
+        s_page = next;
+    } else {
+        Restore(s_frames[s_page]);
+    }
+    return ok;
+#else
+    return false;
+#endif
+}
+
+StandbyPresentation::MusePreviewInfo StandbyMuse_BuildPreview(lv_obj_t* root, int page) {
+    StandbyPresentation::MusePreviewInfo info;
+    StandbyMuse_Teardown();
+    s_root = root;
+    s_brief = MuseBriefsLatest();
+    if (root == nullptr || !s_brief) {
+        s_root = nullptr;
+        return info;
+    }
+    try {
+        s_chrome = MuseDeskMakeChrome(*s_brief, MuseCarouselMinutes());
+    } catch (const std::bad_alloc&) {
+        s_chrome = {};
+    }
+    lv_obj_set_style_bg_color(root, UiColorBackground(), 0);
+    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+    const int64_t started = esp_timer_get_time();
+    s_pages = MuseDeskPageCount(*s_brief);
+    info.pages = s_pages;
+    info.page = std::clamp(page, 0, s_pages - 1);
+    info.ok = BuildPage(info.page);
+    info.ttf = MuseFontsUsable();
+#if CONFIG_DISPLAY_BACKEND_EPDIY
+    auto* display = LVAdapterDisplay::Instance();
+    if (info.ok && display != nullptr) {
+        // 立即画进帧缓冲（同时照常上屏），再自检压缩往返：与待机预渲染同一条路径
+        EpdRequestScreenChange(true);
+        if (display->RenderScreenNow()) {
+            Frame frame;
+            if (Capture(frame)) {
+                const EpdFrameBuffer fb = EpdGetFrameBuffer();
+                const size_t bytes = FrameBytes(fb);
+                auto* check = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+                info.frame_bytes = static_cast<unsigned>(frame.size);
+                info.roundtrip = check != nullptr && Unpack(frame.data, frame.size, check, bytes) &&
+                                 std::memcmp(check, fb.pixels, bytes) == 0;
+                heap_caps_free(check);
+                heap_caps_free(frame.data);
+            }
+        }
+    }
+#endif
+    info.render_ms = static_cast<unsigned>((esp_timer_get_time() - started) / 1000);
+    // 预览不轮播、不保留位图；控件树留在 root 上直到关闭
+    s_brief.reset();
+    return info;
 }

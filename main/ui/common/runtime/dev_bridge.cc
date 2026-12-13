@@ -29,8 +29,13 @@
 #include "business/muse/muse_pairing.h"
 #include "business/muse/muse_service.h"
 #include "business/muse/muse_store.h"
+#include "business/weather/weather_cache.h"
 #include "sysmgmt/power/policy/power_policy.h"
+#include "sysmgmt/power/standby_presentation.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
+#include "ui/common/drawing/font/muse_fonts.h"
+#include "ui/common/runtime/lvgl/ui_dispatch.h"
+#include "ui/common/widgets/muse_desk.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
 
 static const char* TAG = "DevBridge";
@@ -354,6 +359,10 @@ static void HandleMuseBrief(const cJSON* root) try {
 static void HandleMusePref(const cJSON* root) {
     const cJSON* standby = cJSON_GetObjectItemCaseSensitive(root, "standby_brief");
     const cJSON* orient = cJSON_GetObjectItemCaseSensitive(root, "orient");
+    const cJSON* carousel = cJSON_GetObjectItemCaseSensitive(root, "carousel");
+    if (cJSON_IsNumber(carousel)) {
+        MuseSetCarouselMinutes(carousel->valueint);
+    }
     if (cJSON_IsNumber(standby)) {
         MuseSetStandbyBriefPref(standby->valueint != 0);
     }
@@ -365,10 +374,105 @@ static void HandleMusePref(const cJSON* root) {
     }
     snprintf(s_json, sizeof(s_json),
              "{\"cmd\":\"muse_pref\",\"ok\":true,\"standby_brief\":%d,\"orient\":%d,\"last_orient\":%d,"
-             "\"keep_online\":%s}",
+             "\"keep_online\":%s,\"carousel\":%d}",
              MuseStandbyBriefPref(), MuseBriefOrientPref(), MuseBriefLastOrient(),
-             MuseKeepOnlineEnabled() ? "true" : "false");
+             MuseKeepOnlineEnabled() ? "true" : "false", MuseCarouselMinutes());
     Reply(s_json);
+}
+
+// {"cmd":"muse_standby_preview","page":0,"orient":-1|0|1|2} 或 {"cmd":"muse_standby_preview","off":true}
+// 不进待机，把待机桌搭简报的某一页画到屏上（与待机同一套版式与预渲染压缩），方便截屏比对原型。
+// 在 LVGL 线程里构建并上屏，这里等它做完再回复（最多 20 秒）。点屏幕或 off 关闭。
+static std::atomic<uint32_t> s_preview_seq{0};
+static std::atomic<uint32_t> s_preview_done{0};
+static StandbyPresentation::MusePreviewInfo s_preview_info;  // 由 LVGL 线程写，s_preview_done 发布
+static int s_preview_page = 0;
+static int s_preview_orient = -1;
+static bool s_preview_off = false;
+
+static void HandleMuseStandbyPreview(const cJSON* root) {
+    const cJSON* page = cJSON_GetObjectItemCaseSensitive(root, "page");
+    const cJSON* orient = cJSON_GetObjectItemCaseSensitive(root, "orient");
+    s_preview_page = cJSON_IsNumber(page) ? page->valueint : 0;
+    s_preview_orient = cJSON_IsNumber(orient) ? orient->valueint : -1;
+    s_preview_off = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "off"));
+    const uint32_t seq = s_preview_seq.fetch_add(1) + 1;
+    const bool queued = ScreenLvAsync(
+        [](void* arg) {
+            const uint32_t id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arg));
+            if (s_preview_off) {
+                StandbyPresentation::MusePreviewClose();
+                s_preview_info = {};
+                s_preview_info.ok = true;
+            } else {
+                s_preview_info = StandbyPresentation::MusePreview(s_preview_page, s_preview_orient);
+            }
+            s_preview_done.store(id);
+        },
+        reinterpret_cast<void*>(static_cast<uintptr_t>(seq)));
+    if (!queued) {
+        ReplyStatus("muse_standby_preview", false, "queue_full");
+        return;
+    }
+    const int64_t until = esp_timer_get_time() + 20000000;
+    while (s_preview_done.load() != seq && esp_timer_get_time() < until) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (s_preview_done.load() != seq) {
+        ReplyStatus("muse_standby_preview", false, "timeout");
+        return;
+    }
+    const StandbyPresentation::MusePreviewInfo info = s_preview_info;
+    const MuseFontsStatus fonts = MuseFontsGetStatus();
+    const MuseDeskPrepareStatus prepare = MuseDeskGetPrepareStatus();
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"muse_standby_preview\",\"ok\":%s,\"off\":%s,\"page\":%d,\"pages\":%d,\"orient\":%d,"
+             "\"ttf\":%s,\"frame_bytes\":%u,\"roundtrip\":%s,\"render_ms\":%u,\"fonts_opened\":%u,"
+             "\"bold_missing\":%s,\"serif_missing\":%s,\"regular_missing\":%s,\"prewarm_brief\":%u,"
+             "\"prewarm_glyphs\":%u,\"prewarm_ok\":%s,\"prewarm_ms\":%u,\"psram_free\":%u}",
+             info.ok ? "true" : "false", s_preview_off ? "true" : "false", info.page, info.pages, info.orient,
+             info.ttf ? "true" : "false", info.frame_bytes, info.roundtrip ? "true" : "false", info.render_ms,
+             fonts.opened, fonts.bold_missing ? "true" : "false", fonts.serif_missing ? "true" : "false",
+             fonts.regular_missing ? "true" : "false", static_cast<unsigned>(prepare.brief), prepare.glyphs,
+             prepare.ok ? "true" : "false", prepare.ms,
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+    Reply(s_json);
+}
+
+// ---- 天气 ---------------------------------------------------------------------------
+
+static void ReplyWeather(const char* cmd, bool ok, const char* detail) {
+    const WeatherStatus status = WeatherGetStatus();
+    const WeatherSnap snap = WeatherCacheSnapshot();
+    // 城市名可能是中文：去掉会破坏这一行 JSON 的字符后原样回显
+    char city[sizeof(status.location.city)];
+    size_t n = 0;
+    for (const char* p = status.location.city; *p && n + 1 < sizeof(city); ++p) {
+        city[n++] = (*p == '"' || *p == '\\' || static_cast<unsigned char>(*p) < 0x20) ? '?' : *p;
+    }
+    city[n] = '\0';
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"%s\",\"ok\":%s,\"detail\":\"%s\",\"location\":%s,\"city\":\"%s\",\"lat\":%.4f,"
+             "\"lon\":%.4f,\"busy\":%s,\"attempts\":%u,\"successes\":%u,\"last_http\":%d,\"last_error\":\"%s\","
+             "\"last_attempt\":%lld,\"valid\":%s,\"temp\":%d,\"code\":\"%s\",\"text\":\"%s\",\"humidity\":%d,"
+             "\"tmin\":%d,\"tmax\":%d,\"fetched_at\":%lld,\"lunar\":\"%s\"}",
+             cmd, ok ? "true" : "false", detail, status.location.valid ? "true" : "false", city,
+             status.location.latitude, status.location.longitude, status.busy ? "true" : "false",
+             static_cast<unsigned>(status.attempts), static_cast<unsigned>(status.successes), status.last_http,
+             status.last_error, static_cast<long long>(status.last_attempt), snap.valid ? "true" : "false", snap.temp,
+             snap.icon_code, snap.text, snap.humidity, snap.temp_min, snap.temp_max,
+             static_cast<long long>(snap.fetched_at), snap.lunar);
+    Reply(s_json);
+}
+
+// {"cmd":"weather_set","city":"上海","lat":31.23,"lon":121.47}
+static void HandleWeatherSet(const cJSON* root) {
+    const cJSON* city = cJSON_GetObjectItemCaseSensitive(root, "city");
+    const cJSON* lat = cJSON_GetObjectItemCaseSensitive(root, "lat");
+    const cJSON* lon = cJSON_GetObjectItemCaseSensitive(root, "lon");
+    const bool ok = cJSON_IsString(city) && cJSON_IsNumber(lat) && cJSON_IsNumber(lon) &&
+                    WeatherSetLocation(city->valuestring, lat->valuedouble, lon->valuedouble);
+    ReplyWeather("weather_set", ok, ok ? "queued" : "bad_args");
 }
 
 static void HandleMusePair(const cJSON* root) {
@@ -537,6 +641,15 @@ static bool HandleLine(const char* line) {
                         MuseDevInjectCredentials(access->valuestring, refresh->valuestring);
         ReplyMuseStatus("muse_creds", ok, ok ? "queued" : "bad_args_or_queue_full");
 #endif
+    } else if (!strcmp(name, "muse_standby_preview")) {
+        HandleMuseStandbyPreview(root);
+    } else if (!strcmp(name, "weather_set")) {
+        HandleWeatherSet(root);
+    } else if (!strcmp(name, "weather_refresh")) {
+        const bool ok = WeatherRequestRefresh();
+        ReplyWeather("weather_refresh", ok, ok ? "queued" : "task_unavailable");
+    } else if (!strcmp(name, "weather_status")) {
+        ReplyWeather("weather_status", true, "");
     } else if (!strcmp(name, "muse_reload")) {
         // 改了 SD 上的 muse_dev.txt / muse_sdk_token.txt 之后让会话层重读
         MuseServiceReload();

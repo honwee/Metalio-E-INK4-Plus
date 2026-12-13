@@ -155,8 +155,10 @@ ItemLayout LayoutSectionItem(const Style& style, const MuseBriefItem& item, lv_c
         layout.summary = TextFlowWrap(item.summary.c_str(), style.small_bold, text_width, 2, &layout.summary_lines);
         layout.height += line_gap + layout.summary_lines * style.lh_small + (layout.summary_lines - 1) * line_gap;
     }
-    if (!item.body.empty()) {
-        layout.preview = TextFlowWrap(item.body.c_str(), style.small, text_width, 2, &layout.preview_lines);
+    // 两行预览：有 detail（一到两句、含关键事实）就用它，否则取正文开头
+    const std::string& preview = item.detail.empty() ? item.body : item.detail;
+    if (!preview.empty()) {
+        layout.preview = TextFlowWrap(preview.c_str(), style.small, text_width, 2, &layout.preview_lines);
         layout.height += line_gap + layout.preview_lines * style.lh_small + (layout.preview_lines - 1) * line_gap;
     }
     layout.height += 2 * style.u;  // 条目上下的留白（下方有分隔线）

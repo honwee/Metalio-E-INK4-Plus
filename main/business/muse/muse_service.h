@@ -5,7 +5,8 @@
 #include "sdkconfig.h"
 
 /**
- * Muse 服务：开机联网后起一个任务跑 muse_link（会话层），注册 ink.brief / ink.push / ink.status 三条命令。
+ * Muse 服务：开机联网后起一个任务跑 muse_link（会话层），注册 ink.brief / ink.push / ink.set_location /
+ * ink.status 四条命令。
  *
  * 线程模型：
  *   - 会话任务 muse_link（内部 RAM 栈 12KB）：muse_link_run()、凭据回调（NVS）、状态回调、
@@ -130,6 +131,16 @@ inline constexpr int kMuseBriefOrientLandRight = 2;   // 横屏（反向）
 
 int MuseBriefOrientPref();
 void MuseSetBriefOrientPref(int orient);
+
+// 待机轮播（NVS 键 brief_carousel）：待机期间每隔几分钟换到桌面简报的下一页；0 = 关闭。
+inline constexpr int kMuseCarouselOptions[] = {0, 2, 5, 10, 15};
+inline constexpr int kMuseCarouselDefaultMinutes = 5;
+
+/** @brief 待机轮播间隔（分钟），0 = 关闭。只读内存里的值，任意任务可调。 */
+int MuseCarouselMinutes();
+
+/** @brief 改待机轮播间隔：只接受 kMuseCarouselOptions 里的值；内存里立即生效，落盘在存储任务里做。 */
+void MuseSetCarouselMinutes(int minutes);
 
 /** @brief 自动方向最近一次在 Muse 页面确认的方向（开机后为竖屏）；待机页在自动模式下用它定版面。 */
 int MuseBriefLastOrient();

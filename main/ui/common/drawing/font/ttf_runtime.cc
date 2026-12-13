@@ -31,6 +31,7 @@ static constexpr size_t kBitmapCount = 1024;
 static constexpr size_t kBitmapBudget = 1024 * 1024;
 static constexpr size_t kBitmapMinimum = 384 * 1024;
 static constexpr size_t kUiBitmapBudget = 128 * 1024; // 系统字体按字号保留的位图缓存
+static constexpr size_t kDisplayBitmapBudget = 512 * 1024; // 大字号展示：一期简报的字形可整体常驻
 static constexpr size_t kCacheWays = 4;
 static constexpr size_t kPrewarmBatch = 32;
 static constexpr uint32_t kWorkerStack = 48 * 1024;
@@ -73,7 +74,8 @@ struct TtfRuntimeRequest {
 };
 
 struct TtfRuntime {
-    bool system_ui = false;                                // 系统界面使用较小的可选缓存
+    bool system_ui = false;                                // 按次读文件（系统界面与大字号展示）
+    bool large_cache = false;                              // 大字号展示：位图缓存 512KB
     lv_font_t font{};                                       // 提供给正文渲染和 LVGL 的字体
     lv_font_t layout_font{};                                // 仅提供准确步进的分页字体视图
     uint16_t* advances = nullptr;                           // BMP 步进缓存，可选 PSRAM 128 KiB
@@ -362,7 +364,7 @@ static void CopyFontBitmapRows(const FT_Bitmap& source, uint8_t* destination, si
 
 static bool RenderBitmap(TtfRuntime& font, uint32_t glyph, lv_draw_buf_t* output) {
     if (!font.pixels && font.reclaimer) {
-        const size_t budget = font.system_ui ? kUiBitmapBudget : kBitmapMinimum;
+        const size_t budget = font.large_cache ? kDisplayBitmapBudget : font.system_ui ? kUiBitmapBudget : kBitmapMinimum;
         FirmwarePrefetchScope cache(budget);
         if (cache.Valid()) {
             std::lock_guard<std::mutex> budget_lock(firmware_psram_budget_mutex);
@@ -635,7 +637,8 @@ TtfRuntime* TtfRuntimeOpen(const char* path, int size_px, TtfRuntimeUse use, int
         }
         return nullptr;
     }
-    const bool system_ui = use == TtfRuntimeUse::SystemUi;
+    const bool system_ui = use != TtfRuntimeUse::Reader;
+    const bool large_cache = use == TtfRuntimeUse::Display;
     const size_t working_bytes = sizeof(TtfRuntime) + kMetricCount * sizeof(TtfRuntimeMetric) +
                                  kBitmapCount * sizeof(TtfRuntimeBitmap) + kWorkerStack;
     FirmwareMemoryDemand demand(working_bytes + 512 * 1024);
@@ -650,6 +653,7 @@ TtfRuntime* TtfRuntimeOpen(const char* path, int size_px, TtfRuntimeUse use, int
         return nullptr;
     }
     font->system_ui = system_ui;
+    font->large_cache = large_cache;
     font->metrics = static_cast<TtfRuntimeMetric*>(
         FirmwareAllocatePsram(kMetricCount * sizeof(TtfRuntimeMetric)));
     font->bitmaps = static_cast<TtfRuntimeBitmap*>(
@@ -664,7 +668,7 @@ TtfRuntime* TtfRuntimeOpen(const char* path, int size_px, TtfRuntimeUse use, int
     std::fill_n(font->metrics, kMetricCount, TtfRuntimeMetric{});
     std::fill_n(font->bitmaps, kBitmapCount, TtfRuntimeBitmap{});
     // FreeType 栅格化统一放在独立 PSRAM 栈，避免增加 UI 和所有排版任务的栈。
-    if (FirmwareCreateTask(Worker, system_ui ? "ui_ttf" : "book_ttf", kWorkerStack, font, tskIDLE_PRIORITY + 2, &font->task, 0,
+    if (FirmwareCreateTask(Worker, large_cache ? "desk_ttf" : system_ui ? "ui_ttf" : "book_ttf", kWorkerStack, font, tskIDLE_PRIORITY + 2, &font->task, 0,
                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         ESP_LOGE(TAG, "font worker creation failed stack=%lu", static_cast<unsigned long>(kWorkerStack));
         TtfRuntimeClose(font);
@@ -685,7 +689,7 @@ TtfRuntime* TtfRuntimeOpen(const char* path, int size_px, TtfRuntimeUse use, int
     }
     {
         std::lock_guard<std::mutex> budget_lock(firmware_psram_budget_mutex);
-        font->bitmap_budget = system_ui ? kUiBitmapBudget : kBitmapMinimum;
+        font->bitmap_budget = large_cache ? kDisplayBitmapBudget : system_ui ? kUiBitmapBudget : kBitmapMinimum;
         if (!system_ui && FirmwarePsramCanAllocate(kBitmapBudget)) {
             font->bitmap_budget = kBitmapBudget;
         }

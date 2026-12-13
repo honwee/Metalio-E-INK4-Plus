@@ -252,13 +252,16 @@ bool MuseBriefFromJson(const char* json, size_t length, bool strict, MuseBrief& 
             MuseBriefItem item;
             if (!ReadString(item_json, "title", true, true, item_where, item.title, error) ||
                 !ReadString(item_json, "summary", false, true, item_where, item.summary, error) ||
-                !ReadString(item_json, "body", false, false, item_where, item.body, error)) {
+                !ReadString(item_json, "body", false, false, item_where, item.body, error) ||
+                !ReadString(item_json, "detail", false, true, item_where, item.detail, error)) {
                 return false;
             }
             if (strict && (!CheckChars(item.title, kMuseBriefItemTitleMaxChars, item_where, "title",
                                        ", aim for 20 Chinese characters", error) ||
                            !CheckChars(item.summary, kMuseBriefItemSummaryMaxChars, item_where, "summary",
-                                       ", aim for 24 Chinese characters; put details in body", error))) {
+                                       ", aim for 24 Chinese characters; put details in body", error) ||
+                           !CheckChars(item.detail, kMuseBriefItemDetailMaxChars, item_where, "detail",
+                                       ", aim for 30-50 Chinese characters in one or two sentences", error))) {
                 return false;
             }
             const cJSON* sources = cJSON_GetObjectItemCaseSensitive(item_json, "sources");
@@ -515,7 +518,7 @@ std::string MuseBriefToJson(const MuseBrief& brief) {
     for (const auto& section : brief.sections) {
         estimate += section.name.size() + 32;
         for (const auto& item : section.items) {
-            estimate += item.title.size() + item.summary.size() + item.body.size() + 96;
+            estimate += item.title.size() + item.summary.size() + item.body.size() + item.detail.size() + 112;
         }
     }
     out.reserve(estimate + estimate / 16);
@@ -548,6 +551,10 @@ std::string MuseBriefToJson(const MuseBrief& brief) {
             if (!item.body.empty()) {
                 out.append(",\"body\":");
                 AppendJsonString(out, item.body);
+            }
+            if (!item.detail.empty()) {
+                out.append(",\"detail\":");
+                AppendJsonString(out, item.detail);
             }
             if (!item.sources.empty()) {
                 out.append(",\"sources\":[");
@@ -593,4 +600,108 @@ std::string MuseBriefToText(const MuseBrief& brief, size_t max_bytes) {
         out.resize(MuseUtf8Prefix(out, max_bytes));
     }
     return out;
+}
+
+// ---- 桌面简报的编排 ---------------------------------------------------------------
+
+std::vector<MuseDeskEntry> MuseDeskOrder(const MuseBrief& brief) {
+    std::vector<MuseDeskEntry> order;
+    order.reserve(brief.ItemCount());
+    for (size_t s = 0; s < brief.sections.size(); ++s) {
+        if (!brief.sections[s].items.empty()) {
+            order.push_back({static_cast<uint8_t>(s), 0});
+        }
+    }
+    for (size_t s = 0; s < brief.sections.size(); ++s) {
+        for (size_t i = 1; i < brief.sections[s].items.size(); ++i) {
+            order.push_back({static_cast<uint8_t>(s), static_cast<uint8_t>(i)});
+        }
+    }
+    return order;
+}
+
+MuseDeskPaging MuseDeskPaginate(size_t total) {
+    MuseDeskPaging paging;
+    if (total == 0) {
+        return paging;
+    }
+    paging.pages = static_cast<int>((total + 4) / 5);
+    paging.per_page = static_cast<int>((total + paging.pages - 1) / paging.pages);
+    // 均分之后末页可能为空（例如 6 条：2 页 × 3 条），按实际需要的页数收拢
+    paging.pages = static_cast<int>((total + paging.per_page - 1) / paging.per_page);
+    return paging;
+}
+
+std::string MuseDeskHeroTitle(const MuseBriefItem& item) {
+    if (item.summary.empty()) {
+        return item.title;
+    }
+    return item.title + kCommaWide + item.summary;
+}
+
+// 前 n 个字符的字节长度
+static size_t CharsToBytes(const std::string& text, size_t chars) {
+    size_t at = 0;
+    for (size_t n = 0; n < chars && at < text.size(); ++n) {
+        at += Utf8Step(text, at);
+    }
+    return at;
+}
+
+std::string MuseDeskHeroBody(const MuseBriefItem& item, size_t limit_chars) {
+    std::string body;
+    for (const char c : item.body.empty() ? item.detail : item.body) {
+        if (c != '\n') {
+            body.push_back(c);
+        }
+    }
+    Trim(body);
+    if (limit_chars == 0 || MuseUtf8Chars(body) <= limit_chars) {
+        return body;
+    }
+    const size_t limit = CharsToBytes(body, limit_chars);
+    // 在限额内找最后一个句末标点（。；），它之后截断
+    size_t cut = std::string::npos;
+    for (const char* mark : {kPeriodWide, "\xEF\xBC\x9B"}) {
+        const size_t at = body.rfind(mark, limit >= 3 ? limit - 3 : 0);
+        if (at != std::string::npos && at + 3 <= limit && (cut == std::string::npos || at > cut)) {
+            cut = at;
+        }
+    }
+    if (cut != std::string::npos && MuseUtf8Chars(body.substr(0, cut)) > limit_chars / 3) {
+        return body.substr(0, cut + 3);
+    }
+    std::string head = body.substr(0, limit);
+    // 去掉末尾的逗号、句号、顿号、分号、冒号与空格再补省略号
+    static const char* const kTrailing[] = {"\xEF\xBC\x8C", kPeriodWide, "\xE3\x80\x81", "\xEF\xBC\x9B", kColonWide, " "};
+    for (bool trimmed = true; trimmed && !head.empty();) {
+        trimmed = false;
+        for (const char* mark : kTrailing) {
+            if (EndsWith(head, mark)) {
+                head.resize(head.size() - std::strlen(mark));
+                trimmed = true;
+            }
+        }
+    }
+    return head + "\xE2\x80\xA6";
+}
+
+std::string MuseDeskDetail(const MuseBriefItem& item) {
+    if (!item.detail.empty()) {
+        return item.detail;
+    }
+    std::string body;
+    for (const char c : item.body) {
+        if (c != '\n') {
+            body.push_back(c);
+        }
+    }
+    const std::string& summary = item.summary;
+    if (!body.empty() && (MuseUtf8Chars(summary) < 16 || body.compare(0, item.title.size(), item.title) == 0)) {
+        return body;
+    }
+    if (!body.empty() && !summary.empty() && body.find(summary) == std::string::npos) {
+        return summary + kPeriodWide + body;
+    }
+    return body.empty() ? summary : body;
 }

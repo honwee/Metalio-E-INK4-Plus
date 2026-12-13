@@ -8,6 +8,7 @@ struct TtfRuntime;
 enum class TtfRuntimeUse {
     Reader, // 阅读正文，保留分页步进及大容量位图缓存
     SystemUi, // 系统界面，紧凑缓存且不长期占用 SD 文件句柄
+    Display,  // 大字号展示（待机桌搭简报）：同 SystemUi 不长期占用 SD 文件句柄，位图缓存 512KB，预热后一期的字形常驻
 };
 
 /** @brief 打开按需渲染的 TTF/OTF 字体；失败返回空指针。 */

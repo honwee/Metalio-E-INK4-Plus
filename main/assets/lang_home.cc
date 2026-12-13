@@ -415,6 +415,13 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(MUSE_BRIEF_ORIENT_PORTRAIT, "竖屏", "Portrait") \
     X(MUSE_BRIEF_ORIENT_LANDSCAPE, "横屏", "Landscape") \
     X(MUSE_BRIEF_ORIENT_LANDSCAPE_FLIPPED, "横屏（反向）", "Landscape (flipped)") \
+    X(MUSE_DESK_MASTHEAD_FMT, "%s · 每日要点", "%s · Daily brief") \
+    X(MUSE_DESK_DATE_FMT, "%d月%d日 %s", "%d/%d %s") \
+    X(MUSE_DESK_CAROUSEL_FMT, "每 %d 分钟轮播", "Every %d min") \
+    X(MUSE_BRIEF_CAROUSEL, "待机轮播", "Standby carousel") \
+    X(MUSE_BRIEF_CAROUSEL_OFF, "关闭", "Off") \
+    X(MUSE_BRIEF_CAROUSEL_FMT, "每 %d 分钟", "Every %d min") \
+    X(MUSE_BRIEF_CAROUSEL_HINT, "待机简报有多页时，每隔这么久自动换到下一页（只刷屏，不联网、不读卡）。", "When the standby briefing has several pages, turn to the next page at this interval (screen refresh only, no network, no SD card).") \
     X(MUSE_BRIEF_ORIENT_HINT, "只影响简报看板和待机简报；自动时按设备摆放的方向切换，历史、设置等页面始终竖屏。", "Applies to the briefing board and the standby briefing only. Auto follows how the device is placed; other views stay portrait.") \
     X(MUSE_STATE_NAMED_FMT, "%s · %s", "%s · %s") \
     X(PHONE_END_CALL, "结束", "End") \

@@ -1284,6 +1284,14 @@ void LvAdapterEpdiy::FreezeFlush(bool on) {
     s_freeze_updates.store(on, std::memory_order_relaxed);
 }
 
+bool LvAdapterEpdiy::RenderScreenNow() {
+    if (lv_screen_active() == nullptr) {
+        return false;
+    }
+    lv_obj_invalidate(lv_screen_active());
+    return RefreshDisplayNow(s_disp, true);
+}
+
 void LvAdapterEpdiy::ApplyStatusTextLocked(const char* status) {
     const char* body = (status != nullptr) ? status : "";
     if (std::strcmp(status_body_cache_, body) != 0) {

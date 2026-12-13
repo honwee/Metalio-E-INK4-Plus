@@ -258,6 +258,10 @@ void Application::DispatchClockTick() {
     if (SystemState::GetInstance().IsReady() && tick % 10 == 0 && !StandbyPresentation::IsActive()) {
         TimeServiceSyncNetwork();
     }
+    // 天气（Open-Meteo）：每分钟问一次，缓存一小时内新鲜或没联网时不发请求
+    if (SystemState::GetInstance().IsReady() && tick % 60 == 30 && !StandbyPresentation::IsActive()) {
+        WeatherView_RequestEnsure();
+    }
     if (SystemState::GetInstance().Phase() == SystemPhase::Running && !StandbyPresentation::IsActive()) {
         UiTryStartBootReadingSync();
     }

@@ -1,4 +1,5 @@
-// 主机单测：简报的纯文本回退解析、ink.brief 参数校验、禁则断行、看板分页。
+// 主机单测：简报的纯文本回退解析、ink.brief 参数校验（含 detail）、桌面简报编排、禁则断行、看板分页、
+// 农历与 Open-Meteo 响应解析。
 // 运行：tools/muse/host_test/run.sh
 #include <cassert>
 #include <cstdio>
@@ -7,6 +8,8 @@
 #include <sstream>
 #include <string>
 #include "business/muse/muse_brief.h"
+#include "business/weather/lunar_calendar.h"
+#include "business/weather/open_meteo.h"
 #include "ui/common/widgets/muse_board_layout.h"
 #include "ui/common/widgets/text_flow_core.h"
 
@@ -316,11 +319,227 @@ static void TestPaginate() {
     CHECK(MuseBoardPaginate({}, 50, 8, 10, 300, 1).size() == 1);  // 没有内容也有一页
 }
 
+
+// detail 字段：解析、上限、存盘往返；旧文件没有 detail 也能读
+static void TestDetail(const std::string& dir) {
+    MuseBrief brief;
+    std::string error;
+    const std::string sample = ReadFile(dir + "/../sample_brief.json");
+    CHECK(MuseBriefFromJson(sample.c_str(), sample.size(), true, brief, error));
+    for (const auto& section : brief.sections) {
+        for (const auto& item : section.items) {
+            CHECK(!item.detail.empty());
+            CHECK(MuseUtf8Chars(item.detail) <= kMuseBriefItemDetailMaxChars);
+        }
+    }
+    // 存盘再读回，detail 不变
+    brief.id = 3;
+    const std::string json = MuseBriefToJson(brief);
+    CHECK(json.find("\"detail\":") != std::string::npos);
+    MuseBrief again;
+    CHECK(MuseBriefFromJson(json.c_str(), json.size(), false, again, error));
+    CHECK_EQ(again.sections[1].items[0].detail, brief.sections[1].items[0].detail);
+    // 旧文件：没有 detail 字段
+    const std::string legacy =
+        "{\"version\":1,\"id\":5,\"time\":1765555555,\"title\":\"t\",\"sections\":[{\"name\":\"a\",\"items\":"
+        "[{\"title\":\"x\",\"summary\":\"y\",\"body\":\"z\"}]}]}";
+    CHECK(MuseBriefFromJson(legacy.c_str(), legacy.size(), false, again, error));
+    CHECK(again.sections[0].items[0].detail.empty());
+    CHECK(MuseBriefToJson(again).find("detail") == std::string::npos);  // 空的不写
+    // 上限：detail 60 个字符为硬上限；summary 放宽到 60
+    const auto item_json = [](const std::string& fields) {
+        return "{\"title\":\"t\",\"sections\":[{\"name\":\"a\",\"items\":[{\"title\":\"x\"," + fields + "}]}]}";
+    };
+    std::string text60, text61;
+    for (int i = 0; i < 60; ++i) {
+        text60 += "\xE5\xAD\x97";  // 字
+    }
+    text61 = text60 + "a";
+    std::string ok = item_json("\"detail\":\"" + text60 + "\",\"summary\":\"" + text60 + "\"");
+    CHECK(MuseBriefFromJson(ok.c_str(), ok.size(), true, brief, error));
+    CHECK(MuseUtf8Chars(brief.sections[0].items[0].detail) == 60);
+    std::string bad = item_json("\"detail\":\"" + text61 + "\"");
+    CHECK(!MuseBriefFromJson(bad.c_str(), bad.size(), true, brief, error));
+    CHECK(error.find("sections[0].items[0].detail is too long (max 60") != std::string::npos);
+    bad = item_json("\"summary\":\"" + text61 + "\"");
+    CHECK(!MuseBriefFromJson(bad.c_str(), bad.size(), true, brief, error));
+    CHECK(error.find("summary is too long (max 60") != std::string::npos);
+    bad = item_json("\"detail\":3");
+    CHECK(!MuseBriefFromJson(bad.c_str(), bad.size(), true, brief, error));
+    CHECK(error.find("detail must be a string") != std::string::npos);
+    // detail 是单行：换行变空格
+    ok = item_json("\"detail\":\"\\u7b2c\\u4e00\\u53e5\\n\\u7b2c\\u4e8c\\u53e5\"");
+    CHECK(MuseBriefFromJson(ok.c_str(), ok.size(), true, brief, error));
+    CHECK_EQ(brief.sections[0].items[0].detail, "第一句 第二句");
+    // 读回文件不按字数拒绝（strict=false）
+    bad = item_json("\"detail\":\"" + text61 + "\"");
+    CHECK(MuseBriefFromJson(bad.c_str(), bad.size(), false, brief, error));
+}
+
+// 桌面简报的编排：条目顺序、分页均衡、头条与次要条目的取值
+static void TestDesk(const std::string& dir) {
+    MuseBrief brief;
+    std::string error;
+    const std::string sample = ReadFile(dir + "/../sample_brief.json");
+    CHECK(MuseBriefFromJson(sample.c_str(), sample.size(), true, brief, error));
+    const auto order = MuseDeskOrder(brief);
+    CHECK(order.size() == 12);
+    // 先各分栏第一条：主线、社区、福利
+    CHECK(order[0].section == 0 && order[0].item == 0);
+    CHECK(order[1].section == 1 && order[1].item == 0);
+    CHECK(order[2].section == 2 && order[2].item == 0);
+    // 再其余按原序：主线 1..4、社区 1..4、福利 1
+    CHECK(order[3].section == 0 && order[3].item == 1);
+    CHECK(order[7].section == 1 && order[7].item == 1);
+    CHECK(order[11].section == 2 && order[11].item == 1);
+    // 与原型一致：12 条 → 3 页 × 4 条，第 2 页头条是「Muse 账号到处在送」，第 3 页头条是「Google Flow…」
+    MuseDeskPaging paging = MuseDeskPaginate(order.size());
+    CHECK(paging.pages == 3 && paging.per_page == 4);
+    const auto& hero2 = brief.sections[order[4].section].items[order[4].item];
+    CHECK_EQ(hero2.title, "Muse 账号到处在送");
+    const auto& hero3 = brief.sections[order[8].section].items[order[8].item];
+    CHECK_EQ(hero3.title, "Google Flow 生图不扣积分");
+    // 分页均衡与边界
+    const auto pages = [](size_t total, int p, int per) {
+        const MuseDeskPaging got = MuseDeskPaginate(total);
+        if (got.pages != p || got.per_page != per) {
+            std::printf("FAIL paginate(%u) = %d x %d, want %d x %d\n", static_cast<unsigned>(total), got.pages,
+                        got.per_page, p, per);
+            ++s_failed;
+        }
+    };
+    pages(0, 1, 0);
+    pages(1, 1, 1);
+    pages(5, 1, 5);
+    pages(6, 2, 3);
+    pages(7, 2, 4);
+    pages(11, 3, 4);
+    pages(16, 4, 4);
+    pages(40, 8, 5);
+    for (size_t total = 1; total <= 40; ++total) {
+        const MuseDeskPaging got = MuseDeskPaginate(total);
+        CHECK(got.per_page >= 1 && got.per_page <= 5);
+        CHECK(static_cast<size_t>(got.pages * got.per_page) >= total);
+        CHECK(static_cast<size_t>((got.pages - 1) * got.per_page) < total);  // 末页不空
+    }
+    // 头条大标题
+    CHECK_EQ(MuseDeskHeroTitle(brief.sections[0].items[0]), "OpenAI 营收吃紧，GPT-6.3 Astra 被推出来救场");
+    MuseBriefItem bare;
+    bare.title = "只有标题";
+    CHECK_EQ(MuseDeskHeroTitle(bare), "只有标题");
+    // 头条正文：优先在句末截断（与原型 body_of 一致）
+    const std::string body = MuseDeskHeroBody(brief.sections[0].items[0], 72);
+    CHECK_EQ(body, "转述《华尔街日报》称，OpenAI 11 月企业营收比 Q4 目标低 42%，GitHub、Jane Street 等大客户在 6.2 Astr…");
+    CHECK_EQ(MuseDeskHeroBody(brief.sections[0].items[0], 96),
+             "转述《华尔街日报》称，OpenAI 11 月企业营收比 Q4 目标低 42%，GitHub、Jane Street 等大客户在 6.2 Astra 高级版上的花费比上一代少了约 95%。");
+    MuseBriefItem sentences;
+    sentences.body = "第一句话说完了。第二句话也很长很长很长很长很长很长很长很长。";
+    CHECK_EQ(MuseDeskHeroBody(sentences, 12), "第一句话说完了。");
+    sentences.body = "短。后面是一句很长很长很长很长很长很长很长很长的话，";
+    CHECK_EQ(MuseDeskHeroBody(sentences, 12), "短。后面是一句很长很长很…");  // 句末太靠前：硬截
+    sentences.body.clear();
+    sentences.detail = "没有正文时用说明。";
+    CHECK_EQ(MuseDeskHeroBody(sentences, 40), "没有正文时用说明。");
+    // 次要条目的说明：detail 优先；否则按原型 detail_of 的规则
+    CHECK_EQ(MuseDeskDetail(brief.sections[1].items[1]), brief.sections[1].items[1].detail);
+    MuseBriefItem item;
+    item.title = "联发科路由器认证绕过漏洞";
+    item.summary = "有这类设备的值得查一下";
+    item.body = "联发科 Wi-Fi 路由器曝出严重认证绕过漏洞，有这类设备的值得查一下。";
+    CHECK_EQ(MuseDeskDetail(item), item.body);  // 一句话不足 16 字：用正文
+    item.title = "6.3 Astra 性价比";
+    item.summary = "智能指数只低 1 分，成本低 4 倍再多几个字";
+    item.body = "Artificial Analysis 称其智能指数比 Fable 5.2 只低约 1 分。";
+    CHECK_EQ(MuseDeskDetail(item), item.summary + "。" + item.body);
+    item.body.clear();
+    CHECK_EQ(MuseDeskDetail(item), item.summary);
+}
+
+// 农历：与公开的春节、中秋日期及闰月核对
+static void TestLunar() {
+    struct Case {
+        int y, m, d;
+        const char* expect;
+    };
+    const Case cases[] = {
+        {2000, 2, 5, "正月初一"},  {2001, 1, 24, "正月初一"}, {2010, 2, 14, "正月初一"}, {2015, 2, 19, "正月初一"},
+        {2020, 1, 25, "正月初一"}, {2021, 2, 12, "正月初一"}, {2022, 2, 1, "正月初一"},  {2023, 1, 22, "正月初一"},
+        {2024, 2, 10, "正月初一"}, {2025, 1, 29, "正月初一"}, {2026, 2, 17, "正月初一"}, {2027, 2, 6, "正月初一"},
+        {2028, 1, 26, "正月初一"}, {2030, 2, 3, "正月初一"},  {2023, 9, 29, "八月十五"},  {2024, 9, 17, "八月十五"},
+        {2025, 10, 6, "八月十五"}, {2020, 5, 23, "闰四月初一"}, {2023, 3, 22, "闰二月初一"}, {2025, 7, 25, "闰六月初一"},
+        {2024, 12, 31, "腊月初一"}, {2025, 1, 28, "腊月廿九"},  {2026, 2, 16, "腊月廿九"},  {2026, 12, 13, "冬月初五"},
+        {2024, 2, 9, "腊月三十"},  {2026, 3, 3, "正月十五"},
+    };
+    for (const auto& c : cases) {
+        char text[32];
+        const bool ok = LunarFormatDate(c.y, c.m, c.d, text, sizeof(text));
+        if (!ok || std::strcmp(text, c.expect) != 0) {
+            std::printf("FAIL lunar %04d-%02d-%02d = [%s], want [%s]\n", c.y, c.m, c.d, ok ? text : "(fail)", c.expect);
+            ++s_failed;
+        }
+    }
+    char text[32];
+    CHECK(!LunarFormatDate(1899, 12, 31, text, sizeof(text)));
+    CHECK(!LunarFormatDate(2100, 6, 1, text, sizeof(text)));
+    CHECK(!LunarFormatDate(2026, 2, 30, text, sizeof(text)));
+}
+
+// Open-Meteo：响应解析、WMO 天气码映射、请求地址
+static void TestOpenMeteo() {
+    const std::string body =
+        "{\"latitude\":31.25,\"longitude\":121.5,\"timezone\":\"Asia/Shanghai\",\"current_units\":{},"
+        "\"current\":{\"time\":\"2026-12-13T09:00\",\"interval\":900,\"temperature_2m\":7.6,\"weather_code\":45,"
+        "\"relative_humidity_2m\":88},\"daily\":{\"time\":[\"2026-12-13\"],\"temperature_2m_max\":[11.2],"
+        "\"temperature_2m_min\":[4.4]}}";
+    OpenMeteoNow now;
+    CHECK(OpenMeteoParse(body.c_str(), body.size(), now));
+    CHECK(now.temp == 8 && now.code == 45 && now.humidity == 88);
+    CHECK(now.has_range && now.temp_max == 11 && now.temp_min == 4);
+    CHECK_EQ(OpenMeteoPhenomCode(45), "18");   // 雾
+    CHECK_EQ(OpenMeteoPhenomCode(0), "00");    // 晴
+    CHECK_EQ(OpenMeteoPhenomCode(2), "01");    // 多云
+    CHECK_EQ(OpenMeteoPhenomCode(3), "02");    // 阴
+    CHECK_EQ(OpenMeteoPhenomCode(61), "07");   // 小雨
+    CHECK_EQ(OpenMeteoPhenomCode(63), "08");   // 中雨
+    CHECK_EQ(OpenMeteoPhenomCode(65), "09");   // 大雨
+    CHECK_EQ(OpenMeteoPhenomCode(95), "04");   // 雷阵雨
+    CHECK_EQ(OpenMeteoPhenomCode(73), "15");   // 中雪
+    CHECK(OpenMeteoPhenomCode(42) == nullptr);
+    CHECK(!OpenMeteoParse("{\"error\":true,\"reason\":\"bad\"}", 31, now));
+    CHECK(!OpenMeteoParse("{\"current\":{\"temperature_2m\":\"x\"}}", 37, now));
+    CHECK(!OpenMeteoParse("not json", 8, now));
+    const std::string neg = "{\"current\":{\"temperature_2m\":-0.6,\"weather_code\":71}}";
+    CHECK(OpenMeteoParse(neg.c_str(), neg.size(), now));
+    CHECK(now.temp == -1 && !now.has_range && now.humidity < 0);
+    char url[256];
+    CHECK(OpenMeteoBuildUrl(31.2304, 121.4737, url, sizeof(url)));
+    CHECK_EQ(url,
+             "https://api.open-meteo.com/v1/forecast?latitude=31.2304&longitude=121.4737"
+             "&current=temperature_2m,weather_code,relative_humidity_2m"
+             "&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1");
+    CHECK(!OpenMeteoBuildUrl(91, 0, url, sizeof(url)));
+    // 位置文本：「城市,纬度,经度」（也接受全角逗号）
+    WeatherLocationText loc;
+    CHECK(WeatherParseLocationLine("上海,31.2304,121.4737\n", loc));
+    CHECK_EQ(loc.city, "上海");
+    CHECK(loc.latitude > 31.23 && loc.latitude < 31.231 && loc.longitude > 121.47 && loc.longitude < 121.48);
+    CHECK(WeatherParseLocationLine("\xEF\xBB\xBF" "London\xEF\xBC\x8C" "51.5072\xEF\xBC\x8C" "-0.1276", loc));
+    CHECK_EQ(loc.city, "London");
+    CHECK(loc.longitude < 0);
+    CHECK(!WeatherParseLocationLine("上海,131,121", loc));
+    CHECK(!WeatherParseLocationLine("上海,31.2", loc));
+    CHECK(!WeatherParseLocationLine(",31,121", loc));
+}
+
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : ".";
     TestRealSample(dir);
     TestTextRejects();
     TestJsonLimits(dir);
+    TestDetail(dir);
+    TestDesk(dir);
+    TestLunar();
+    TestOpenMeteo();
     TestTextFlow();
     TestPaginate();
     std::printf(s_failed ? "%d check(s) failed\n" : "all checks passed\n", s_failed);

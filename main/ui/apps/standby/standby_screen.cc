@@ -221,6 +221,10 @@ void StandbyPresentation::Show() {
     if (auto* disp = LVAdapterDisplay::Instance()) {
         disp->BeginStandbyEnterPaint();
     }
+    if (muse_brief && !StandbyMuse_Prerender()) {
+        // 预渲染没成：等 LVGL 把第一页正常画一帧再让待机任务定格
+        s_paint_flushed.store(0, std::memory_order_relaxed);
+    }
 
     PowerLifecyclePauseStandbyActivities();
 }
@@ -309,18 +313,136 @@ bool StandbyPresentation::UsesWallpaper() {
     return s_variant != StandbyVariant::MuseBrief && Wallpaper_HasStandbySelection();
 }
 
-bool StandbyPresentation::RefreshMuseBrief() {
-    if (!PowerLifecycleIsStandby() || s_variant != StandbyVariant::MuseBrief) {
+int64_t StandbyPresentation::MuseCarouselDueUs() {
+    return StandbyMuse_CarouselDueUs();
+}
+
+void StandbyPresentation::MuseCarouselPostpone() {
+    StandbyMuse_CarouselPostpone();
+}
+
+static SemaphoreHandle_t s_carousel_done = nullptr;
+static std::atomic<bool> s_carousel_ok{false};
+
+static void CarouselStepAsync(void* /*arg*/) {
+    s_carousel_ok.store(PowerLifecycleIsStandby() && s_variant == StandbyVariant::MuseBrief &&
+                        StandbyMuse_CarouselStep());
+    if (s_carousel_done != nullptr) {
+        xSemaphoreGive(s_carousel_done);
+    }
+}
+
+bool StandbyPresentation::MuseCarouselStep() {
+    if (!PowerLifecycleIsStandby() || StandbyMuse_CarouselDueUs() == 0) {
         return false;
     }
-    // 先换绘制令牌：IsPaintReady 要等这次重画的帧 flush 完才为真
-    const uint32_t token = s_paint_token.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (!StandbyMuseBriefRefresh()) {
-        s_paint_flushed.store(token, std::memory_order_relaxed);  // 没有重画：仍算已就绪
+    if (s_carousel_done == nullptr) {
+        s_carousel_done = xSemaphoreCreateBinary();
+    }
+    if (s_carousel_done == nullptr) {
         return false;
     }
-    s_paint_flushed.store(0, std::memory_order_relaxed);
-    return true;
+    while (xSemaphoreTake(s_carousel_done, 0) == pdTRUE) {
+    }
+    s_carousel_ok.store(false);
+    // 与 Park 一样放到 LVGL 线程（CPU1）上刷，调用方（standby_lp，CPU0）只等结果
+    bool queued = false;
+    for (int i = 0; i < 20 && !queued; ++i) {
+        queued = ScreenLvAsyncUrgent(CarouselStepAsync);
+        if (!queued) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+    }
+    if (!queued) {
+        ESP_LOGW(TAG, "carousel: async queue full, skip");
+        return false;
+    }
+    if (xSemaphoreTake(s_carousel_done, pdMS_TO_TICKS(30000)) != pdTRUE) {
+        ESP_LOGW(TAG, "carousel: step timeout");
+        return false;
+    }
+    return s_carousel_ok.load();
+}
+
+// ---- 调试：不进待机预览桌搭简报 -------------------------------------------------------
+
+static lv_obj_t* s_preview_root = nullptr;
+static int s_preview_restore_orient = -1;
+
+static void OnPreviewDeleted(lv_event_t* /*e*/) {
+    // 底层页面被整页重建时预览跟着被删：只清指针，方向与全屏在关闭时还原
+    s_preview_root = nullptr;
+    StandbyMuse_Teardown();
+}
+
+static void OnPreviewClicked(lv_event_t* /*e*/) {
+    // 不能在自己的事件回调里删自己：排到下一轮
+    ScreenLvAsync([](void*) { StandbyPresentation::MusePreviewClose(); });
+}
+
+StandbyPresentation::MusePreviewInfo StandbyPresentation::MusePreview(int page, int orient) {
+    MusePreviewInfo info;
+    if (PowerLifecycleIsStandby()) {
+        return info;
+    }
+    MusePreviewClose();
+    lv_obj_t* under = lv_screen_active();
+    if (under == nullptr) {
+        return info;
+    }
+    const int target = orient == kDisplayUiPortrait || orient == kDisplayUiLandLeft || orient == kDisplayUiLandRight
+                           ? orient
+                           : StandbyMuse_Orient();
+    s_preview_restore_orient = DisplayUiGetOrient();
+    DisplayUiSetFullScreen(true);
+    if (DisplayUiSetOrient(target)) {
+        if (auto* disp = LVAdapterDisplay::Instance()) {
+            disp->RequestFullOnNextCommit();
+        }
+    }
+    lv_obj_t* overlay = lv_obj_create(under);
+    lv_obj_remove_style_all(overlay);
+    lv_obj_add_flag(overlay, LV_OBJ_FLAG_FLOATING);
+    lv_obj_set_size(overlay, LV_HOR_RES, LV_VER_RES);
+    lv_obj_set_pos(overlay, 0, 0);
+    lv_obj_add_flag(overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_move_foreground(overlay);
+    lv_obj_add_event_cb(overlay, OnPreviewClicked, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(overlay, OnPreviewDeleted, LV_EVENT_DELETE, nullptr);
+    s_preview_root = overlay;
+    info = StandbyMuse_BuildPreview(overlay, page);
+    info.orient = DisplayUiGetOrient();
+    ESP_LOGI(TAG, "preview page=%d/%d orient=%d ok=%d ttf=%d bytes=%u roundtrip=%d ms=%u", info.page + 1, info.pages,
+             info.orient, info.ok, info.ttf, info.frame_bytes, info.roundtrip, info.render_ms);
+    return info;
+}
+
+void StandbyPresentation::MusePreviewClose() {
+    lv_obj_t* overlay = s_preview_root;
+    if (overlay != nullptr) {
+        lv_obj_remove_event_cb(overlay, OnPreviewDeleted);
+        s_preview_root = nullptr;
+        StandbyMuse_Teardown();
+        lv_obj_delete(overlay);
+    }
+    if (s_preview_restore_orient < 0) {
+        return;
+    }
+    const int orient = s_preview_restore_orient;
+    s_preview_restore_orient = -1;
+    if (PowerLifecycleIsStandby()) {
+        return;  // 已进待机：方向由待机页管理，退出待机时还原
+    }
+    DisplayUiSetFullScreen(false);
+    DisplayUiSetOrient(orient);
+    if (auto* disp = LVAdapterDisplay::Instance()) {
+        disp->RequestFullOnNextCommit();
+    }
+    EpdRequestScreenChange(true);
+    if (lv_screen_active() != nullptr) {
+        lv_obj_invalidate(lv_screen_active());
+    }
 }
 
 void StandbyPresentation::NotifyFlushCompleted() {
