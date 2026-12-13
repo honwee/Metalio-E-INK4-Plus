@@ -110,14 +110,14 @@ bool AudioRuntime::AcquireLocalPlayback(void* owner, bool skip_idle_check) {
     return true;
 }
 
-bool AudioRuntime::AcquireLocalRecording(void* owner) {
+bool AudioRuntime::AcquireLocalRecording(void* owner, bool skip_idle_check) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto* codec = Board::GetInstance().GetAudioCodec();
     if (!codec || codec->input_sample_rate() != 16000 ||
         (codec->input_channels() != 1 && !(codec->input_channels() == 2 && codec->input_reference()))) {
         return false;
     }
-    return AcquireLocalPlayback(owner);
+    return AcquireLocalPlayback(owner, skip_idle_check);
 }
 
 bool AudioRuntime::ReadLocalRecording(void* owner, std::vector<int16_t>& pcm) {

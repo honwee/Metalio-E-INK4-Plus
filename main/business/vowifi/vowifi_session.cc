@@ -42,7 +42,7 @@ std::string LowerHex(const uint8_t* data, size_t n) {
 }
 
 // 缓冲较大（约 5 KB），放在堆上，不占调用任务的栈
-class Runner {
+class Runner : public FrameSink {
 public:
     enum class Got : uint8_t { Text, Timeout, Stop, End };
 
@@ -54,6 +54,8 @@ public:
         idle_ms_ = ms;
         last_in_ = host_.NowMs();
     }
+    // 握手完成后才分发通话帧、调用 Pump
+    void set_ready() { ready_ = true; }
 
     bool Upgrade(const SessionParams& p, uint64_t deadline, SessionEnd& end) {
         uint8_t random[16];
@@ -120,6 +122,11 @@ public:
                     case ml::WsEvent::kText:
                         text_len_ = ev.size;
                         return Got::Text;
+                    case ml::WsEvent::kBinary:
+                        if (ready_) {
+                            host_.OnBinary(message_, ev.size);
+                        }
+                        continue;
                     case ml::WsEvent::kPing:
                         if (!SendFrame(ml::kWsPong, decoder_.control(), ev.size)) {
                             end = SessionEnd::TransportError;
@@ -136,7 +143,7 @@ public:
                         end = SessionEnd::ProtocolError;
                         return Got::End;
                     default:
-                        continue;  // pong、二进制、超长消息：忽略
+                        continue;  // pong、超长消息：忽略
                 }
             }
             if (host_.ShouldStop()) {
@@ -151,6 +158,14 @@ public:
                 return Got::End;
             }
             int wait = kSliceMs;
+            if (ready_) {
+                const int want = host_.Pump(*this);
+                if (want < 0) {
+                    end = SessionEnd::TransportError;
+                    return Got::End;
+                }
+                wait = std::min(wait, want);
+            }
             if (deadline != 0 && deadline - now < static_cast<uint64_t>(wait)) {
                 wait = static_cast<int>(deadline - now);
             }
@@ -167,8 +182,12 @@ public:
         }
     }
 
-    bool SendText(const std::string& text) {
+    bool SendText(const std::string& text) override {
         return !text.empty() && SendFrame(ml::kWsText, reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    }
+
+    bool SendBinary(const uint8_t* data, size_t len) override {
+        return len != 0 && SendFrame(ml::kWsBinary, data, len);
     }
 
     // 客户端帧必须加掩码；头与负载拼成一次写
@@ -200,6 +219,7 @@ private:
     size_t text_len_ = 0;
     uint64_t last_in_ = 0;
     uint32_t idle_ms_ = 0;
+    bool ready_ = false;
 };
 
 }  // namespace
@@ -269,6 +289,7 @@ SessionEnd RunSession(Link& link, Executor& executor, SessionHost& host, const S
     int ping = ready.ping_sec > 0 ? ready.ping_sec : 15;
     ping = ping < 5 ? 5 : (ping > 300 ? 300 : ping);
     runner->set_idle(static_cast<uint32_t>(3 * ping) * 1000);
+    runner->set_ready();
     host.OnReady(ping);
     host.OnPhase(Phase::Ready);
 
@@ -288,6 +309,10 @@ SessionEnd RunSession(Link& link, Executor& executor, SessionHost& host, const S
         }
         if (in.kind == InKind::Status) {
             host.OnStatus(in.state);
+            continue;
+        }
+        if (in.kind == InKind::Other) {
+            host.OnTyped(runner->text(), runner->text_len());  // 通话控制等
             continue;
         }
         if (in.kind != InKind::Request) {

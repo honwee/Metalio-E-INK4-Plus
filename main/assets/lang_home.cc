@@ -313,6 +313,9 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(PHONE_NETWORK_LOST, "网络中断，通话已结束", "Network lost. Call ended.")                                                                                                             \
     X(PHONE_START_FAILED, "系统忙，请稍后重试", "System busy. Try again later.")                                                                                                           \
     X(PHONE_NO_VOLTE, "VoLTE 未注册，无法通话\n请确认 SIM 卡已开通 VoLTE", "VoLTE not registered.\nCheck that the SIM supports VoLTE.")                                                   \
+    X(PHONE_NO_VOLTE_NO_VOWIFI, "VoLTE 未注册，VoWiFi 未就绪", "VoLTE not registered, VoWiFi not ready.") \
+    X(PHONE_MUTE, "静音", "Mute") \
+    X(PHONE_UNMUTE, "取消静音", "Unmute") \
     X(PHONE_AUDIO_ROUTE_FAILED, "音频切换失败，未拨号", "Audio switch failed; no call placed") \
     X(PHONE_AUDIO_ERROR_FMT, "音频切换失败：%s（%d），未拨号", "Audio switch failed: %s (%d). No call placed.") \
     X(PHONE_AUDIO_NOT_READY, "设备未就绪", "device not ready") \
