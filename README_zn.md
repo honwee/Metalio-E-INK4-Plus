@@ -218,7 +218,7 @@ flowchart TB
 
 Wi-Fi 配置同步保存在 NVS 和 SD 卡的 `metalio/e-ink/settings/wificonfig.json`；开机导入卡内配置。文件格式、失败恢复和密码保护见 [Wi-Fi 配置与 SD 同步](docs/wifi-config.md)。
 
-设备传输页支持通过 AP 热点或连接同一 Wi-Fi 的局域网上传、下载和管理文件，包括同名文件处理、取消上传、重命名、移动和删除。上传期间可浏览目录、追加任务并操作其他文件，下载暂不可用；接口、文件限制及 SDMMC 补丁说明见 [AP 文件管理](docs/ap-file-transfer.md)。
+设备传输页（设置 → 系统 → 传输）仅提供模拟 U 盘：将 SD 卡导出给电脑读写，关闭后设备重新挂载字体与媒体。云端下载、AP 热点与局域网网页传输已移除。
 
 ---
 

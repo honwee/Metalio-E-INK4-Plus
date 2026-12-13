@@ -17,9 +17,6 @@ public:
     /** @brief 创建设置→蓝牙子页入口 */
     static lv_obj_t* CreateBluetooth();
 
-    /** @brief 创建设置→测试子页入口 */
-    static lv_obj_t* CreateTest();
-
     /** @brief 创建设置页并打开按键与手势。 */
     static lv_obj_t* CreateKeys();
 

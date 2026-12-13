@@ -23,7 +23,6 @@
 #include "ui/apps/settings/settings_datetime_tab.h"
 #include "ui/apps/settings/settings_incoming_tab.h"
 #include "ui/apps/settings/settings_weather_tab.h"
-#include "ui/apps/settings/settings_test/settings_test_tab.h"
 #include "ui/apps/settings/settings_screen.h"
 #include "ui/application_ui.h"
 #include "ui/apps/settings/settings_keys.h"
@@ -67,7 +66,7 @@ enum class SettingsTab : int {
     // 12 原为 BLE 翻页器（已移除），数值保留不复用
     kKeys = 13,   // 按键与手势
     kDateTime = 11,  // 日期与时间
-    kTest = 8,
+    // 8 原为出厂测试（已移除），数值保留不复用
     kLog = 9,
     kAbout = 10,     // 关于始终放最后
 };
@@ -102,7 +101,6 @@ static constexpr SettingsTabEntry kTabs[] = {
     {SettingsTab::kBluetooth, &LangString_SETTINGS_TAB_BLUETOOTH, BluetoothScreen::BuildInto, BluetoothScreen::ResetUi},
     {SettingsTab::kKeys, &s_keys_tab_name, SettingsKeysBuild, nullptr},
     {SettingsTab::kDateTime, &LangString_SETTINGS_TAB_DATETIME, SettingsDateTimeTab_Build, SettingsDateTimeTab_Reset},
-    {SettingsTab::kTest, &LangString_SETTINGS_TAB_TEST, SettingsTestTab_Build, nullptr},
     {SettingsTab::kLog, &LangString_SETTINGS_TAB_LOG, SettingsLogTab_Build, SettingsLogTab_Reset},
     {SettingsTab::kAbout, &LangString_SETTINGS_TAB_ABOUT, SettingsAboutTab_Build, SettingsAboutTab_Reset},
 };
@@ -193,9 +191,6 @@ static ScreenFactory FactoryForTab(SettingsTab id) {
     }
     if (id == SettingsTab::kBluetooth) {
         return SettingsScreen::CreateBluetooth;
-    }
-    if (id == SettingsTab::kTest) {
-        return SettingsScreen::CreateTest;
     }
     return SettingsScreen::Create;
 }
@@ -289,7 +284,6 @@ static const char* TabIcon(SettingsTab id) {
         case SettingsTab::kWeather: return FONT_AWESOME_CLOUD_SUN;
         case SettingsTab::kLanguage: return FONT_AWESOME_GLOBE;
         case SettingsTab::kDateTime: return FONT_AWESOME_CLOCK;
-        case SettingsTab::kTest: return FONT_AWESOME_MICROCHIP_AI;
         case SettingsTab::kLog: return FONT_AWESOME_PEN_TO_SQUARE;
         default: return FONT_AWESOME_CIRCLE_INFO;
     }
@@ -371,10 +365,9 @@ static void CreateHomeRow(lv_obj_t* parent, SettingsTab id) {
             break;
         }
         case SettingsTab::kTheme: {
-            const char* names[] = {LangString_SETTINGS_THEME_WHITE, LangString_SETTINGS_THEME_GRAY,
-                LangString_SETTINGS_THEME_BORDER, LangString_SETTINGS_THEME_SLASH, LangString_SETTINGS_THEME_PIXEL};
-            const int style = HomeScreen::LoadCardStyle();
-            std::snprintf(summary, sizeof(summary), "%s", names[std::clamp(style, 0, 4)]);
+            const bool pixel = HomeScreen::LoadCardStyle() == HomeScreen::kCardStylePixel;
+            std::snprintf(summary, sizeof(summary), "%s",
+                          pixel ? LangString_SETTINGS_THEME_PIXEL : LangString_SETTINGS_THEME_WHITE);
             break;
         }
         case SettingsTab::kFont:
@@ -483,7 +476,7 @@ static void ShowHome() {
     SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_SYSTEM);
     auto* system = SettingsCreateListGroup(s_ui.content_page);
     CreateAppRow(system, UiAppId::Cloud, FONT_AWESOME_CLOUD_ARROW_UP);
-    for (auto id : {SettingsTab::kDateTime, SettingsTab::kTest, SettingsTab::kLog, SettingsTab::kAbout}) {
+    for (auto id : {SettingsTab::kDateTime, SettingsTab::kLog, SettingsTab::kAbout}) {
         CreateHomeRow(system, id);
     }
     for (auto* group : {connections, display, preferences, system}) {
@@ -678,11 +671,6 @@ lv_obj_t* SettingsScreen::CreateCellular() {
 
 lv_obj_t* SettingsScreen::CreateBluetooth() {
     s_pending_tab = SettingsTab::kBluetooth;
-    return CreateInternal();
-}
-
-lv_obj_t* SettingsScreen::CreateTest() {
-    s_pending_tab = SettingsTab::kTest;
     return CreateInternal();
 }
 

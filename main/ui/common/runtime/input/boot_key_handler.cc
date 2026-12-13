@@ -2,7 +2,6 @@
  * @brief 电源键分发
  */
 #include <esp_log.h>
-#include "ui/apps/cloud/cloud_screen.h"
 #include "sysmgmt/update/update_presentation.h"
 #include "sysmgmt/power/standby_presentation.h"
 #include "ui/common/runtime/input/boot_key_handler.h"
@@ -18,8 +17,6 @@ static bool OtaBlocks() {
 }
 
 static void EnterStandbyAsync(void* /*arg*/) {
-    CloudScreen::StopTransfer();
-    CloudScreen::ParkApForStandby();
     StandbyPresentation::Show();
 }
 

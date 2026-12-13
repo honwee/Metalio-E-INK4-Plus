@@ -14,7 +14,6 @@
 #include "boards/common/storage/SdCardManager.hpp"
 #include "boards/common/storage/sd_log_writer.h"
 #include "business/vowifi/vowifi_service.h"
-#include "business/diagnostics/aging_test.h"
 #include "business/muse/muse_service.h"
 #include "business/telephony/phone_call.h"
 #include "business/telephony/sms_service.h"
@@ -226,7 +225,6 @@ bool Application::Start() try {
 }
 
 void Application::DispatchClockTick() {
-    AgingTestPoll();
     const int tick = clock_ticks_.fetch_add(1) + 1;
     if (!status_work_queued_.exchange(true)) {
         if (!ScreenLvAsync(

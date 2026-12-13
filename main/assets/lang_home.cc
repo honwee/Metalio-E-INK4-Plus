@@ -69,7 +69,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BOOK_INDENT_ONE, "1字", "1 char")                                                                                                                                                    \
     X(BOOK_INDENT_TWO, "2字", "2 chars")                                                                                                                                                   \
     X(BOOK_INDENT_THREE, "3字", "3 chars")                                                                                                                                                 \
-    X(SETTINGS_TEST_FRONTLIGHT_START, "点击开启", "Tap to turn on")                                                                                                                        \
     X(STORAGE_IO_ERROR, "SD 卡读写异常，请检查后重试", "SD card read/write error. Check it and retry.")                                                                                                                       \
     X(TTF_SIZE_FAILED_FMT, "无法设置字号 %d", "Cannot set font size %d")                                                                                                                   \
     X(TTF_SD_IO_FAILED, "存储卡读写失败，请检查存储卡", "SD card read/write failed. Check the card.")                                                                                      \
@@ -161,85 +160,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BOOK_WEEK_SUN, "日", "S")                                                                                                                                                            \
     X(BOOK_WEEK_DURATION, "本周阅读时长", "This week")                                                                                                                                     \
     X(BOOK_TOTAL_DURATION, "总阅读时长", "Total reading time")                                                                                                                             \
-    X(TRANSFER_SD_CAPACITY_FAILED, "SD 卡容量读取失败", "Cannot read SD card capacity")                                                                                                    \
-    X(TRANSFER_RECOVERY_FAILED, "目录读取或上传恢复失败", "Cannot read directory or recover uploads")                                                                                      \
-    X(TRANSFER_DIRECTORY_MISSING, "目录不存在", "Directory not found")                                                                                                                     \
-    X(TRANSFER_DIRECTORY_FAILED, "目录读取失败，请检查 SD 卡后刷新",                                                                                                                       \
-      "Cannot read directory. Check the SD card and refresh.")                                                                                                                             \
-    X(TRANSFER_DOWNLOAD_BUSY, "上传期间暂不支持下载，请完成后重试",                                                                                                                        \
-      "Wait for the upload to finish before downloading.")                                                                                                                                 \
-    X(TRANSFER_READ_FAILED, "无法读取", "Cannot read file")                                                                                                                                \
-    X(TRANSFER_SD_FULL, "SD 卡空间不足，原文件保留", "SD card is full. The original file is preserved.")                                                                                   \
-    X(TRANSFER_MEMORY, "设备内存不足，上传已停止，原文件保留；请稍后重试",                                                                                                                 \
-      "Not enough memory. Upload stopped; the original file is preserved. Try again shortly.")                                                                                             \
-    X(STORAGE_RESTART_REQUIRED, "内存卡状态异常，请重启设备后再试",                                                                                                                        \
-      "SD card error. Restart the device and try again.")                                                                                                                                  \
-    X(TRANSFER_WRITE_FAILED, "SD 卡写入失败，原文件保留；请检查内存卡后重试",                                                                                                              \
-      "SD card write failed. The original file is preserved. Check the card and retry.")                                                                                                   \
-    X(TRANSFER_DISCONNECTED, "连接中断，未提交的文件已清理，原文件保留",                                                                                                                   \
-      "Disconnected. Uncommitted files were removed; the original file is preserved.")                                                                                                     \
-    X(TRANSFER_UPLOAD_BUSY, "已有上传在进行，请稍后重试", "An upload is in progress. Try again shortly.")                                                                                  \
-    X(TRANSFER_INVALID_ID, "上传任务标识无效", "Invalid upload ID")                                                                                                                        \
-    X(TRANSFER_ALREADY_HANDLED, "此上传任务已处理，请刷新目录确认结果",                                                                                                                    \
-      "Upload already processed. Refresh the directory to check the result.")                                                                                                              \
-    X(TRANSFER_ENCODING_UNSUPPORTED, "不支持此上传编码，请刷新页面重试",                                                                                                                   \
-      "Unsupported upload encoding. Refresh the page and retry.")                                                                                                                          \
-    X(TRANSFER_INVALID_FILE, "文件名、路径或文件大小无效", "Invalid file name, path or size")                                                                                              \
-    X(TRANSFER_INVALID_SIZE, "文件大小无效", "Invalid file size")                                                                                                                          \
-    X(TRANSFER_SD_CAPACITY_UNAVAILABLE, "无法读取 SD 卡容量", "Cannot read SD card capacity")                                                                                              \
-    X(TRANSFER_EXISTS_CHOOSE, "已存在同名项目，请重新选择处理方式",                                                                                                                        \
-      "An item with this name already exists. Choose how to proceed.")                                                                                                                     \
-    X(TRANSFER_TARGET_CHECK_FAILED, "无法检查目标文件", "Cannot check the destination file")                                                                                               \
-    X(TRANSFER_TEMP_FAILED, "无法创建临时文件，原文件保留",                                                                                                                                \
-      "Cannot create temporary file. The original file is preserved.")                                                                                                                     \
-    X(TRANSFER_INCOMPLETE, "上传不完整，原文件保留", "Incomplete upload. The original file is preserved.")                                                                                 \
-    X(TRANSFER_CANCELLED, "上传已取消，原文件保留", "Upload cancelled. The original file is preserved.")                                                                                   \
-    X(TRANSFER_TARGET_CHANGED, "同名项目已变化，请重新上传", "The destination item has changed. Upload again.")                                                                            \
-    X(TRANSFER_TARGET_CHECK_PRESERVED, "无法检查目标文件，原文件保留",                                                                                                                     \
-      "Cannot check the destination file. The original file is preserved.")                                                                                                                \
-    X(TRANSFER_BACKUP_FAILED, "无法保护原文件，已取消覆盖",                                                                                                                                \
-      "Cannot back up the original file. Replacement cancelled.")                                                                                                                          \
-    X(TRANSFER_COMMIT_FAILED, "提交失败，原文件保留", "Save failed. The original file is preserved.")                                                                                      \
-    X(TRANSFER_RESTORE_FAILED, "提交失败，原文件备份已保留，恢复 SD 卡后刷新目录重试",                                                                                                     \
-      "Save failed. The original backup is preserved. Restore the SD card, refresh and retry.")                                                                                            \
-    X(TRANSFER_INVALID_STREAM, "压缩流或数据长度错误，原文件保留",                                                                                                                         \
-      "Invalid compressed data or length. The original file is preserved.")                                                                                                                \
-    X(TRANSFER_UPLOAD_MISSING, "未找到此连接的上传任务", "No upload found for this connection")                                                                                            \
-    X(TRANSFER_INVALID_COMMAND, "上传命令无效", "Invalid upload command")                                                                                                                  \
-    X(TRANSFER_PATH_BUSY, "此路径正在上传，请完成后重试", "An upload is using this path. Wait for it to finish.")                                                                          \
-    X(TRANSFER_CREATE_FAILED, "创建失败", "Creation failed")                                                                                                                               \
-    X(TRANSFER_DELETE_ROOT_INVALID, "路径无效或不允许删除根目录",                                                                                                                          \
-      "Invalid path or root directory deletion is not allowed")                                                                                                                            \
-    X(TRANSFER_DIRECTORY_BUSY, "此路径包含正在上传的文件，请完成后重试",                                                                                                                   \
-      "This directory contains an active upload. Wait for it to finish.")                                                                                                                  \
-    X(TRANSFER_DELETE_PARTIAL,                                                                                                                                                             \
-      "部分项目未删除，可能是文件使用中、路径过长或 SD 卡异常；已删除内容无法恢复，请刷新确认",                                                                                            \
-      "Some items could not be deleted. Files may be in use, paths too long, or the SD card faulty. Deleted items cannot be restored. Refresh to check.")                                  \
-    X(TRANSFER_PATH_UNAVAILABLE, "路径过长或目录暂不可用", "Path is too long or directory is unavailable")                                                                                 \
-    X(TRANSFER_EXISTS, "已存在同名项目", "An item with this name already exists")                                                                                                          \
-    X(TRANSFER_ITEM_CHECK_FAILED, "无法检查目标项目", "Cannot check the destination item")                                                                                                 \
-    X(TRANSFER_RENAME_FAILED, "改名失败", "Rename failed")                                                                                                                                 \
-    X(TRANSFER_MOVE_SELF, "不能移动到自身或子目录", "Cannot move into itself or a subdirectory")                                                                                           \
-    X(TRANSFER_DEST_UNAVAILABLE, "路径过长或目标目录暂不可用", "Path is too long or destination is unavailable")                                                                           \
-    X(TRANSFER_DEST_EXISTS, "目标已存在同名项目", "An item with this name already exists at the destination")                                                                              \
-    X(TRANSFER_MOVE_FAILED, "移动失败", "Move failed")                                                                                                                                     \
-    X(TRANSFER_HOTSPOT_STOPPING, "热点正在关闭", "Hotspot is shutting down")                                                                                                               \
-    X(TRANSFER_REQUEST_BUSY, "文件请求繁忙，请稍后重试", "File service is busy. Try again shortly.")                                                                                       \
-    X(CLOUD_WIFI_PREPARING, "正在准备WIFI传输…", "Preparing Wi-Fi transfer...")                                                                                                            \
-    X(CLOUD_TAB_WIFI, "WIFI传输", "Wi-Fi")                                                                                                                                                 \
     X(COMMON_RESTART, "重启", "Restart")                                                                                                                                                   \
-    X(NETWORK_SCANNING_SHORT, "正在扫描", "Scanning")                                                                                                                                      \
-    X(NETWORK_SAVED_COUNT_FMT, "已保存（%d）", "Saved (%d)")                                                                                                                               \
-    X(NETWORK_UNSAVED_COUNT_FMT, "未保存（%d）", "Unsaved (%d)")                                                                                                                           \
-    X(NETWORK_NO_SAVED_NEARBY, "附近暂无已保存网络", "No saved networks nearby")                                                                                                           \
-    X(NETWORK_NO_UNSAVED_NEARBY, "附近暂无未保存网络", "No unsaved networks nearby")                                                                                                       \
-    X(NETWORK_TRANSFER_READY, "WIFI传输已就绪", "Wi-Fi transfer is ready")                                                                                                                 \
-    X(NETWORK_TRANSFER_OPEN_HINT, "手机或电脑连接同一WIFI\n扫码或用浏览器打开下方网址",                                                                                                    \
-      "Connect your phone or computer to the same Wi-Fi network.\nScan the code or open the address below in a browser.")                                                                  \
-    X(NETWORK_TRANSFER_STOP_HINT, "切换传输方式或退出传输页将停止传输",                                                                                                                    \
-      "Switching transfer mode or leaving this page stops the transfer.")                                                                                                                  \
-    X(NETWORK_BACK_TO_LIST, "返回列表", "Back to list")                                                                                                                                    \
-    X(NETWORK_CURRENT_SSID_FMT, "当前网络：%s", "Network: %s")                                                                                                                             \
     X(QUICK_ENABLED, "已开启", "On")                                                                                                                                                       \
     X(QUICK_DISABLED, "已关闭", "Off")                                                                                                                                                     \
     X(QUICK_SWITCHING, "切换中", "Switching")                                                                                                                                              \
@@ -247,18 +168,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(QUICK_CONNECTED, "已连接", "Connected")                                                                                                                                              \
     X(QUICK_CONNECTING, "连接中", "Connecting")                                                                                                                                            \
     X(QUICK_DISCONNECTED, "未连接", "Offline")                                                                                                                                             \
-    X(SETTINGS_DISPLAY_GRAY_HINT, "清屏后显示 16 阶原生灰度；00 为黑，15 为白。",                                                                                                          \
-      "After clearing, 16 native gray levels are displayed: 00 is black; 15 is white.")                                                                                                    \
-    X(SETTINGS_DISPLAY_BUSY, "屏幕忙，请稍后重试。", "Display is busy. Try again shortly.")                                                                                                \
-    X(SETTINGS_TEST_DISPLAY, "显示测试", "Display test")                                                                                                                                   \
-    X(SETTINGS_DISPLAY_START_HINT, "点击“16 阶灰阶”开始测试。\n下方应显示从黑到白的 16 条灰阶，编号 00–15。",                                                                              \
-      "Tap 16 gray levels to start.\n16 bars from black to white should appear below, numbered 00–15.")                                                                                    \
-    X(SETTINGS_DISPLAY_GRAY, "16 阶灰阶", "16 gray levels")                                                                                                                                \
-    X(SETTINGS_DISPLAY_DITHER, "点阵灰阶对照", "Dither comparison")                                                                                                                        \
-    X(SETTINGS_DISPLAY_DITHER_HINT, "黑白点阵对照：用黑白像素模拟灰度。",                                                                                                                  \
-      "Dither comparison: black and white pixels simulate gray levels.")                                                                                                                   \
-    X(SETTINGS_DISPLAY_RETEST_HINT, "可重复点击测试；NEXT 重测，PREV 返回。",                                                                                                              \
-      "Tap to repeat. NEXT retests; PREV goes back.")                                                                                                                                      \
     X(BOOK_BOOKMARK_LAYOUT_BUSY, "正文正在编排，请稍后添加书签", "Laying out text. Add the bookmark shortly.")                                                                             \
     X(BOOK_BOOKMARK_ADD_MEMORY, "内存不足，无法添加书签", "Not enough memory to add a bookmark")                                                                                           \
     X(BOOK_BOOKMARK_LOCATE_FAILED, "无法定位书签，请检查书籍是否发生变化",                                                                                                                 \
@@ -266,26 +175,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BOOK_BOOKMARK_IMAGE_SUFFIX, "（图片或章节页）", " (Image or chapter page)")                                                                                                          \
     X(BOOK_BOOKMARK_IMAGE, "图片或章节页", "Image or chapter page")                                                                                                                        \
     X(WIFI_DISABLED_RETRY, "Wi-Fi 已关闭，请打开 Wi-Fi 后重试", "Wi-Fi is off. Turn it on and try again.")                                                                                 \
-    X(SETTINGS_TEST_CAMERA_DETECTED, "已检测到", "Detected")                                                                                                                               \
-    X(SETTINGS_TEST_CAMERA_NOT_DETECTED, "未检测到", "Not detected")                                                                                                                       \
-    X(SETTINGS_TEST_CAMERA_SHOT, "拍照", "Capture")                                                                                                                                        \
-    X(SETTINGS_TEST_CAMERA_RESULT, "拍照结果", "Camera result")                                                                                                                            \
-    X(SETTINGS_TEST_CAPTURING, "拍照中…", "Capturing…")                                                                                                                                    \
-    X(SETTINGS_TEST_DETECTING, "检测中…", "Detecting…")                                                                                                                                    \
-    X(SETTINGS_TEST_TASK_CREATE_FAIL, "任务创建失败", "Task creation failed")                                                                                                              \
-    X(SETTINGS_TEST_CELL_EXT, "4G·外置", "4G·External")                                                                                                                                    \
-    X(SETTINGS_TEST_CELL_INT, "4G·内置", "4G·Internal")                                                                                                                                    \
-    X(SETTINGS_TEST_SCANNING, "扫描中…", "Scanning…")                                                                                                                                      \
-    X(SETTINGS_TEST_WIFI_CLOSE, "关闭", "Close")                                                                                                                                           \
-    X(SETTINGS_TEST_WIFI_COUNT_FMT, "共 %d 个网络", "%d network(s)")                                                                                                                       \
-    X(SETTINGS_TEST_WIFI_FOUND_FMT, "发现 %d 个", "Found %d")                                                                                                                              \
-    X(SETTINGS_TEST_WIFI_NEARBY, "附近 WiFi", "Nearby Wi-Fi")                                                                                                                              \
-    X(SETTINGS_TEST_WIFI_NEXT, "下页", "Next")                                                                                                                                             \
-    X(SETTINGS_TEST_WIFI_NONE, "未发现网络", "No networks")                                                                                                                                \
-    X(SETTINGS_TEST_WIFI_PREV, "上页", "Prev")                                                                                                                                             \
-    X(SETTINGS_TEST_WIFI_RESCAN, "重扫", "Rescan")                                                                                                                                         \
-    X(SETTINGS_TEST_WIFI_SCANNING, "正在扫描…", "Scanning…")                                                                                                                               \
-    X(SETTINGS_TEST_WIFI_SCAN_FAIL, "扫描失败", "Scan failed")                                                                                                                             \
     X(REGISTERING_NETWORK, "等待网络...", "Waiting for network...")                                                                                                                        \
     X(SETTINGS_NET_CFUN0, "正在关闭射频…\nAT+CFUN=0", "RF off…\nAT+CFUN=0")                                                                                                                \
     X(SETTINGS_NET_CFUN0_FAIL, "AT+CFUN=0 执行失败", "AT+CFUN=0 failed")                                                                                                                   \
@@ -302,25 +191,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_NET_SWITCHED_FMT, "已切换到%s", "Switched to %s")                                                                                                                           \
     X(SETTINGS_NET_SWITCH_SIM_CFUN0_FMT, "正在切换到%s…\nAT+CFUN=0", "Switching to %s…\nAT+CFUN=0")                                                                                        \
     X(SETTINGS_NET_SWITCH_SIM_FMT, "正在切换到%s…\n%s", "Switching to %s…\n%s")                                                                                                            \
-    X(SETTINGS_TEST_CELL_CANCELLED, "测试已取消", "Test cancelled")                                                                                                                        \
-    X(SETTINGS_TEST_CELL_CFUN0_FAIL, "CFUN=0失败", "CFUN=0 failed")                                                                                                                        \
-    X(SETTINGS_TEST_CELL_CFUN1_FAIL, "CFUN=1失败", "CFUN=1 failed")                                                                                                                        \
-    X(SETTINGS_TEST_CELL_LOSS_FMT, "丢包 %d/%d", "Loss %d/%d")                                                                                                                             \
-    X(SETTINGS_TEST_CELL_MODEM_NOT_READY, "模组未就绪", "Modem not ready")                                                                                                                 \
-    X(SETTINGS_TEST_CELL_MODEM_NO_RESP, "模组无响应", "Modem no response")                                                                                                                 \
-    X(SETTINGS_TEST_CELL_NEED_4G, "需切到4G模式", "Switch to 4G mode")                                                                                                                     \
-    X(SETTINGS_TEST_CELL_NO_RESOURCE, "资源不足", "Out of resources")                                                                                                                      \
-    X(SETTINGS_TEST_CELL_NO_SIM, "未检测到SIM卡", "No SIM detected")                                                                                                                       \
-    X(SETTINGS_TEST_CELL_PING_CMD_FAIL, "PING命令失败", "PING command failed")                                                                                                             \
-    X(SETTINGS_TEST_CELL_PING_FAIL, "PING失败", "PING failed")                                                                                                                             \
-    X(SETTINGS_TEST_CELL_PING_OK, "PING成功", "PING OK")                                                                                                                                   \
-    X(SETTINGS_TEST_CELL_PING_WAIT_TIMEOUT, "PING等待超时", "PING wait timeout")                                                                                                           \
-    X(SETTINGS_TEST_CELL_REG_REJECT, "网络注册被拒绝", "Registration rejected")                                                                                                            \
-    X(SETTINGS_TEST_CELL_SEARCH_TIMEOUT, "搜网超时", "Network search timeout")                                                                                                             \
-    X(SETTINGS_TEST_CELL_SIM_SWITCH_FAIL, "切换SIM失败", "SIM switch failed")                                                                                                              \
-    X(SETTINGS_TEST_CELL_SLOT_FAIL, "SIM槽位未生效", "SIM slot not applied")                                                                                                               \
-    X(SETTINGS_TEST_CELL_TESTING, "测试中…", "Testing…")                                                                                                                                   \
-    X(SETTINGS_TEST_CELL_TEST_FAIL, "测试失败", "Test failed")                                                                                                                             \
     X(SETTINGS_TEST_CELL_WAIT_RESOURCE, "等待资源…", "Waiting for resources…")                                                                                                             \
     X(SETTINGS_TEST_SIGNAL_BOARD_UNSUP, "板型不支持", "Board unsupported")                                                                                                                 \
     X(SETTINGS_TEST_SIGNAL_CELL_CSQ_FMT, "4G CSQ %2d", "4G CSQ %2d")                                                                                                                       \
@@ -651,8 +521,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_KEYS_HELP_REJECT_CALL, "振铃时拒接来电。来电设置中的「拒接后保持唤醒」默认开启；关闭后拒接并进入待机。其他状态执行同键的全局功能。", "Decline a ringing call. Stay awake after rejecting is enabled by default in Incoming call settings; turn it off to enter standby after rejecting. Outside ringing, use the same key's global action.") \
     X(HOME_DATE_PLACEHOLDER, "--月--日", "--/--")                                                                                                                                          \
     X(HOME_DATE_FMT, "%02d月%02d日", "%02d/%02d")                                                                                                                                          \
-    X(HOME_DATE_SLASH_PLACEHOLDER, "----.-.--", "----.-.--")                                                                                                                               \
-    X(HOME_DATE_SLASH_FMT, "%d.%d.%d", "%d.%d.%d")                                                                                                                                         \
     X(HOME_WDAY_SUN, "周日", "Sun")                                                                                                                                                        \
     X(HOME_WDAY_MON, "周一", "Mon")                                                                                                                                                        \
     X(HOME_WDAY_TUE, "周二", "Tue")                                                                                                                                                        \
@@ -710,30 +578,15 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_SCREEN_BLACK_DEPTH_STRONG, "强", "Strong")                                                                                                                                  \
     X(SETTINGS_SCREEN_BLACK_DEPTH_HINT, "提高黑色深度可能影响屏幕寿命，并增加底色变化风险，建议优先使用默认档。",                                                                           \
       "Increasing black depth may affect display lifespan and cause background discoloration. Default is recommended.")                                                                   \
-    X(SETTINGS_VCOM_UNKNOWN, "未知", "Unknown")                                                                                                                                            \
     X(SETTINGS_VCOM_WRITE_OK, "VCOM 写入成功", "VCOM saved")                                                                                                                               \
     X(SETTINGS_VCOM_READ_OK, "VCOM 读取成功", "VCOM read successfully")                                                                                                                    \
     X(SETTINGS_VCOM_WRITE_FAILED, "VCOM 写入失败，请检查蓝牙芯片", "VCOM write failed; check the Bluetooth chip")                                                                          \
     X(SETTINGS_VCOM_READ_FAILED, "VCOM 读取失败，请检查蓝牙芯片", "VCOM read failed; check the Bluetooth chip")                                                                            \
     X(SETTINGS_VCOM_INVALID, "值异常：VCOM 绝对值须为 1.0～3.0V，步进 10mv",                                                                                                               \
       "Abnormal value: VCOM magnitude must be 1.0–3.0V, in 10mv steps")                                                                                                                    \
-    X(SETTINGS_TEST_VCOM_QUERY, "查询", "Query")                                                                                                                                           \
-    X(SETTINGS_TEST_BT_VERSION, "VERSION", "VERSION")                                                                                                                                      \
-    X(SETTINGS_TEST_SD_CAP_FMT, "已用 %.1fGB / 总计 %.1fGB", "Used %.1fGB / Total %.1fGB")                                                                                                 \
     X(SETTINGS_TEST_POWER_OFF, "关机", "Power off")                                                                                                                                        \
-    X(SETTINGS_TEST_MARGIN, "UI调节", "UI adjustment")                                                                                                                                     \
-    X(SETTINGS_SCREEN_MARGIN_TITLE, "UI 偏移（-20~20px）：即时生效并保存。",                                                                                                               \
-      "UI offset (-20~20px): Applied and saved immediately.")                                                                                                                              \
-    X(SETTINGS_SCREEN_MARGIN_SET_OK, "设置成功", "Settings saved")                                                                                                                         \
-    X(SETTINGS_SCREEN_MARGIN_RESET_OK, "恢复成功", "Defaults restored")                                                                                                                    \
     X(COMMON_SAVE_FAILED, "保存失败，请重试", "Could not save. Try again.")                                                                                                \
-    X(SETTINGS_SCREEN_MARGIN_SET_DEFAULT, "设为默认", "Set as default")                                                                                                                    \
     X(SETTINGS_SCREEN_MARGIN_RESET, "恢复默认", "Restore defaults")                                                                                                                        \
-    X(SETTINGS_SCREEN_MARGIN_VALUE_FMT, "当前值：%d", "Current value: %d")                                                                                                                 \
-    X(SETTINGS_SCREEN_MARGIN_TOP, "上移", "Up")                                                                                                                                            \
-    X(SETTINGS_SCREEN_MARGIN_BOTTOM, "下移", "Down")                                                                                                                                       \
-    X(SETTINGS_SCREEN_MARGIN_LEFT, "左移", "Left")                                                                                                                                         \
-    X(SETTINGS_SCREEN_MARGIN_RIGHT, "右移", "Right")                                                                                                                                       \
     X(SETTINGS_SCREEN_FULL_REFRESH_COUNT, "全刷间隔", "Full refresh interval")                                                                                                                  \
     X(SETTINGS_SCREEN_FULL_REFRESH_HINT, "每隔指定次数刷新触发一次全刷", "Trigger a full refresh after the selected number of refreshes.")                                                                \
     X(SETTINGS_SCREEN_PAGE_EFFECT, "翻页效果", "Page transition")                                                                                                                          \
@@ -769,7 +622,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_DATETIME_DAY, "日", "Day")                                                                                                                                                  \
     X(SETTINGS_DATETIME_HOUR, "时", "Hour")                                                                                                                                                \
     X(SETTINGS_DATETIME_MINUTE, "分", "Minute")                                                                                                                                            \
-    X(SETTINGS_TAB_TEST, "测试", "Test")                                                                                                                                                   \
     X(SETTINGS_TAB_ABOUT, "关于", "About")                                                                                                                                                 \
     X(SETTINGS_THEME_MODE, "显示模式", "Display mode") \
     X(SETTINGS_THEME_DAY, "白天模式", "Day mode") \
@@ -784,9 +636,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(HOME_PIXEL_DAY_NOTE, "诸事皆宜", "A good day")                                                                                                                                       \
     X(HOME_PIXEL_READ, "阅读", "Read")                                                                                                                                                     \
     X(SETTINGS_THEME_WHITE, "纯白背景", "White background")                                                                                                                                               \
-    X(SETTINGS_THEME_GRAY, "网点灰底", "Dotted gray")                                                                                                                                      \
-    X(SETTINGS_THEME_BORDER, "黑色描边", "Black border")                                                                                                                                   \
-    X(SETTINGS_THEME_SLASH, "斜切棋盘", "Slash grid")                                                                                                                                      \
     X(SETTINGS_LANG_TITLE, "系统语言", "System language")                                                                                                                                         \
     X(SETTINGS_LANG_ZH_CN, "简体中文", "简体中文")                                                                                                                                         \
     X(SETTINGS_LANG_EN_US, "English", "English")                                                                                                                                           \
@@ -947,73 +796,8 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_ABOUT_FLASH, "Flash 容量", "Flash")                                                                                                                                         \
     X(SETTINGS_ABOUT_PSRAM, "PSRAM 总大小", "PSRAM")                                                                                                                                       \
     X(SETTINGS_ABOUT_NONE, "无", "None")                                                                                                                                                   \
-    X(SETTINGS_TEST_AUTO, "自动测试", "Auto test")                                                                                                                                         \
-    X(SETTINGS_TEST_TOUCH, "触摸测试", "Touch test")                                                                                                                                       \
-    X(SETTINGS_TEST_BATTERY, "电池测试", "Battery test")                                                                                                                                   \
-    X(SETTINGS_TEST_AGING, "老化测试", "Aging test")                                                                                                                                       \
-    X(SETTINGS_TEST_OK, "正常", "OK")                                                                                                                                                      \
     X(SETTINGS_TEST_FAIL, "失败", "Failed")                                                                                                                                                \
-    X(SETTINGS_TEST_NOT_DETECTED, "未检测到", "Not found")                                                                                                                                 \
-    X(SETTINGS_TEST_READ_FAIL, "读取失败", "Read failed")                                                                                                                                  \
-    X(SETTINGS_TEST_SDCARD, "SD卡", "SD card")                                                                                                                                             \
-    X(SETTINGS_TEST_SD_MOUNT_FAIL, "未插卡/挂载失败", "No card / mount fail")                                                                                                              \
-    X(SETTINGS_TEST_AUDIO_TITLE, "音频", "Audio")                                                                                                                                          \
-    X(SETTINGS_TEST_AUDIO_HOLD, "按住说话", "Hold to talk")                                                                                                                                \
-    X(SETTINGS_TEST_AUDIO_RECORDING, "录音中…", "Recording…")                                                                                                                              \
-    X(SETTINGS_TEST_AUDIO_CONFIRM, "录音、喇叭是否正常？", "Mic and speaker OK?")                                                                                                          \
-    X(SETTINGS_TEST_YES, "是", "Yes")                                                                                                                                                      \
-    X(SETTINGS_TEST_NO, "否", "No")                                                                                                                                                        \
-    X(RECORD_PLAYING, "播放中…", "Playing…")                                                                                                                                               \
-    X(SETTINGS_TEST_CAMERA, "摄像头", "Camera")                                                                                                                                            \
     X(SETTINGS_TEST_BACK, "返回", "Back")                                                                                                                                                  \
-    X(SETTINGS_TEST_BATTERY_HINT, "SOC: 3.30~4.30V; ≥4.30需稳30s→100%", "SOC: 3.30~4.30V; ≥4.30 hold 30s→100%")                                                                            \
-    X(SETTINGS_TEST_BATTERY_GAUGE, "电量计", "Fuel gauge")                                                                                                                                 \
-    X(SETTINGS_TEST_BATTERY_SOC_SMOOTH, "电量(平滑)", "SOC (smooth)")                                                                                                                      \
-    X(SETTINGS_TEST_BATTERY_SOC_RAW, "电量(瞬时)", "SOC (instant)")                                                                                                                        \
-    X(SETTINGS_TEST_BATTERY_VOLT, "电压", "Voltage")                                                                                                                                       \
-    X(SETTINGS_TEST_BATTERY_VOLT_RANGE, "电压波动", "Voltage swing")                                                                                                                       \
-    X(SETTINGS_TEST_BATTERY_CURR, "电流", "Current")                                                                                                                                       \
-    X(SETTINGS_TEST_BATTERY_GAUGE_STAT, "表计状态", "Gauge state")                                                                                                                         \
-    X(SETTINGS_TEST_BATTERY_CHARGING, "充电中", "Charging")                                                                                                                                \
-    X(SETTINGS_TEST_BATTERY_DISCHARGING, "放电中", "Discharging")                                                                                                                          \
-    X(SETTINGS_TEST_BATTERY_IDLE_LOAD, "空载", "Idle")                                                                                                                                     \
-    X(SETTINGS_TEST_BATTERY_VBUS, "VBUS", "VBUS")                                                                                                                                          \
-    X(SETTINGS_TEST_BATTERY_CHIP_CHG, "芯片充电", "Chip charge")                                                                                                                           \
-    X(SETTINGS_TEST_BATTERY_CHG_EN, "充电使能", "Charge enable")                                                                                                                           \
-    X(SETTINGS_TEST_BATTERY_ICHG, "设定电流", "Charge current")                                                                                                                            \
-    X(SETTINGS_TEST_BATTERY_VREG, "截止电压", "Charge voltage")                                                                                                                            \
-    X(SETTINGS_TEST_BATTERY_MATCH, "一致性", "Consistency")                                                                                                                                \
-    X(SETTINGS_TEST_BATTERY_CHG_NOT, "未充电/已满", "Not charging / full")                                                                                                                 \
-    X(SETTINGS_TEST_BATTERY_CHG_CC, "涓流/预充/CC", "Trickle/pre/CC")                                                                                                                      \
-    X(SETTINGS_TEST_BATTERY_CHG_CV, "恒压降流", "CV taper")                                                                                                                                \
-    X(SETTINGS_TEST_BATTERY_CHG_TOPOFF, "Top-off", "Top-off")                                                                                                                              \
-    X(SETTINGS_TEST_BATTERY_EN_ON, "开", "On")                                                                                                                                             \
-    X(SETTINGS_TEST_BATTERY_EN_OFF, "关", "Off")                                                                                                                                           \
-    X(SETTINGS_TEST_BATTERY_VBUS_NONE, "无输入", "No input")                                                                                                                               \
-    X(SETTINGS_TEST_BATTERY_VBUS_SDP, "USB SDP", "USB SDP")                                                                                                                                \
-    X(SETTINGS_TEST_BATTERY_VBUS_CDP, "USB CDP", "USB CDP")                                                                                                                                \
-    X(SETTINGS_TEST_BATTERY_VBUS_DCP, "USB DCP", "USB DCP")                                                                                                                                \
-    X(SETTINGS_TEST_BATTERY_VBUS_UNK_ADP, "未知适配器", "Unknown adapter")                                                                                                                 \
-    X(SETTINGS_TEST_BATTERY_VBUS_NONSTD, "非标适配器", "Non-std adapter")                                                                                                                  \
-    X(SETTINGS_TEST_BATTERY_VBUS_OTG, "OTG", "OTG")                                                                                                                                        \
-    X(SETTINGS_TEST_BATTERY_VBUS_ADP, "适配器", "Adapter")                                                                                                                                 \
-    X(SETTINGS_TEST_BATTERY_VBUS_UNKNOWN_IN, "有输入(未识别)", "Input (unknown)")                                                                                                          \
-    X(SETTINGS_TEST_BATTERY_MATCH_OK, "一致", "Match")                                                                                                                                     \
-    X(SETTINGS_TEST_BATTERY_MATCH_DPDM, "一致(DPDM关)", "Match (DPDM off)")                                                                                                                \
-    X(SETTINGS_TEST_BATTERY_MISMATCH_CHIP, "芯片在充/表计否", "Chip chg / gauge no")                                                                                                       \
-    X(SETTINGS_TEST_BATTERY_MISMATCH_GAUGE, "表计在充/芯片否", "Gauge chg / chip no")                                                                                                      \
-    X(SETTINGS_TEST_BATTERY_MISMATCH_NO_CHG, "有输入未在充", "Input, not charging")                                                                                                        \
-    X(SETTINGS_TEST_BATTERY_MISMATCH_NO_IN, "无输入却在充?", "No input but charging?")                                                                                                     \
-    X(SETTINGS_TEST_AGING_NO_WALLPAPER, "暂无壁纸", "No wallpaper")                                                                                                                         \
-    X(SETTINGS_TEST_AGING_SD_FILE_READ, "壁纸文件读取失败，请检查 SD 卡", "Cannot read wallpaper file. Check SD card.")                                                                     \
-    X(SETTINGS_TEST_AGING_SD_IMAGE_INVALID, "壁纸损坏或不完整，请更换图片", "Image damaged or incomplete. Replace wallpaper.")                                                             \
-    X(SETTINGS_TEST_AGING_SD_IMAGE_UNSUPPORTED, "壁纸格式或尺寸不支持，请更换图片", "Format or size unsupported. Replace wallpaper.")                                                       \
-    X(SETTINGS_TEST_AGING_SD_DECODE, "壁纸解码失败，请更换图片后重试", "Cannot decode wallpaper. Replace image, retry.")                                                                   \
-    X(SETTINGS_TEST_AGING_SD_MEMORY, "壁纸解码内存不足，稍后重试", "Not enough memory to decode. Retrying.")                                                                               \
-    X(SETTINGS_TEST_AGING_SD_TASK, "壁纸读取任务创建失败，稍后重试", "Cannot start wallpaper read task. Retrying.")                                                                       \
-    X(SETTINGS_TEST_AGING_RESTART_COUNT_FMT, "重启次数：%d", "Restarts: %d")                                                                                                               \
-    X(SETTINGS_TEST_AGING_SAVE_FAILED, "老化状态保存失败，正在重试", "Cannot save aging state. Retrying.")                                                                                 \
-    X(SETTINGS_TEST_AGING_RUNNING, "老化测试中（震动循环）", "Aging in progress")                                                                                                          \
     X(STANDBY, "待命", "Standby")                                                                                                                                                          \
     X(WIFI_CONFIG_MODE, "配网模式", "Wi-Fi Setup")                                                                                                                                         \
     X(VERSION, "版本 ", "Ver ")                                                                                                                                                            \
@@ -1113,11 +897,9 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BOOK_MARGIN, "边距", "Margin")                                                                                                                                                       \
     X(BOOK_NET_NOT_READY, "网络未就绪", "Network not ready")                                                                                                                               \
     X(BOOK_NO_CONTINUE, "暂无可续", "Nothing to continue")                                                                                                                                 \
-    X(BOOK_NO_DOWNLOAD_URL, "缺少下载地址", "Missing download URL")                                                                                                                        \
     X(BOOK_NO_NETWORK, "无网络", "No network")                                                                                                                                             \
     X(BOOK_NO_RECENT, "暂无最近阅读", "No recent books")                                                                                                                                   \
     X(BOOK_NO_SD, "未检测到 SD 卡\n请插入后重试", "No SD card\nInsert and retry")                                                                                                          \
-    X(BOOK_NO_SD_SHORT, "未检测到 SD 卡", "No SD card")                                                                                                                                    \
     X(BOOK_OPEN_FAILED, "打开失败", "Open failed")                                                                                                                                         \
     X(BOOK_OPEN_FAILED_IO, "打开失败\n文件不存在或 SD 读取失败", "Open failed\nFile missing or SD read failed")                                                                            \
     X(BOOK_OPEN_FAILED_DATA, "打开失败\n书籍损坏或正文格式无效", "Open failed\nDamaged book or invalid content")                                                                           \
@@ -1215,75 +997,14 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BOOK_UNDERLINE_DASHED, "虚线", "Dashed")                                                                                                                                             \
     X(BOOK_UNDERLINE_SOLID, "实线", "Solid")                                                                                                                                               \
     X(BOOK_WRITE_FAIL, "写文件失败", "Write failed")                                                                                                                                       \
-    X(CLOUD_API_ERROR, "接口返回错误", "API error")                                                                                                                                        \
     X(CLOUD_CANCELLED, "已取消", "Cancelled")                                                                                                                                              \
-    X(CLOUD_CONN_FAIL, "创建连接失败", "Connection failed")                                                                                                                                \
-    X(CLOUD_CONNECTING_NET, "正在联网…", "Connecting…")                                                                                                                                    \
-    X(CLOUD_DATA_FORMAT_ERR, "数据格式错误", "Bad data format")                                                                                                                            \
-    X(TRANSFER_WAITING, "等待中", "Waiting") \
     X(TRANSFER_CANCELLING, "取消中", "Cancelling") \
     X(CLOUD_DOWNLOAD, "下载", "Download") \
     X(CLOUD_DOWNLOADED, "已下载", "Downloaded") \
-    X(CLOUD_PROCESSING, "处理中", "Processing") \
-    X(CLOUD_SYNCING, "同步中", "Syncing") \
-    X(CLOUD_SYNC_PENDING, "待同步", "Sync pending") \
-    X(CLOUD_DOWNLOAD_COUNTS_FMT, "已下载 %u / 等待下载 %u", "Downloaded %u / Waiting %u") \
-    X(CLOUD_DOWNLOAD_FAIL, "下载失败", "Download failed")                                                                                                                                  \
-    X(CLOUD_EMPTY_ALL, "暂无待传输资源", "Nothing to transfer")                                                                                                                            \
-    X(CLOUD_EMPTY_BOOK, "暂无书籍", "No books")                                                                                                                                            \
-    X(CLOUD_EMPTY_FONT, "暂无字体", "No fonts")                                                                                                                                            \
-    X(CLOUD_EMPTY_WALLPAPER, "暂无壁纸", "No Walls")                                                                                                                                       \
-    X(CLOUD_JSON_CREATE_FAIL, "JSON 创建失败", "JSON create failed")                                                                                                                       \
-    X(CLOUD_JSON_PARSE_FAIL, "JSON 解析失败", "JSON parse failed")                                                                                                                         \
-    X(CLOUD_JSON_SERIALIZE_FAIL, "JSON 序列化失败", "JSON serialize failed")                                                                                                               \
-    X(CLOUD_MISSING_TASK_ID, "缺少 taskId", "Missing taskId")                                                                                                                              \
-    X(CLOUD_NEED_WIFI_CFG, "请先完成配网", "Set up Wi-Fi first")                                                                                                                           \
-    X(CLOUD_NET_NOT_READY, "网络未就绪", "Network not ready")                                                                                                                              \
-    X(CLOUD_NO_DOWNLOAD_URL, "缺少下载地址", "Missing download URL")                                                                                                                       \
-    X(CLOUD_NO_NETWORK, "无网络", "No network")                                                                                                                                            \
-    X(CLOUD_NO_SD, "未检测到 SD 卡", "No SD card")                                                                                                                                         \
-    X(CLOUD_PATH_INVALID, "路径无效", "Invalid path")                                                                                                                                      \
-    X(CLOUD_PENDING, "待下载", "Downloads")                                                                                                                                                 \
-    X(CLOUD_PLEASE_WAIT, "请稍候", "Please wait")                                                                                                                                          \
-    X(CLOUD_REFRESH, "刷新", "Refresh")                                                                                                                                                    \
-    X(CLOUD_REFRESHING, "刷新中…", "Refreshing…")                                                                                                                                          \
-    X(CLOUD_REQUEST_FAIL, "请求失败", "Request failed")                                                                                                                                    \
-    X(CLOUD_FETCH_FAIL, "获取推送内容失败，请检查网络后重试",                                                                                                                              \
-      "Failed to fetch incoming content. Check your network and try again.")                                                                                                               \
-    X(CLOUD_FILE_EXISTS, "此位置已有同名文件", "A file with this name already exists")                                                                                                     \
-    X(CLOUD_CONFLICT_FMT, "此位置已有同名文件\n%s\n请选择处理方式", "File already exists\n%s\nChoose an action")                                                                         \
-    X(CLOUD_KEEP_BOTH, "保留两份", "Keep both")                                                                                                                                            \
-    X(CLOUD_SKIP_FILE, "跳过此文件", "Skip file")                                                                                                                                          \
-    X(CLOUD_REPLACE_FILE, "覆盖原文件", "Replace file")                                                                                                                                    \
     X(CLOUD_SAVE_FAIL, "保存失败", "Save failed")                                                                                                                                          \
-    X(CLOUD_STORAGE_UNAVAIL, "存储目录不可用", "Storage unavailable")                                                                                                                      \
-    X(CLOUD_SYNC_FAIL, "同步失败", "Sync failed")                                                                                                                                          \
     X(CLOUD_TAB_ALL, "全部", "All")                                                                                                                                                        \
-    X(CLOUD_TAB_APP, "APP推送", "APP Push")                                                                                                                                                \
-    X(CLOUD_TAB_AP, "AP传输", "Hotspot")                                                                                                                                                   \
-    X(CLOUD_TAB_USB, "USB传输", "USB")                                                                                                                                                     \
-    X(CLOUD_AP_STEP1, "第一步", "Step 1")                                                                                                                                                  \
-    X(CLOUD_AP_JOIN, "连接设备热点，或扫码连接", "Join the hotspot, or scan to join")                                                                                                      \
-    X(CLOUD_AP_SSID_FMT, "WiFi名称：%s", "Wi-Fi: %s")                                                                                                                                      \
-    X(CLOUD_AP_STEP2, "第二步", "Step 2")                                                                                                                                                  \
-    X(CLOUD_AP_OPEN, "用浏览器打开以下地址：", "Open this address in a browser:")                                                                                                          \
-    X(CLOUD_AP_HINT, "或扫码打开地址", "Or scan to open it")                                                                                                                               \
-    X(CLOUD_AP_OPENING, "AP打开中...", "Starting hotspot...")                                                                                                                              \
-    X(CLOUD_AP_FAIL, "热点启动失败", "Hotspot failed to start")                                                                                                                            \
-    X(CLOUD_AP_FAIL_INIT, "WiFi初始化失败", "Wi-Fi init failed")                                                                                                                           \
-    X(CLOUD_AP_FAIL_START, "热点打开失败", "Hotspot failed to start")                                                                                                                      \
-    X(CLOUD_AP_FAIL_HTTP, "网页服务启动失败", "Web page failed to start")                                                                                                                  \
-    X(CLOUD_WIFI_FAIL, "WiFi连接失败", "Wi-Fi connection failed")                                                                                                                          \
     X(CLOUD_CELLULAR_NEED_WIFI, "当前为4G联网，请切换到Wi-Fi后重试", "Using 4G. Switch to Wi-Fi and try again.")                                                                           \
     X(CLOUD_USB_WAY, "方式一", "Method")                                                                                                                                                   \
-    X(CLOUD_TAB_BOOK, "书籍", "Books")                                                                                                                                                     \
-    X(CLOUD_TAB_FONT, "字体", "Fonts")                                                                                                                                                     \
-    X(CLOUD_TAB_WALLPAPER, "壁纸", "Walls")                                                                                                                                                \
-    X(CLOUD_TASK_FAIL, "任务失败", "Task failed")                                                                                                                                          \
-    X(CLOUD_TYPE_BOOK, "书籍", "Book")                                                                                                                                                     \
-    X(CLOUD_TYPE_FONT, "字体", "Font")                                                                                                                                                     \
-    X(CLOUD_TYPE_WALLPAPER, "壁纸", "Walls")                                                                                                                                               \
-    X(CLOUD_UNKNOWN_TYPE, "未知类型", "Unknown type")                                                                                                                                      \
     X(COMMON_DELETE, "删除", "Delete")                                                                                                                                                     \
     X(COMMON_DELETE_CONFIRM, "确认删除所选内容？", "Delete the selected content?") \
     X(COMMON_OFF, "关闭", "Off")                                                                                                                                                           \
@@ -1400,7 +1121,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_WIFI_OTHER_NETWORKS, "其它网络", "Other networks") \
     X(SETTINGS_WIFI_SCANNING_NEARBY_NETWORKS, "正在扫描附近网络…", "Scanning nearby networks...") \
     X(SETTINGS_WIFI_NO_NEARBY_NETWORKS, "未发现附近网络", "No nearby networks") \
-    X(SETTINGS_TEST_MODES, "测试模式", "Test modes") \
     X(SETTINGS_SYSTEM_ACTIONS, "系统操作", "System actions") \
     X(COMMON_CONFIRM, "确认", "Confirm") \
     X(SETTINGS_FACTORY_RESET, "恢复出厂设置", "Factory reset") \
@@ -1474,132 +1194,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SD_UPLOAD_CONVERSION_HINT_NO_LINK_EN, "\xEF\xBB\xBF" "Before uploading books and fonts, convert them with the appropriate tools, then copy them into the corresponding SD folders. This can greatly improve book open efficiency and reading experience.\r\n") \
     X(SD_UPLOAD_CONVERSION_HINT_ZH, "\xEF\xBB\xBF" "书籍和字体在上传前建议经过此网站 %s 的工具转换后再上传到SD对应目录中，可大幅提升书籍打开效率和阅读体验。\r\n") \
     X(SD_UPLOAD_CONVERSION_HINT_NO_LINK_ZH, "\xEF\xBB\xBF" "书籍和字体在上传前建议经过转换工具处理后再上传到SD对应目录中，可大幅提升书籍打开效率和阅读体验。\r\n") \
-
-// X(name, zh, en)
-#define LANG_WEB_STRING_LIST(X) \
-    X(WEB_FILEMAN_CLOUDZAO_FILE_MANAGER, "CloudZao文件管理", "CloudZao File Manager") \
-    X(WEB_FILEMAN_SWITCH_THEME, "切换外观", "Switch theme") \
-    X(WEB_FILEMAN_READING_SD_CARD_STATUS, "正在读取 SD 卡状态…", "Reading SD card status...") \
-    X(WEB_FILEMAN_UPLOAD_FILES_TO_THEIR_DESIGNATED_FOLDERS, "需注意上传的文件需放在指定目录下", "Upload files to their designated folders") \
-    X(WEB_FILEMAN_FONTS_TO_CONVERT, "待转换字体", "Fonts to convert") \
-    X(WEB_FILEMAN_BOOKS, "书籍", "Books") \
-    X(WEB_FILEMAN_WALLPAPERS, "壁纸", "Wallpapers") \
-    X(WEB_FILEMAN_FONTS, "字体", "Fonts") \
-    X(WEB_FILEMAN_AUTO_SORT, "自动分类", "Auto-sort") \
-    X(WEB_FILEMAN_DETECT_FILE_TYPES_AND_UPLOAD_THEM_TO_THEIR_DESIGNATED_FOLDERS, "开启后自动识别文件后缀，上传时自动保存到对应目录", "Detect file types and upload them to their designated folders.") \
-    X(WEB_FILEMAN_SELECTED_0, "已选 0 项", "Selected 0") \
-    X(WEB_FILEMAN_FILE_NAME_CONTAINS_INVALID_CHARACTERS, "文件名含无效字符", "File name contains invalid characters") \
-    X(WEB_FILEMAN_FILE_NAME_EXCEEDS_246_BYTES_SHORTEN_IT_A_CHINESE_CHARACTER_USUALL, "文件名超过 246 字节，请缩短名称（中文通常占 3 字节）", "File name exceeds 246 bytes. Shorten it (a Chinese character usually uses 3 bytes).") \
-    X(WEB_FILEMAN_SAVE_PATH_IS_TOO_LONG_CHOOSE_A_FOLDER_CLOSER_TO_THE_ROOT, "保存路径过长，请选择更浅的目录", "Save path is too long. Choose a folder closer to the root.") \
-    X(WEB_FILEMAN_OPERATION_INCOMPLETE, "操作未完成", "Operation incomplete") \
-    X(WEB_FILEMAN_RELOAD, "重新加载", "Reload") \
-    X(WEB_FILEMAN_ROOT_FOLDER, "根目录", "Root folder") \
-    X(WEB_FILEMAN_UPLOAD_FILES, "上传文件", "Upload files") \
-    X(WEB_FILEMAN_NEW_FOLDER, "新建文件夹", "New folder") \
-    X(WEB_FILEMAN_FOLDER_NAME, "文件夹名称", "Folder name") \
-    X(WEB_FILEMAN_FOLDER, "文件夹", "Folder") \
-    X(WEB_FILEMAN_CREATE, "创建", "Create") \
-    X(WEB_FILEMAN_DOWNLOAD, "下载", "Download") \
-    X(WEB_FILEMAN_RENAME, "重命名", "Rename") \
-    X(WEB_FILEMAN_MOVE_HERE, "移动到此处", "Move here") \
-    X(WEB_FILEMAN_MOVE_TO, "移动到", "Move to") \
-    X(WEB_FILEMAN_MOVE, "移动", "Move") \
-    X(WEB_FILEMAN_LOADING, "载入中", "Loading") \
-    X(WEB_FILEMAN_CANNOT_READ_FOLDER, "无法读取目录", "Cannot read folder") \
-    X(WEB_FILEMAN_PARENT_FOLDER, "上级目录", "Parent folder") \
-    X(WEB_FILEMAN_SAVE_TO, "保存到：", "Save to: ") \
-    X(WEB_FILEMAN_SAVE_TO_2, "保存到", "Save to") \
-    X(WEB_FILEMAN_CHOOSE_FILES, "选择文件", "Choose files") \
-    X(WEB_FILEMAN_NO_MORE_FOLDERS, "已到底~", "No more folders") \
-    X(WEB_FILEMAN_OPERATION_FAILED_REFRESH_TO_CHECK_THEN_RETRY, "操作失败，请刷新确认后重试", "Operation failed. Refresh to check, then retry.") \
-    X(WEB_FILEMAN_WAIT_FOR_THE_UPLOAD_TO_FINISH_BEFORE_DOWNLOADING, "上传期间暂不支持下载，请完成后重试", "Wait for the upload to finish before downloading.") \
-    X(WEB_FILEMAN_SELECTED, "已选 ", "Selected ") \
-    X(WEB_FILEMAN_ITEMS, " 项", " items") \
-    X(WEB_FILEMAN_THIS_FOLDER_IS_EMPTY, "当前为空目录", "This folder is empty") \
-    X(WEB_FILEMAN_SD_CARD_FREE, "SD 卡剩余 ", "SD card free: ") \
-    X(WEB_FILEMAN_NO_SD_CARD_INSERT_ONE_AND_REFRESH, "未检测到 SD 卡，请插卡后刷新", "No SD card. Insert one and refresh.") \
-    X(WEB_FILEMAN_CANNOT_READ_SD_CARD_STATUS, "SD 卡状态读取失败：", "Cannot read SD card status: ") \
-    X(WEB_FILEMAN_TRY_AGAIN, "请重试", "Try again") \
-    X(WEB_FILEMAN_CANNOT_LOAD_FOLDER_REFRESH_TO_RETRY, "目录未能加载，请刷新重试", "Cannot load folder. Refresh to retry.") \
-    X(WEB_FILEMAN_FOLDERS, " 个文件夹，", " folders, ") \
-    X(WEB_FILEMAN_FILES, " 个文件", " files") \
-    X(WEB_FILEMAN_SHOWING_THE_FIRST, "只列出前 ", "Showing the first ") \
-    X(WEB_FILEMAN_SAVING_ON_DEVICE, "设备保存中", "Saving on device") \
-    X(WEB_FILEMAN_COMPLETED, "已完成", "Completed") \
-    X(WEB_FILEMAN_CANCELLED, "已取消", "Cancelled") \
-    X(WEB_FILEMAN_FAILED, "失败", "Failed") \
-    X(WEB_FILEMAN_NAME_CONFLICTS, "同名文件 · ", "Name conflicts · ") \
-    X(WEB_FILEMAN_UPLOAD_HISTORY, "上传记录 ", "Upload history ") \
-    X(WEB_FILEMAN_COMPLETED_2, "完成 ", "Completed ") \
-    X(WEB_FILEMAN_FAILED_2, " · 失败 ", " · Failed ") \
-    X(WEB_FILEMAN_CANCELLED_2, " · 取消 ", " · Cancelled ") \
-    X(WEB_FILEMAN_CANCEL_REMAINING_UPLOADS, "取消剩余上传", "Cancel remaining uploads") \
-    X(WEB_FILEMAN_CLEAR_HISTORY, "清除记录", "Clear history") \
-    X(WEB_FILEMAN_THE_CURRENT_FILE_IS_BEING_SAVED_AND_CANNOT_BE_CANCELLED_QUEUED_UP, "当前文件正在设备保存，无法取消；可取消后续等待任务。", "The current file is being saved and cannot be cancelled. Queued uploads can be cancelled.") \
-    X(WEB_FILEMAN_FILES_UPLOAD_AND_SAVE_IN_ORDER_KEEP_THIS_PAGE_IN_THE_FOREGROUND, "依次上传并保存，传输期间请保持页面在前台。", "Files upload and save in order. Keep this page in the foreground.") \
-    X(WEB_FILEMAN_DEVICE_PROGRESS_UNAVAILABLE_RETRYING, "设备进度暂不可用，正在重试…", "Device progress unavailable. Retrying...") \
-    X(WEB_FILEMAN_CAPACITY_CHECK_FAILED_TRY_AGAIN, "容量校验失败，请重试", "Capacity check failed. Try again.") \
-    X(WEB_FILEMAN_UPLOADING, "上传中", "Uploading") \
-    X(WEB_FILEMAN_UPLOAD_FAILED, "上传失败", "Upload failed") \
-    X(WEB_FILEMAN_CAPACITY_CHECK_TIMED_OUT_CONNECT_TO_THE_DEVICE_HOTSPOT_OR_THE_WI, "容量检查超时，请确认已连接设备热点或传输页所示 WIFI 后重试", "Capacity check timed out. Connect to the device hotspot or the Wi-Fi shown on the transfer page and retry.") \
-    X(WEB_FILEMAN_CANNOT_CONNECT_TO_THE_DEVICE_CONNECT_TO_ITS_HOTSPOT_OR_THE_WI_FI, "无法连接设备，请确认已连接设备热点或传输页所示 WIFI 后重试", "Cannot connect to the device. Connect to its hotspot or the Wi-Fi shown on the transfer page and retry.") \
-    X(WEB_FILEMAN_NO_SD_CARD_INSERT_ONE_AND_RETRY, "未检测到 SD 卡，请插卡后重试", "No SD card. Insert one and retry.") \
-    X(WEB_FILEMAN_CANNOT_READ_FREE_SPACE_TRY_AGAIN, "剩余容量读取失败，请重试", "Cannot read free space. Try again.") \
-    X(WEB_FILEMAN_NOT_ENOUGH_SD_CARD_SPACE_NSELECTED_FILES, "SD 卡空间不足\\n所选文件：", "Not enough SD card space\\nSelected files: ") \
-    X(WEB_FILEMAN_RESERVED_FOR_QUEUE, "，队列预留：", ", reserved for queue: ") \
-    X(WEB_FILEMAN_FREE, "，剩余：", ", free: ") \
-    X(WEB_FILEMAN_UPLOAD_HAS_NOT_STARTED_SELECT_FEWER_FILES_OR_FREE_UP_SPACE, "。本次未开始上传，请减少文件或清理空间。", ". Upload has not started. Select fewer files or free up space.") \
-    X(WEB_FILEMAN_UPLOAD_TIMED_OUT_SAVE_RESULT_IS_UNKNOWN_RECONNECT_AND_REFRESH_THE, "上传超时，保存结果未知，请重新连接后刷新目录确认", "Upload timed out. Save result is unknown. Reconnect and refresh the folder to check.") \
-    X(WEB_FILEMAN_UPLOAD_DISCONNECTED_SAVE_RESULT_IS_UNKNOWN_RECONNECT_AND_REFRESH, "上传连接中断，保存结果未知，请重新连接后刷新目录确认", "Upload disconnected. Save result is unknown. Reconnect and refresh the folder to check.") \
-    X(WEB_FILEMAN_CANNOT_START_UPLOAD, "无法开始上传", "Cannot start upload") \
-    X(WEB_FILEMAN_INVALID_DEVICE_UPLOAD_PROGRESS, "设备上传进度数据无效", "Invalid device upload progress") \
-    X(WEB_FILEMAN_INVALID_DEVICE_UPLOAD_CHUNK, "设备上传分块无效", "Invalid device upload chunk") \
-    X(WEB_FILEMAN_HEARTBEAT_TIMED_OUT_SAVE_RESULT_IS_UNKNOWN_RECONNECT_AND_REFRESH, "心跳超时，保存结果未知，请重新连接后刷新目录确认", "Heartbeat timed out. Save result is unknown. Reconnect and refresh the folder to check.") \
-    X(WEB_FILEMAN_INVALID_DEVICE_RESPONSE_REFRESH_THE_FOLDER_TO_CHECK_THE_RESULT, "设备响应无效，请刷新目录确认结果", "Invalid device response. Refresh the folder to check the result.") \
-    X(WEB_FILEMAN_UPLOAD_CONNECTION_FAILED_CHECK_THE_HOTSPOT_CONNECTION_AND_RETRY, "上传连接失败，请检查热点连接后重试", "Upload connection failed. Check the hotspot connection and retry.") \
-    X(WEB_FILEMAN_SKIP_THIS_FILE_OR_CANCEL_AND_SHORTEN_ITS_NAME, "，请跳过或取消后缩短文件名。", ". Skip this file, or cancel and shorten its name.") \
-    X(WEB_FILEMAN_KEEP_BOTH, "保留两份", "Keep both") \
-    X(WEB_FILEMAN_NEW_FILE_WILL_BE_SAVED_AS, "新文件将保存为 ", "New file will be saved as ") \
-    X(WEB_FILEMAN_REPLACE_ORIGINAL, "替换原文件", "Replace original") \
-    X(WEB_FILEMAN_REPLACE_THE_ORIGINAL_AFTER_THE_NEW_FILE_IS_SAVED_SUCCESSFULLY, "新文件保存成功后替换原文件", "Replace the original after the new file is saved successfully") \
-    X(WEB_FILEMAN_SKIP_FILE, "跳过此文件", "Skip file") \
-    X(WEB_FILEMAN_KEEP_THE_ORIGINAL_ON_THE_DEVICE_AND_SKIP_THIS_UPLOAD, "保留设备上的原文件，不上传此文件", "Keep the original on the device and skip this upload") \
-    X(WEB_FILEMAN_HOW_TO_HANDLE_NAME_CONFLICTS, "同名文件处理方式", "How to handle name conflicts") \
-    X(WEB_FILEMAN_COLLAPSE_NAME_CONFLICTS, "收起同名文件处理", "Collapse name conflicts") \
-    X(WEB_FILEMAN_NAME_CONFLICTS_2, "同名文件 ", "Name conflicts ") \
-    X(WEB_FILEMAN_PENDING, "待处理 ", "Pending ") \
-    X(WEB_FILEMAN_AN_ITEM_WITH_THIS_NAME_ALREADY_EXISTS_HERE, "此位置已有同名项目 · ", "An item with this name already exists here · ") \
-    X(WEB_FILEMAN_ALSO_APPLY_TO_THE_REMAINING, "也应用于其余 ", "Also apply to the remaining ") \
-    X(WEB_FILEMAN_CONFLICTING_FILES, " 个同名文件", " conflicting files") \
-    X(WEB_FILEMAN_CANCEL_THIS_BATCH, "取消本次添加", "Cancel this batch") \
-    X(WEB_FILEMAN_CONTINUE, "继续", "Continue") \
-    X(WEB_FILEMAN_FINISH_THE_CURRENT_OPERATION_FIRST, "请先完成当前操作", "Finish the current operation first.") \
-    X(WEB_FILEMAN_UNSUPPORTED_FILE_TYPE_CANNOT_AUTO_SORT_THIS_FILE, "文件类型不支持，此文件无法进行分类", "Unsupported file type. Cannot auto-sort this file.") \
-    X(WEB_FILEMAN_CAPACITY_CHECK_FAILED, "容量校验失败", "Capacity check failed") \
-    X(WEB_FILEMAN_FOLDER_LISTING_IS_INCOMPLETE_CHOOSE_ANOTHER_FOLDER_AND_RETRY, "目录列表不完整，请更换目录后重试", "Folder listing is incomplete. Choose another folder and retry.") \
-    X(WEB_FILEMAN_FINISH_CHOOSING_FILES_OR_RESOLVING_NAME_CONFLICTS_FIRST, "请先完成文件选择或冲突处理", "Finish choosing files or resolving name conflicts first.") \
-    X(WEB_FILEMAN_DELETE, "删除 ", "Delete ") \
-    X(WEB_FILEMAN_ITEMS_2, " 项？", " items?") \
-    X(WEB_FILEMAN_DESELECT, "取消选中 ", "Deselect ") \
-    X(WEB_FILEMAN_FOLDERS_AND_ALL_THEIR_CONTENTS_WILL_BE_PERMANENTLY_DELETED_IF_DEL, "文件夹及全部子项将一并删除，无法恢复。中途失败时，已删除内容无法撤销。", "Folders and all their contents will be permanently deleted. If deletion fails partway through, deleted items cannot be restored.") \
-    X(WEB_FILEMAN_DELETING, "正在删除", "Deleting") \
-    X(WEB_FILEMAN_PROCESSING_SELECTED_ITEM, "处理所选项目 ", "Processing selected item ") \
-    X(WEB_FILEMAN_KEEP_THIS_PAGE_IN_THE_FOREGROUND_AND_STAY_CONNECTED_DURING_DELETI, "请保持页面在前台，删除期间请勿断开设备。", "Keep this page in the foreground and stay connected during deletion.") \
-    X(WEB_FILEMAN_SOME_ITEMS_WERE_NOT_DELETED, "部分项目未删除", "Some items were not deleted") \
-    X(WEB_FILEMAN_OPERATION_FAILED, "操作失败", "Operation failed") \
-    X(WEB_FILEMAN_THE_RESULT_IS_UNKNOWN_REFRESH_TO_CHECK, "。当前操作结果未知，请刷新确认。", ". The result is unknown. Refresh to check.") \
-    X(WEB_FILEMAN_DELETION_INCOMPLETE, "删除未全部完成", "Deletion incomplete") \
-    X(WEB_FILEMAN_DELETION_COMPLETE, "删除完成", "Deletion complete") \
-    X(WEB_FILEMAN_DELETED, "已删除 ", "Deleted ") \
-    X(WEB_FILEMAN_FILES_OR_FOLDERS_PROCESSED, " 个文件或文件夹，已处理 ", " files or folders; processed ") \
-    X(WEB_FILEMAN_OK, "确定", "OK") \
-    X(WEB_FILEMAN_REFRESH, "刷新", "Refresh") \
-    X(WEB_FILEMAN_NEW, "新建", "New") \
-    X(WEB_FILEMAN_RETRY, "重试", "Retry") \
-    X(WEB_FILEMAN_UPLOAD, "上传", "Upload") \
-    X(WEB_FILEMAN_DELETE_2, "删除", "Delete") \
-    X(WEB_FILEMAN_CANCEL, "取消", "Cancel") \
-    X(WEB_FILEMAN_TEXT, "。", ".")
 
 static const WeatherPhenom kPhenoms[] = {
     {"00", "晴", "Sunny", "Clear"},

@@ -67,7 +67,7 @@ main/
 │  ├─ application_ui.*              # 应用与公共导航的绑定入口
 │  ├─ home/
 │  ├─ apps/                         # book, assistant, workbuddy, app_store, cloud, wallpaper, checklist
-│  │  ├─ settings/                  # network, bluetooth, pager, settings_test
+│  │  ├─ settings/                  # network, bluetooth, pager
 │  │  ├─ standby/
 │  │  └─ update/
 │  └─ common/
@@ -137,9 +137,7 @@ flowchart TD
 
 网络授时的联网准入、网络占用及板级通知由 `sysmgmt/time/network_time.*` 协调；`infra/time/time_service.*` 负责 RTC 与系统时钟转换及旧格式兼容，NTP 实现位于 `infra/network/time`。共享音频运行时属于系统服务，持有消费者占用及产品准入规则；音频采集、编解码与输出能力保留在 `infra/audio`。
 
-云传输页面在 `ui/apps/cloud/cloud_screen.cc` 协调列表、下载操作及模式切换，页面状态不对外开放。`business/cloud/cloud_download_queue` 在 UI 线程管理排队、取消、重试和完成状态，页面逐项提交独立请求，失败或取消后继续下一项；已落盘但回执失败的任务只补同步。列表共用行内状态绘制，百分比按 OTA 相同的两秒间隔更新，状态切换及时显示。刷新先取消并等待旧请求结束，再清空状态并获取新列表；离页取消后由请求继续持有清理责任。APP 推送不加载远程封面，也不创建详情或独立进度页。USB 面板自持控件、容量结果与订阅，页面只负责装配及复位；业务请求仍由 `business/cloud` 和 `business/transfer` 持有。
-
-文件传输网页的布局、样式、脚本和标识图片由中英文共用。构建生成的入口页面仅保存对应语言字典；设备直接发送 gzip 资源，由浏览器解压并渲染。
+传输页面 `ui/apps/cloud/cloud_screen.cc` 只装配模拟 U 盘面板；USB 面板自持控件、容量结果与订阅，页面只负责装配及复位，离页时关闭虚拟磁盘并交还 SD。
 
 显示适配器通过 `ui/common/runtime/display_ui.*` 接收应用装配绑定的启动页工厂、延后恢复工厂、关机前页面收尾和波形占用查询，不包含书库、助手、首页或产测页面头。应用入口维护页面选择及恢复优先级；适配器维护刷新冻结、系统就绪时机和物理输出。波纹翻页的正文区域由阅读页随请求提交，后端不查询阅读页几何状态。待机像素通过 `sysmgmt/power/standby_wallpaper.h` 的呈现端口提供，缓存及解码所有权仍由待机实现持有。
 
@@ -157,9 +155,9 @@ flowchart TD
 
 - **待办**：`business/checklist/checklist_service` 在 `NetworkIo` 完成请求、批量重试、部分成功和缓存提交。启动同步、首页、百问、待机及待办页共用入口与缓存。业务忙碌状态保护操作，页面忙碌状态只控制呈现；离页解除接收，不影响缓存提交及网络占用释放。
 - **壁纸**：`business/wallpaper/wallpaper_service` 串行接纳选择、删除和保存。选择、删除使用 `Storage`，保存、普通预览及缩略图使用 `Image`；能力提交阅读背景设置并使缓存失效。取消保存在文件提交前生效，批量取消在当前条目清理后停止。`SdDirectoryPage` 管理列表扫描、预取及介质代次。待机和关机保留各自显示会话、解码及受控 SD 访问约束。
-- **云资源与传输**：`business/cloud/cloud_resource_service` 持有列表、下载回执、下载及冲突请求。列表和下载回执使用 `NetworkIo`，下载使用内部栈 `Transfer`，取消使用 `Cleanup`；同名冲突等待归还通道，继续投递失败保留请求，已提交文件不因回执失败回滚。`business/transfer/transfer_session` 合并热点、局域网、USB 与关闭请求，独立控制线程避免停止流程等待自身排空。切换无线模式前等待手动配网退出。USB 容量查询在 `Storage` 执行并校验介质代次。
+- **传输**：USB 容量查询在 `Storage` 执行并校验介质代次。云端下载、热点与局域网文件服务已移除。
 - **网络与蓝牙**：`business/network/wifi_setup` 持有扫描、连接、配置提交、重启和驱动借用，一次手动会话使用一个内部栈控制线程；关闭只提出取消，工作线程完成事件解除与驱动清理。`WifiRadio` 协调手动配网、后台联网和热点的占用。`network_settings` 在 `Network` 执行配置及 SIM 操作；`NetworkModemSession` 使设置、信号采样与蜂窝产测的跨命令事务互斥。`business/bluetooth/bluetooth_control` 持有模式、扫描、命令、设备快照及音频协作，页面只提交操作和显示快照。
-- **设置与产测**：主题、语言、首页样式、阅读偏好、触摸分区、前光、震动及电源偏好由各自所有者合并快照并使用 `Storage` 保存。`conversation_settings` 的远端设置使用 `NetworkIo`，本地播报在 `Voice` 提交并生效，云服务选择在 `Storage` 提交后重启。`business/diagnostics` 持有 Wi-Fi、摄像头、蜂窝、老化、日志上传及 VCOM 流程；硬件会话保留必要的独立线程，取消后先恢复设备再发布终态。老化节拍由业务维护，保存、音频及 SD 工作不依赖页面更新，重启记录提交完成后才移交重启。日志上传使用 `Transfer`，占用及 HTTP 由会话收尾。
+- **设置与产测**：主题、语言、首页样式、阅读偏好、触摸分区、前光、震动及电源偏好由各自所有者合并快照并使用 `Storage` 保存。`conversation_settings` 的远端设置使用 `NetworkIo`，本地播报在 `Voice` 提交并生效，云服务选择在 `Storage` 提交后重启。`business/diagnostics` 持有日志上传及 VCOM 流程（出厂测试页已移除）。日志上传使用 `Transfer`，占用及 HTTP 由会话收尾。
 - **阅读**：`business/reader` 持有文档、游标、分页、进度及缓存，`reader_page_job` 从独立快照准备正文。打开、排版、章节统计、字体、预取、插图和封面保留所需并行、栈预算及取消令牌，避免互相等待的任务进入同一串行队列。书籍删除由 `book_delete` 在 `Image` 执行；书签编辑提交 `book_bookmark_jobs` 的独立存储快照，保存成功后页面接入结果。书签、进度和阅读首页快照保存使用 `Storage`，排队事务预留 SD 访问。完成对象或固定交接槽通过公共完成通道唤醒 UI；离页后的延后清理继续推进，待机等待读取者退出后再释放字体、会话和句柄。
 - **百问与 WorkBuddy**：`conversation_controller` 持有会话和照片问题，`conversation_photo` 持有拍摄、图片缓冲、上传及取消；捕获使用 `Image`，上传使用 `NetworkIo`。界面管理缩略图、预览、历史呈现及控件。`business/workbuddy/workbuddy_session` 持有授权、语音轮次、请求和音频收尾，长轮询与流式请求保留有界独立线程；页面通过快照和生命周期接收结果。旧轮次不能发送新会话消息，失去接收者不转移音频或网络清理责任。
 - **应用商店与 ELF**：`AppStoreSubmit` 在 `NetworkIo` 执行请求、安装和重新扫描，作业持有取消与进度，页面保留选择、队列呈现及导航。`business/app_store/app_executable` 在内部栈加载 ELF 并拥有映像，页面退出后由最后一个所有者回收；UI 只装配应用接口和控件。应用 ID、导出接口、函数表及持久化格式保持兼容，已发布 ELF 不重新生成；设备上的旧二进制运行仍需硬件验证。
@@ -234,8 +232,6 @@ USB 制造商与文件传输热点名称前缀分别由板级 `BOARD_USB_MANUFAC
 普通文本只使用本机Flash系统字库的现有规格，不使用LVGL内置字体兜底。 原生LVGL单色主题也绑定本机系统字体，未显式指定字体的控件继承同一来源。应用包请求不支持的界面字号时保留当前字体，不把数学专用规格用于普通文本。系统界面字体是必需资源；固定区域适配只尝试已配置的完整界面字号。数学专用字形、图标和时钟属于独立资源；阅读者选择的SD字体仍由阅读模块管理，同规格缺字扩展不改变系统字体来源。
 
 设置的主题页暂不提供界面明暗切换入口；`ui_theme.*` 保留语义前景、背景及装饰色，以及明暗模式能力供后续接入。普通正文与内置阅读背景随明暗变化；照片、封面、壁纸、自定义阅读背景、二维码及显示测试图案保留原色。明暗偏好由内部RAM栈任务持久化，不新增整屏反色缓冲。应用不直接写物理帧缓冲来实现主题。
-
-二维码由 `ui/common/widgets/ui_qrcode.*` 统一创建外框、黑白配色及静区；配网、文件传输和账号绑定使用同一 LVGL 二维码控件，页面只分配可用边长，不单独计算码区占比。
 
 系统界面字体通过 `ui/common/drawing/font/ui_fonts.*` 的 `UiFontRole` 统一选择。字号、字重和回退映射只在 `ui_fonts.cc` 维护：正文、标题及其强调角色均跟随产品默认字号，标题强调只改变字重，不放大字号；辅助说明使用板型配置中的辅助字号。页内状态提示统一采用正文角色，页面不再直接指定字号或把 bpp 当作字重。阅读正文的用户字体、数学公式、图标字体及外部应用显式声明的字号保持独立接口。
 
@@ -374,7 +370,6 @@ I1 图像透明度按原生 ARGB 图像的混合规则处理，先在灰度域�
 `Board` 提供设备入口，两个显示后端各自维护硬件状态机。新增板型优先复用已有后端和公共页面；模块拆分以实际职责和复用需求为依据。
 
 强调位置由公共字体角色决定，不按型号区分。`BOARD_UI_EMPHASIS_NATIVE_BPP` 指定强调资源规格（0 表示直接合成），`BOARD_UI_EMPHASIS_EXPAND_PX` 配置资源缺失时的横向加粗宽度，支持 0（关闭）、1、2px。470 优先使用 4bpp 半粗体资源，397 直接合成；紧凑字号回退保持强调样式。bpp 表示灰度精度，实际字重取决于对应资源，不表示重复绘制次数。
-
 
 ## 硬件资料
 

@@ -193,11 +193,6 @@ void AudioRuntime::EnsureStarted() {
 void AudioRuntime::StopIfRunning(bool force) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     DropLocalPlayback(true);
-    // 重启前必须退出音频任务并停止 I2S DMA，不能被老化占用保护跳过。
-    if (!force && (clients_ & static_cast<uint32_t>(AudioClient::AgingTest))) {
-        ESP_LOGW(TAG, "operation=stop result=deferred reason=aging_test");
-        return;
-    }
     if (!running_) {
         if (force) {
             service_.Stop();

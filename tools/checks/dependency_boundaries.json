@@ -86,14 +86,6 @@
           "ui/common/drawing/display.h"
         ]
       }
-    },
-    "common_application": {
-      "reason": "既有显示或输入适配中的应用协作；保留行为，禁止扩大引用范围。",
-      "includes": {
-        "ui/common/runtime/input/boot_key_handler.cc": [
-          "ui/apps/cloud/cloud_screen.h"
-        ]
-      }
     }
   }
 }

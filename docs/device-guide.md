@@ -47,7 +47,7 @@ If audio switching fails, a top notification shows the reason and error code wit
 
 Wallpaper manages standby/shutdown images, with full-screen or transparent choices. See [SD storage](sd-storage.md) for resource locations and deletion effects.
 
-Transfer includes APP Push, AP, same-network Wi-Fi and USB, with APP Push selected each time the page opens. APP Push requires a backend; follow on-device connection instructions for local services. See [file transfer](ap-file-transfer.md) for local operation and limits. Stop device file activity before USB export, safely eject on the computer, then disable the virtual disk. Do not edit files concurrently from both sides.
+Transfer provides only the USB virtual disk. Stop device file activity before USB export, safely eject on the computer, then disable the virtual disk. Do not edit files concurrently from both sides.
 
 APP Push downloads the fetched list in order, showing six items per page with book, wallpaper and font icons without preloading remote covers. Each row shows its waiting state or download percentage. Tap Waiting to remove a queued item, or the percentage to cancel the current download; tap Download to queue a cancelled or failed item again. Wait for verification, file commit and synchronization to finish. Downloaded rows remain in the current list; tap Sync pending to retry their acknowledgement. Refresh stops the old queue, shows Refreshing in the list area, then automatically downloads the newly fetched list. Leaving the page or switching transfer methods stops the queue. Existing filenames require a keep-both, replace or skip choice.
 

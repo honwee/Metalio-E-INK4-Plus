@@ -109,12 +109,6 @@ void Network_OnScreenUnload(lv_event_t* /*e*/) {
     ESP_LOGI(TAG, "unload");
     Network_State().screen_active = false;
     Network_State().generation.fetch_add(1);
-    if (Network_State().transfer_scan_timer) {
-        lv_timer_delete(Network_State().transfer_scan_timer);
-        Network_State().transfer_scan_timer = nullptr;
-    }
-    Network_State().transfer_scan_pending = false;
-    Network_State().transfer_scan_message.clear();
     Network_ClosePasswordPage();
     Network_CloseStatusOverlay();
     Network_StopForScreen();
@@ -286,11 +280,8 @@ void Network_StyleScanBtn(bool enabled) {
 }
 
 lv_obj_t* NetworkScreen::Create() {
-    CloseTransfer();
     Network_State().generation.fetch_add(1);
-    Network_State().transfer_mode = false;
     Network_State().retry_ssid.clear();
-    Network_State().transfer_info = {};
     Network_State().screen_active = true;
     Network_State().scan_in_progress = false;
     Network_State().connect_in_progress = false;
@@ -394,57 +385,6 @@ lv_obj_t* NetworkScreen::Create() {
     return scr;
 }
 
-void NetworkScreen::BuildTransfer(lv_obj_t* parent) {
-    auto& st = Network_State();
-    if (st.screen_active || parent == nullptr) {
-        return;
-    }
-    st.generation.fetch_add(1);
-    st.settings_mode = false;
-    st.transfer_mode = true;
-    st.transfer_info = {};
-    st.transfer_scan_pending = false;
-    st.transfer_scan_message.clear();
-    st.retry_ssid.clear();
-    st.scan_results.clear();
-    st.nearby_page = 0;
-    st.saved_page = 0;
-    st.tab = Tab::kNearby;
-    st.scan_in_progress = false;
-    st.connect_in_progress = false;
-    st.ui = {};
-    st.ui.screen = parent;
-    st.screen_active = true;
-
-    lv_obj_t* body = lv_obj_create(parent);
-    Network_Strip(body);
-    st.ui.list_panel = body;
-    lv_obj_set_size(body, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_style_pad_all(body, kBodyPad, 0);
-    lv_obj_set_style_pad_bottom(body, kBodyPad / 4, 0);
-    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(body, kBodyRowGap, 0);
-    st.ui.status_lbl = lv_label_create(body);
-    lv_obj_set_width(st.ui.status_lbl, LV_PCT(100));
-    lv_label_set_long_mode(st.ui.status_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(st.ui.status_lbl, Network_UiFont(), 0);
-    lv_label_set_text(st.ui.status_lbl, "");
-    lv_obj_add_flag(st.ui.status_lbl, LV_OBJ_FLAG_HIDDEN);
-
-    st.ui.list = lv_obj_create(body);
-    Network_Strip(st.ui.list);
-    lv_obj_set_width(st.ui.list, LV_PCT(100));
-    lv_obj_set_height(st.ui.list, 0);
-    lv_obj_set_flex_grow(st.ui.list, 1);
-    lv_obj_set_flex_flow(st.ui.list, LV_FLEX_FLOW_COLUMN);
-    Network_BuildPasswordPage(parent, 0);
-    lv_obj_set_size(st.ui.pwd_page, LV_PCT(100), LV_PCT(100));
-    lv_obj_add_flag(st.ui.pwd_page, LV_OBJ_FLAG_FLOATING);
-    Network_BindWifiSetup(parent);
-    Network_ScheduleScan();
-    Network_RebuildListPage();
-}
-
 bool NetworkScreen::BuildSettings(lv_obj_t* parent) {
     auto& state = Network_State();
     if (!parent) {
@@ -458,7 +398,6 @@ bool NetworkScreen::BuildSettings(lv_obj_t* parent) {
     state.settings_mode = true;
     state.settings_detail = false;
     state.settings_list_dirty = false;
-    state.transfer_mode = false;
     state.scan_results.clear();
     state.ui = {};
     state.ui.screen = parent;
@@ -501,19 +440,6 @@ void NetworkScreen::CloseSettings() {
     }
 }
 
-void NetworkScreen::CloseTransfer() {
-    auto& st = Network_State();
-    if (!st.transfer_mode || !st.screen_active) {
-        return;
-    }
-    lv_obj_t* parent = st.ui.screen;
-    Network_OnScreenUnload(nullptr);
-    st.transfer_mode = false;
-    if (parent != nullptr && lv_obj_is_valid(parent)) {
-        lv_obj_clean(parent);
-    }
-}
-
 bool NetworkScreen::OnPageKey(const char* key_name, bool long_press) {
     if (!Network_ScreenAlive()) {
         return false;
@@ -521,7 +447,7 @@ bool NetworkScreen::OnPageKey(const char* key_name, bool long_press) {
     if (Network_IsPasswordPageOpen()) {
         return true;
     }
-    if (Network_State().settings_mode || Network_State().transfer_mode) {
+    if (Network_State().settings_mode) {
         return false;
     }
     if (!long_press) {
@@ -550,9 +476,6 @@ bool NetworkScreen::OnVkKey(const char* key_name) {
     }
     if (Network_State().settings_mode) {
         return false;
-    }
-    if (Network_State().transfer_mode) {
-        return std::strcmp(key_name, "vk_next") == 0;
     }
     if (std::strcmp(key_name, "vk_prev") == 0) {
         if (Network_State().tab == Tab::kNearby) {

@@ -11,7 +11,6 @@
 #include <freertos/event_groups.h>
 #include <freertos/task.h>
 #include <lvgl.h>
-#include "business/transfer/ap_transfer.h"
 #include "business/network/wifi_setup.h"
 #include "ui/apps/settings/network/network_screen.h"
 #include "ui/common/drawing/ui_scale.h"
@@ -100,17 +99,12 @@ struct NetworkUiState {
     bool settings_mode = false;  // 设置页复用扫描和连接逻辑，保持文件服务关闭
     bool settings_detail = false;  // 正在查看网络详情，扫描结果不替换详情
     bool settings_list_dirty = false;  // 手指释放后再更新扫描列表
-    bool transfer_mode = false;      // 连接后提供局域网文件传输
-    ApTransferInfo transfer_info{};  // 已启动服务的网址
     std::atomic<bool> screen_active{false};
     std::atomic<bool> scan_in_progress{false};
     std::atomic<bool> connect_in_progress{false};
     Tab tab = Tab::kNearby;
     int nearby_page = 0;
     int saved_page = 0;
-    bool transfer_scan_pending = false;         // 扫描结果提示结束前暂不显示列表
-    std::string transfer_scan_message;          // 居中显示的扫描结果提示
-    lv_timer_t* transfer_scan_timer = nullptr;  // 扫描结果提示结束后展开列表
     int nearby_page_size = kPageSizeFallback;
     int saved_page_size = kPageSizeFallback;
     std::string retry_ssid;  // 连接失败后允许重新输入已保存网络的密码
