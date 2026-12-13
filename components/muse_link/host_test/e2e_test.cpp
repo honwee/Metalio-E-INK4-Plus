@@ -4,7 +4,10 @@
  * link.register → link.invoke/link.result → 设备主动请求 → 断线重连 → link.unpaired」。
  * stream 模式测流式请求：订阅 /chat/subscribe（NDJSON）的同时发 /chat/stream，分块收 TTS、
  * 并发上限、调用方关闭、等响应头超时、断线时流以 NOT_CONNECTED 结束。
- * 用法：e2e_test <api_url> <noise_host> [main|revoked|reject|stream]
+ * bigupload 模式：假服务把单条 WebSocket 消息限在 9000 字节，设备上传 700 KB（与 15 秒语音便签同量级）
+ * 应当照样成功（每帧 ≤ 8 KB 的 body chunk）；toobig 模式：假服务限 4096 字节，设备发 20 KB 时
+ * 被以 1009 关闭，断线记录里应有关闭码 1009。
+ * 用法：e2e_test <api_url> <noise_host> [main|revoked|reject|stream|bigupload|toobig]
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <unistd.h>
@@ -257,6 +260,22 @@ static int RunMain(const muse_link_config_t& cfg) {
   runner.join();
   CHECK(muse_link_get_state() == MUSE_LINK_STATE_STOPPED);
   CHECK(g_wrong_thread == 0);  // 所有回调都在运行 muse_link_run() 的线程里
+
+  // 6. 断线记录（新 → 旧）：被移除、假服务主动断开（关闭帧 1000）……最早是升级被拒（401）
+  muse_link_disconnect_t disc[MUSE_LINK_DISCONNECT_LOG];
+  size_t n = muse_link_get_disconnects(disc, MUSE_LINK_DISCONNECT_LOG);
+  CHECK(n >= 3);
+  if (n >= 3) {
+    CHECK(disc[0].reason == MUSE_LINK_DISC_UNPAIRED);
+    CHECK(disc[0].registered_ms > 0 && disc[0].repeats == 1);
+    CHECK(disc[1].reason == MUSE_LINK_DISC_CLOSE_FRAME && disc[1].close_code == 1000);
+    CHECK(disc[1].registered_ms > 0);
+    CHECK(std::strcmp(disc[1].last_path, "/requests-done") == 0);
+    CHECK(disc[1].max_tx_frame > 8192 && disc[1].max_tx_frame <= 9000);  // 150 KB 的 link.result 也按 8 KB 切
+    CHECK(disc[n - 1].reason == MUSE_LINK_DISC_UPGRADE_REFUSED && disc[n - 1].http_status == 401);
+    CHECK(disc[n - 1].registered_ms == 0);
+  }
+  CHECK(std::strcmp(muse_link_disc_reason_name(MUSE_LINK_DISC_PEER_EOF), "peer_eof") == 0);
   return g_failed;
 }
 
@@ -459,6 +478,69 @@ static int RunStream(const muse_link_config_t& cfg) {
   return g_failed;
 }
 
+// 大上传：假服务限单条 WebSocket 消息 9000 字节；700 KB 的 body 要能照常送达（每帧一个 8 KB 的 body chunk）。
+static int RunBigUpload(const muse_link_config_t& cfg) {
+  SetTokens("fake-access-0", "fake-refresh-0");
+  std::thread runner([&] {
+    g_run_thread = std::this_thread::get_id();
+    muse_link_run(&cfg);
+  });
+  CHECK(WaitState(MUSE_LINK_STATE_REGISTERED, 30));
+  int status = 0;
+  std::string body;
+  CHECK(Post("/echo", std::string(700000, 'v'), &status, &body, 4096, 30000) == MUSE_LINK_OK);
+  CHECK(status == 200 && body.find("\"bytes\": 700000") != std::string::npos);
+  // 流式请求的大 body 走同一条分块路径
+  StreamProbe probe;
+  muse_link_stream_t id = 0;
+  std::string big(300000, 's');
+  CHECK(OpenProbe("POST", "/echo", big.c_str(), &probe, &id, 30000) == MUSE_LINK_OK);
+  CHECK(WaitFor(probe, [](StreamProbe& p) { return p.ended; }, 30));
+  CHECK(probe.result == MUSE_LINK_OK && probe.data.find("\"bytes\": 300000") != std::string::npos);
+  CHECK(Post("/bigupload-done", "{}", &status, &body) == MUSE_LINK_OK && status == 404);
+  CHECK(muse_link_get_state() == MUSE_LINK_STATE_REGISTERED);  // 一直没断
+  muse_link_disconnect_t disc[MUSE_LINK_DISCONNECT_LOG];
+  CHECK(muse_link_get_disconnects(disc, MUSE_LINK_DISCONNECT_LOG) == 0);
+  muse_link_stop();
+  runner.join();
+  CHECK(muse_link_get_disconnects(disc, MUSE_LINK_DISCONNECT_LOG) == 1 && disc[0].reason == MUSE_LINK_DISC_STOPPED);
+  CHECK(disc[0].max_tx_frame > 8192 && disc[0].max_tx_frame <= 9000);
+  return g_failed;
+}
+
+// 帧太大：假服务限 4096 字节，设备发 20 KB 的 body（8 KB 一帧）→ 服务端以 1009 关闭，断线记录里要看得到。
+static int RunTooBig(const muse_link_config_t& cfg) {
+  SetTokens("fake-access-0", "fake-refresh-0");
+  std::thread runner([&] {
+    g_run_thread = std::this_thread::get_id();
+    muse_link_run(&cfg);
+  });
+  CHECK(WaitState(MUSE_LINK_STATE_REGISTERED, 30));
+  int status = 0;
+  std::string body;
+  CHECK(Post("/echo", std::string(20000, 'z'), &status, &body, 4096, 10000) != MUSE_LINK_OK);
+  muse_link_disconnect_t disc[MUSE_LINK_DISCONNECT_LOG];
+  size_t n = 0;
+  for (int i = 0; i < 100 && n == 0; i++) {
+    n = muse_link_get_disconnects(disc, MUSE_LINK_DISCONNECT_LOG);
+    if (n == 0) usleep(50000);
+  }
+  CHECK(n >= 1);
+  if (n >= 1) {
+    CHECK(disc[0].reason == MUSE_LINK_DISC_CLOSE_FRAME);
+    CHECK(disc[0].close_code == 1009);
+    CHECK(disc[0].registered_ms > 0);
+    CHECK(disc[0].sending_bytes == 20000 || disc[0].last_req_bytes == 20000);
+    CHECK(disc[0].max_tx_frame > 4096);
+    std::printf("toobig: reason=%s code=%u reason_text=\"%s\" sending=%u max_tx=%u\n",
+                muse_link_disc_reason_name(disc[0].reason), (unsigned)disc[0].close_code, disc[0].close_reason,
+                (unsigned)disc[0].sending_bytes, (unsigned)disc[0].max_tx_frame);
+  }
+  muse_link_stop();
+  runner.join();
+  return g_failed;
+}
+
 int main(int argc, char** argv) {
   if (argc < 3) {
     std::fprintf(stderr, "usage: %s <api_url> <noise_host> [main|revoked|reject|stream]\n", argv[0]);
@@ -470,6 +552,8 @@ int main(int argc, char** argv) {
   int failed = mode == "revoked" ? RunRevoked(cfg)
                : mode == "reject"  ? RunReject(cfg)
                : mode == "stream"  ? RunStream(cfg)
+               : mode == "bigupload" ? RunBigUpload(cfg)
+               : mode == "toobig"  ? RunTooBig(cfg)
                                    : RunMain(cfg);
   std::printf("%s (%s): %d failed\n", failed ? "FAILED" : "PASSED", mode.c_str(), failed);
   return failed ? 1 : 0;

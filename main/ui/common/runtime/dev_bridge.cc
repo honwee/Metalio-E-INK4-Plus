@@ -33,6 +33,7 @@
 #include "business/muse/muse_service.h"
 #include "business/muse/muse_store.h"
 #include "business/weather/weather_cache.h"
+#include "muse_link.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "sysmgmt/power/standby_presentation.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
@@ -51,7 +52,7 @@ static std::atomic<bool> s_awake{false};
 
 // 处理函数只在串口读取任务（PSRAM 栈）里串行执行：暂存区放静态区，不占该任务的小栈；
 // 这里不能直接碰 NVS / Flash，要落盘的操作都转交业务层的后台任务。
-static char s_line[1100];
+static char s_line[3200];  // muse_status 带上断线记录后约 2KB
 static char s_json[900];
 static uint8_t s_stage[720];
 static constexpr size_t kPushMaxBytes = 16 * 1024;  // 分块注入推送时的累积上限（超过正文上限，便于测拒绝路径）
@@ -222,6 +223,50 @@ static bool CoverKey(const char* key, const char* act) {
 
 // ---- Muse ---------------------------------------------------------------------------
 
+static void ReplyJson(cJSON* obj);
+
+// muse_status 附带最近的断线记录（新 → 旧）：原因、关闭码、底层错误码、注册后多久断的、当时在发多大的请求
+static void AddDisconnects(cJSON* obj) {
+    static muse_link_disconnect_t disc[MUSE_LINK_DISCONNECT_LOG];  // 约 1KB：不放调试通道任务的栈上
+    const size_t n = muse_link_get_disconnects(disc, MUSE_LINK_DISCONNECT_LOG);
+    cJSON* list = cJSON_AddArrayToObject(obj, "disconnects");
+    for (size_t i = 0; list && i < n; ++i) {
+        const muse_link_disconnect_t& d = disc[i];
+        cJSON* item = cJSON_CreateObject();
+        if (!item) {
+            break;
+        }
+        cJSON_AddNumberToObject(item, "at_s", d.at_s);
+        if (d.unix_time) {
+            cJSON_AddNumberToObject(item, "unix", static_cast<double>(d.unix_time));
+        }
+        cJSON_AddStringToObject(item, "why", muse_link_disc_reason_name(d.reason));
+        if (d.close_code) {
+            cJSON_AddNumberToObject(item, "close", d.close_code);
+        }
+        if (d.close_reason[0]) {
+            cJSON_AddStringToObject(item, "close_text", d.close_reason);
+        }
+        if (d.http_status) {
+            cJSON_AddNumberToObject(item, "http", d.http_status);
+        }
+        if (d.io_error || d.sys_errno) {
+            cJSON_AddNumberToObject(item, "rc", d.io_error);
+            cJSON_AddNumberToObject(item, "errno", d.sys_errno);
+        }
+        cJSON_AddNumberToObject(item, "reg_ms", d.registered_ms);
+        cJSON_AddNumberToObject(item, "sending", d.sending_bytes);
+        cJSON_AddNumberToObject(item, "last_req", d.last_req_bytes);
+        cJSON_AddNumberToObject(item, "last_req_ago_ms", d.last_req_ago_ms);
+        cJSON_AddStringToObject(item, "last_path", d.last_path);
+        cJSON_AddNumberToObject(item, "max_tx", d.max_tx_frame);
+        if (d.repeats > 1) {
+            cJSON_AddNumberToObject(item, "repeats", d.repeats);
+        }
+        cJSON_AddItemToArray(list, item);
+    }
+}
+
 static void ReplyMuseStatus(const char* cmd, bool ok, const char* detail) {
     const MuseServiceStatus link = MuseServiceGetStatus();
     const MusePairSnapshot pair = MusePairGetSnapshot();
@@ -258,6 +303,14 @@ static void ReplyMuseStatus(const char* cmd, bool ok, const char* detail) {
              "false"
 #endif
     );
+    if (strcmp(cmd, "muse_status") == 0) {
+        cJSON* obj = cJSON_Parse(s_json);
+        if (obj) {
+            AddDisconnects(obj);
+            ReplyJson(obj);
+            return;
+        }
+    }
     Reply(s_json);
 }
 
@@ -848,8 +901,60 @@ static void HandleMuseChats() {
         cJSON_AddStringToObject(obj, "channel", session.channel.c_str());
         ReplyJson(obj);
     }
-    snprintf(s_json, sizeof(s_json), "{\"cmd\":\"muse_chats_end\",\"ok\":true,\"count\":%d,\"loading\":%s}", index,
-             MuseChatGetStatus().sessions_loading ? "true" : "false");
+    const MuseChatHideCounts hidden = MuseChatGetHideCounts();
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"muse_chats_end\",\"ok\":true,\"count\":%d,\"loading\":%s,\"hidden\":%u,\"cleared\":%u,"
+             "\"hidden_messages\":%u,\"hide_loaded\":%s,\"hide_save_failures\":%u}",
+             index, MuseChatGetStatus().sessions_loading ? "true" : "false", static_cast<unsigned>(hidden.removed),
+             static_cast<unsigned>(hidden.cleared), static_cast<unsigned>(hidden.messages),
+             hidden.loaded ? "true" : "false", static_cast<unsigned>(hidden.save_failures));
+    Reply(s_json);
+}
+
+// {"cmd":"muse_hide","chat":"<session_id>"}：从列表移除一个旁聊（只影响本机显示）；
+// 带 "clear":true 时改为清空本机记录（chat 可为 main）
+static void HandleMuseHide(const cJSON* root) {
+    const cJSON* chat = cJSON_GetObjectItemCaseSensitive(root, "chat");
+    if (!cJSON_IsString(chat) || !chat->valuestring[0]) {
+        ReplyStatus("muse_hide", false, "need_chat");
+        return;
+    }
+    const bool clear = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "clear"));
+    const std::string id = ChatSessionArg(chat);
+    const MuseChatHideResult result = clear ? MuseChatClearSession(id) : MuseChatRemoveSession(id);
+    if (result == MuseChatHideResult::Ok && !clear) {
+        MuseChatPostUiRequest(MuseChatUiRequest::ShowSessions);
+    }
+    const MuseChatHideCounts counts = MuseChatGetHideCounts();
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"muse_hide\",\"ok\":%s,\"detail\":\"%s\",\"action\":\"%s\",\"hidden\":%u,\"cleared\":%u}",
+             result == MuseChatHideResult::Ok ? "true" : "false", MuseChatHideResultName(result), clear ? "clear" : "remove",
+             static_cast<unsigned>(counts.removed), static_cast<unsigned>(counts.cleared));
+    Reply(s_json);
+}
+
+// {"cmd":"muse_unhide","chat":"<session_id>|main|all"}：恢复（撤销移除、清空点与隐藏的消息）
+static void HandleMuseUnhide(const cJSON* root) {
+    const cJSON* chat = cJSON_GetObjectItemCaseSensitive(root, "chat");
+    if (!cJSON_IsString(chat) || !chat->valuestring[0]) {
+        ReplyStatus("muse_unhide", false, "need_chat");
+        return;
+    }
+    size_t restored = 0;
+    bool ok = false;
+    if (strcmp(chat->valuestring, "all") == 0) {
+        restored = MuseChatRestoreAll();
+        ok = true;
+    } else {
+        ok = MuseChatRestoreSession(ChatSessionArg(chat));
+    }
+    const MuseChatHideCounts counts = MuseChatGetHideCounts();
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"muse_unhide\",\"ok\":%s,\"detail\":\"%s\",\"restored\":%u,\"hidden\":%u,\"cleared\":%u,"
+             "\"hidden_messages\":%u}",
+             ok ? "true" : "false", ok ? "restored" : "not_hidden", static_cast<unsigned>(restored),
+             static_cast<unsigned>(counts.removed), static_cast<unsigned>(counts.cleared),
+             static_cast<unsigned>(counts.messages));
     Reply(s_json);
 }
 
@@ -1013,6 +1118,10 @@ static bool HandleLine(const char* line) {
         HandleMuseChats();
     } else if (!strcmp(name, "muse_open")) {
         HandleMuseOpen(root);
+    } else if (!strcmp(name, "muse_hide")) {
+        HandleMuseHide(root);
+    } else if (!strcmp(name, "muse_unhide")) {
+        HandleMuseUnhide(root);
     } else if (!strcmp(name, "muse_new_chat")) {
         HandleMuseNewChat(root);
     } else if (!strcmp(name, "muse_voice")) {

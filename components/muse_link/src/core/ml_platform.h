@@ -20,6 +20,14 @@ class Conn {
   // >0：读到的字节数；0：超时；<0：对端关闭或出错。
   virtual int Read(uint8_t* buf, size_t cap, int timeout_ms) = 0;
   virtual bool WriteAll(const uint8_t* buf, size_t len) = 0;
+
+  // 最近一次 Read 返回 <0 或 WriteAll 返回 false 的细节（诊断用）。
+  struct Failure {
+    bool eof = false;   // 对端正常关闭（TCP FIN / TLS close_notify）
+    int rc = 0;         // 底层返回值（esp-tls/mbedTLS 错误码、recv/send 的返回值）
+    int sys_errno = 0;  // socket 的 errno（拿不到时为 0）
+  };
+  virtual Failure LastFailure() const { return Failure(); }
 };
 
 struct HttpRequest {

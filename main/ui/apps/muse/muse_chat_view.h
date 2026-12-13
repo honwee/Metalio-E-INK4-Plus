@@ -62,5 +62,11 @@ void MuseChatViewEnterVoice();
 void MuseChatViewExitVoice();
 bool MuseChatViewInVoice();
 
+/** @brief 标题行右上角的「…」菜单是否可用（正在看某个会话时）。 */
+bool MuseChatViewHasMenu();
+
+/** @brief 打开当前会话的菜单：从列表移除（旁聊）、清空本机记录。 */
+void MuseChatViewMenu();
+
 /** @brief 离开页面或进待机：停录音、退出语音模式、归还电源需求。 */
 void MuseChatViewLeave();

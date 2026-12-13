@@ -69,6 +69,11 @@ class WsDecoder {
   // 再把剩下的字节继续喂进来。
   size_t Feed(const uint8_t* data, size_t len, WsEvent& ev);
   const uint8_t* control() const { return ctrl_; }
+  // 最近一个关闭帧里关闭码之后的原因文本（UTF-8，不以 0 结尾）；没有时 len = 0。
+  const uint8_t* close_reason(size_t& len) const {
+    len = opcode_ == kWsClose && ctrl_len_ > 2 ? ctrl_len_ - 2 : 0;
+    return ctrl_ + 2;
+  }
 
  private:
   void FinishFrame(WsEvent& ev);

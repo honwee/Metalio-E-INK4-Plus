@@ -19,7 +19,8 @@
  *   - 朗读任务 muse_tts（PSRAM 栈，按需创建）：取 MP3、解码、播放；
  *   - 下面的接口任意任务可调（UI 任务也可以），都不阻塞。
  *
- * 隐私：消息只在内存里（当前会话最近 kMuseChatMaxEntries 条），不落盘；落盘的只有本机新建旁聊的标题。
+ * 隐私：消息只在内存里（当前会话最近 kMuseChatMaxEntries 条），不落盘；落盘的只有本机新建旁聊的标题，
+ * 以及本机隐藏/清空的记录（会话 id、截短的标题、清空点、隐藏消息 id 的哈希），见下面「本机隐藏与清空」。
  * 日志里只有长度和计数，不打消息内容、标题与 token。
  */
 
@@ -175,6 +176,51 @@ bool MuseChatVoiceMode();
 
 /** @brief 打断正在进行的朗读。 */
 void MuseChatStopSpeaking();
+
+/**
+ * 本机隐藏与清空：Muse 没有删除会话或消息的接口（SDK 里查不到 DELETE、/chat/clear 之类），所以下面的
+ * 操作都只影响本机显示，Muse 服务器上的记录不变（要彻底删除得在 Muse App 里操作）。记录存 NVS：
+ *   - 从列表移除（只限旁聊）：会话列表里不再出现，即使之后有新消息；本机新建旁聊的标题一并删除；
+ *   - 清空本机记录（任何会话，含主聊天）：记一个清空点，之后只显示清空点以后的新消息，会话照常可用；
+ *   - 隐藏单条消息：按 message_id，只在本机不显示。
+ * 恢复一个会话 = 撤销它的移除、清空点与其中隐藏的消息。下面的接口任意任务可调，不阻塞。
+ */
+enum class MuseChatHideResult : uint8_t {
+    Ok,
+    Invalid,   // id 不合法（主聊天不能移除；消息还没有 id 等）
+    Busy,      // 这个会话正在发送
+    NoClock,   // 时间还没对上，又没有可作清空点的消息
+};
+
+struct MuseChatHiddenInfo {
+    std::string id;                // 会话 id（主聊天为空串）
+    std::string title;             // 已知的标题（可能为空）
+    bool main = false;
+    bool removed = false;          // 已从列表移除
+    bool cleared = false;          // 有清空点
+    uint32_t hidden_messages = 0;  // 隐藏的单条消息数
+    bool other = false;            // 认不出属于哪个会话的隐藏消息（汇成一条）
+};
+
+MuseChatHideResult MuseChatRemoveSession(const std::string& id);
+MuseChatHideResult MuseChatClearSession(const std::string& id);
+/** @brief 隐藏当前会话里的一条消息（按 message_id）。 */
+MuseChatHideResult MuseChatHideMessage(const std::string& message_id);
+/** @brief 恢复一个会话（other 那条用 MuseChatRestoreAll）。没有可恢复的返回 false。 */
+bool MuseChatRestoreSession(const std::string& id);
+/** @brief 全部恢复，返回恢复的条目数（会话 + 消息）。 */
+size_t MuseChatRestoreAll();
+/** @brief 可恢复的会话（设置里的列表），旧 → 新。第一次调用时才从 NVS 读，可能要稍后才有。 */
+std::vector<MuseChatHiddenInfo> MuseChatGetHidden();
+struct MuseChatHideCounts {
+    uint32_t removed = 0;
+    uint32_t cleared = 0;
+    uint32_t messages = 0;
+    bool loaded = false;           // 已从 NVS 读出
+    uint32_t save_failures = 0;    // 落盘失败（多半是 NVS 剩余空间不够）的次数
+};
+MuseChatHideCounts MuseChatGetHideCounts();
+const char* MuseChatHideResultName(MuseChatHideResult result);
 
 /**
  * @brief 给界面的请求（调试通道等不在 UI 任务里的调用方用）：Muse 页面的轮询取走并执行。

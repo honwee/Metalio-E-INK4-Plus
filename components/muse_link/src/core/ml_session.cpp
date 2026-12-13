@@ -95,9 +95,23 @@ class Session {
   SessionResult Run() {
     SessionResult result;
     result.outcome = RunInner();
+    if (disc_.reason == MUSE_LINK_DISC_NONE) disc_.reason = FallbackReason(result.outcome);
+    // 我们这边主动结束（或对端发了关闭帧）时补一个关闭帧：服务端立刻知道这条连接结束了，
+    // 不用等 TCP 超时才放掉这台设备的旧注册。连接已经坏了的就不发。
+    if (ws_open_ && conn_ && disc_.reason != MUSE_LINK_DISC_PEER_EOF &&
+        disc_.reason != MUSE_LINK_DISC_READ_ERROR && disc_.reason != MUSE_LINK_DISC_WRITE_ERROR) {
+      SendCloseFrame();
+    }
     sp_.slot->EndSession();
     EndStreams();
-    if (registered_at_) result.registered_ms = p_.NowMs() - registered_at_;
+    const uint64_t now = p_.NowMs();
+    if (registered_at_) result.registered_ms = now - registered_at_;
+    disc_.registered_ms = static_cast<uint32_t>(result.registered_ms);
+    disc_.sending_bytes = static_cast<uint32_t>(sending_bytes_);
+    disc_.last_req_bytes = static_cast<uint32_t>(last_req_bytes_);
+    disc_.last_req_ago_ms = last_req_at_ ? static_cast<uint32_t>(now - last_req_at_) : 0;
+    disc_.max_tx_frame = static_cast<uint32_t>(max_tx_frame_);
+    result.disc = disc_;
     return result;
   }
 
@@ -121,6 +135,100 @@ class Session {
   uint8_t* TxPayload() { return tx_ + kWsMaxHeader; }
   static constexpr size_t kTxPayloadCap = kOutScratch + 64;
 
+  // ---- 断线原因（诊断用） ------------------------------------------------------
+
+  // 只记第一个原因：后面的失败多半是它的连带结果。
+  void Note(muse_link_disc_reason_t reason) {
+    if (disc_.reason == MUSE_LINK_DISC_NONE) disc_.reason = static_cast<uint8_t>(reason);
+  }
+
+  // 读/写失败：连同底层错误码一起记。读到 EOF 记成「对端关闭」。
+  void NoteIo(muse_link_disc_reason_t reason) {
+    if (disc_.reason != MUSE_LINK_DISC_NONE) return;
+    const Conn::Failure f = conn_ ? conn_->LastFailure() : Conn::Failure();
+    if (reason == MUSE_LINK_DISC_READ_ERROR && f.eof) reason = MUSE_LINK_DISC_PEER_EOF;
+    disc_.reason = static_cast<uint8_t>(reason);
+    disc_.io_error = f.rc;
+    disc_.sys_errno = f.sys_errno;
+    ML_LOGW("connection %s (rc=%s0x%x errno=%d); registered %u ms; sending %u bytes; largest frame sent %u bytes",
+            reason == MUSE_LINK_DISC_PEER_EOF ? "closed by the peer without a close frame"
+            : reason == MUSE_LINK_DISC_READ_ERROR ? "read failed" : "write failed",
+            f.rc < 0 ? "-" : "", (unsigned)(f.rc < 0 ? -f.rc : f.rc), f.sys_errno,
+            registered_at_ ? (unsigned)(p_.NowMs() - registered_at_) : 0u, (unsigned)sending_bytes_,
+            (unsigned)max_tx_frame_);
+  }
+
+  // 收到对端的关闭帧：记下关闭码与原因文本（只留可打印 ASCII）。写失败之后才看到的也以它为准。
+  void NoteCloseFrame(uint16_t code) {
+    if (disc_.reason != MUSE_LINK_DISC_NONE && disc_.reason != MUSE_LINK_DISC_WRITE_ERROR) return;
+    disc_.reason = MUSE_LINK_DISC_CLOSE_FRAME;
+    disc_.close_code = code;
+    size_t len = 0;
+    const uint8_t* text = dec_.close_reason(len);
+    size_t n = 0;
+    for (size_t i = 0; i < len && n + 1 < sizeof(disc_.close_reason); i++) {
+      const uint8_t c = text[i];
+      disc_.close_reason[n++] = c >= 0x20 && c < 0x7f ? static_cast<char>(c) : '?';
+    }
+    disc_.close_reason[n] = '\0';
+    close_out_ = 1000;  // 回一个正常关闭（对端的码可能是 1005/1006 这种不能出现在帧里的）
+    ML_LOGW("connection closed by the peer: close code %u%s%s%s; registered %u ms; sending %u bytes; "
+            "largest frame sent %u bytes",
+            (unsigned)code, n ? " (\"" : "", disc_.close_reason, n ? "\")" : "",
+            registered_at_ ? (unsigned)(p_.NowMs() - registered_at_) : 0u, (unsigned)sending_bytes_,
+            (unsigned)max_tx_frame_);
+  }
+
+  static uint8_t FallbackReason(Outcome outcome) {
+    switch (outcome) {
+      case Outcome::kStopped: return MUSE_LINK_DISC_STOPPED;
+      case Outcome::kKicked: return MUSE_LINK_DISC_KICKED;
+      case Outcome::kUnpaired: return MUSE_LINK_DISC_UNPAIRED;
+      case Outcome::kAuthRejected: return MUSE_LINK_DISC_UPGRADE_REFUSED;
+      case Outcome::kForbidden: return MUSE_LINK_DISC_REGISTER_REJECTED;
+      case Outcome::kClosed:
+      default: return MUSE_LINK_DISC_LOCAL_ERROR;
+    }
+  }
+
+  // 写失败后看一眼对端是否已发来关闭帧（例如 1009 消息太大）：最多等 300 ms。
+  void DrainForClose() {
+    if (!conn_ || !ws_open_) return;
+    const uint64_t deadline = p_.NowMs() + 300;
+    WsEvent ev;
+    for (;;) {
+      while (rx_pos_ < rx_len_) {
+        rx_pos_ += dec_.Feed(rx_ + rx_pos_, rx_len_ - rx_pos_, ev);
+        if (ev.kind == WsEvent::kClose) {
+          NoteCloseFrame(ev.close_code);
+          return;
+        }
+        if (ev.kind == WsEvent::kError) return;
+      }
+      if (p_.NowMs() >= deadline) return;
+      int n = conn_->Read(rx_, kRxRaw, 50);
+      if (n < 0) return;
+      rx_pos_ = 0;
+      rx_len_ = static_cast<size_t>(n);
+    }
+  }
+
+  // 尽力发一个关闭帧（不等对端回应）。
+  void SendCloseFrame() {
+    uint16_t code = close_out_;
+    uint8_t* payload = TxPayload();
+    payload[0] = static_cast<uint8_t>(code >> 8);
+    payload[1] = static_cast<uint8_t>(code);
+    uint8_t mask[4];
+    p_.Random(mask, sizeof(mask));
+    uint8_t hdr[kWsMaxHeader];
+    size_t hlen = WsEncodeHeader(kWsClose, 2, mask, hdr);
+    uint8_t* frame = payload - hlen;
+    std::memcpy(frame, hdr, hlen);
+    WsMask(payload, 2, mask);
+    if (conn_->WriteAll(frame, hlen + 2)) ML_LOGI("sent close frame %u", (unsigned)code);
+  }
+
   // ---- WebSocket 收发 --------------------------------------------------------
 
   // payload 必须指向 TxPayload()（前面留有帧头的位置）。客户端帧一律加掩码。
@@ -132,8 +240,10 @@ class Session {
     uint8_t* frame = TxPayload() - hlen;
     std::memcpy(frame, hdr, hlen);
     WsMask(TxPayload(), len, mask);
+    if (len > max_tx_frame_) max_tx_frame_ = len;
     if (!conn_->WriteAll(frame, hlen + len)) {
-      ML_LOGW("send failed");
+      NoteIo(MUSE_LINK_DISC_WRITE_ERROR);
+      DrainForClose();
       return false;
     }
     last_tx_ = p_.NowMs();
@@ -154,11 +264,17 @@ class Session {
             if (!WsSend(kWsPong, ev.size)) return Rx::kDead;
             return Rx::kEvent;
           case WsEvent::kClose:
-            ML_LOGI("connection closed by the peer (code %u)", ev.close_code);
+            NoteCloseFrame(ev.close_code);
             return Rx::kDead;
           case WsEvent::kTooLarge:
+            ML_LOGW("inbound WebSocket message larger than %u bytes", (unsigned)kWsMessageMax);
+            Note(MUSE_LINK_DISC_WS_ERROR);
+            close_out_ = 1009;
+            return Rx::kDead;
           case WsEvent::kError:
             ML_LOGW("WebSocket protocol error");
+            Note(MUSE_LINK_DISC_WS_ERROR);
+            close_out_ = 1002;
             return Rx::kDead;
           default:
             return Rx::kEvent;
@@ -167,7 +283,7 @@ class Session {
       int n = conn_->Read(rx_, kRxRaw, timeout_ms);
       if (n == 0) return Rx::kTimeout;
       if (n < 0) {
-        ML_LOGI("connection closed");
+        NoteIo(MUSE_LINK_DISC_READ_ERROR);
         return Rx::kDead;
       }
       rx_pos_ = 0;
@@ -197,9 +313,13 @@ class Session {
     std::free(req);
     if (len <= 0) {
       ML_LOGE("upgrade request rejected before send");
+      Note(MUSE_LINK_DISC_LOCAL_ERROR);
       return false;
     }
-    if (!sent) return false;
+    if (!sent) {
+      NoteIo(MUSE_LINK_DISC_WRITE_ERROR);
+      return false;
+    }
 
     // 响应头读进 rx_；头之后多出来的字节留在 rx_ 里交给解帧器。
     size_t have = 0;
@@ -213,19 +333,26 @@ class Session {
         if (status == 101 && end) {
           rx_pos_ = end;
           rx_len_ = have;
+          ws_open_ = true;
           return true;
         }
         ML_LOGW("VM refused connection: HTTP %d", status);
+        Note(MUSE_LINK_DISC_UPGRADE_REFUSED);
+        disc_.http_status = static_cast<int16_t>(status);
         if (status == 401) out = Outcome::kAuthRejected;
         if (status == 403) out = Outcome::kForbidden;
         return false;
       }
       if (p_.NowMs() >= deadline) {
         ML_LOGW("upgrade timed out");
+        Note(MUSE_LINK_DISC_HANDSHAKE_FAILED);
         return false;
       }
       int n = conn_->Read(rx_ + have, kRxRaw - have, kPollMs);
-      if (n < 0) return false;
+      if (n < 0) {
+        NoteIo(MUSE_LINK_DISC_READ_ERROR);
+        return false;
+      }
       have += static_cast<size_t>(n);
     }
   }
@@ -237,6 +364,7 @@ class Session {
     if (!m1.ok()) {
       // 射频没开时安全随机数会拒绝出数（FailedPrecondition）。
       ML_LOGE("handshake message 1 failed: %s", m1.status().str());
+      Note(MUSE_LINK_DISC_HANDSHAKE_FAILED);
       return false;
     }
     if (!WsSend(kWsBinary, m1.size())) return false;
@@ -250,6 +378,7 @@ class Session {
       if (rx == Rx::kEvent && ev.kind == WsEvent::kBinary) break;
       if (p_.NowMs() >= deadline) {
         ML_LOGW("handshake timed out");
+        Note(MUSE_LINK_DISC_HANDSHAKE_FAILED);
         return false;
       }
     }
@@ -259,15 +388,18 @@ class Session {
                                         extra);
     if (!s2.ok()) {
       ML_LOGE("handshake message 2 failed: %s", s2.str());
+      Note(MUSE_LINK_DISC_HANDSHAKE_FAILED);
       return false;
     }
     // VM token 已在升级请求的 Authorization 头里认证过，msg3 的负载为空。
     auto m3 = ns_.WriteHandshakeMessage3(ConstByteSpan(), ByteSpan(TxPayload(), kTxPayloadCap));
     if (!m3.ok()) {
       ML_LOGE("handshake message 3 failed: %s", m3.status().str());
+      Note(MUSE_LINK_DISC_HANDSHAKE_FAILED);
       return false;
     }
     if (!WsSend(kWsBinary, m3.size())) return false;
+    if (!ns_.isEstablished()) Note(MUSE_LINK_DISC_HANDSHAKE_FAILED);
     return ns_.isEstablished();
   }
 
@@ -279,6 +411,7 @@ class Session {
       auto r = ns_.WriteNextOutboundWebSocketPayload(ByteSpan(TxPayload(), kTxPayloadCap));
       if (!r.ok()) {
         ML_LOGE("encrypt failed: %s", r.status().str());
+        Note(MUSE_LINK_DISC_LOCAL_ERROR);
         return false;
       }
       if (!WsSend(kWsBinary, r.size())) return false;
@@ -295,6 +428,7 @@ class Session {
                                         ByteSpan(out_env_, kOutScratch));
     if (!r.ok()) {
       ML_LOGE("body chunk failed: %s", r.status().str());
+      Note(MUSE_LINK_DISC_LOCAL_ERROR);
       return false;
     }
     return Flush();
@@ -312,6 +446,7 @@ class Session {
   // 控制流上的一条消息：小端 u32 长度 + JSON，按 kBodyChunkMax 切成若干 body chunk。
   bool SendControl(const char* json, size_t len) {
     if (len + 4 > kMaxOutboundControlMessage) return false;
+    sending_bytes_ = len;
     uint8_t prefix[4] = {static_cast<uint8_t>(len), static_cast<uint8_t>(len >> 8),
                          static_cast<uint8_t>(len >> 16), static_cast<uint8_t>(len >> 24)};
     size_t off = 0;
@@ -329,6 +464,7 @@ class Session {
       off += n;
       if (!SendBodyChunk(ServiceType::Gadget, kControlStream, chunk_, used + n, false)) return false;
     }
+    sending_bytes_ = 0;
     return true;
   }
 
@@ -342,6 +478,7 @@ class Session {
                                                  ByteSpan(out_env_, kOutScratch));
     if (!r.ok()) {
       ML_LOGE("control stream open failed: %s", r.status().str());
+      Note(MUSE_LINK_DISC_LOCAL_ERROR);
       return false;
     }
     return Flush();
@@ -396,6 +533,7 @@ class Session {
                (std::strcmp(event->valuestring, "link.unpaired") == 0 ||
                 std::strcmp(event->valuestring, "node.unpaired") == 0)) {
       ML_LOGW("the Muse removed this device");
+      Note(MUSE_LINK_DISC_UNPAIRED);
       End(Outcome::kUnpaired);
     } else if (std::strcmp(method_name, "link.invoke") == 0) {
       if (!Invoke(msg)) End(Outcome::kClosed);
@@ -410,6 +548,7 @@ class Session {
     bool failed = (error && !cJSON_IsNull(error) && !cJSON_IsFalse(error)) || cJSON_IsFalse(ok);
     if (failed) {
       ML_LOGE("link.register rejected");
+      Note(MUSE_LINK_DISC_REGISTER_REJECTED);
       End(Outcome::kForbidden);
       return;
     }
@@ -602,6 +741,7 @@ class Session {
   }
 
   int SendRequest(const muse_link_request_t& req, ServiceType service, int64_t stream) {
+    sending_bytes_ = req.body_len;
     char request_id[37];
     NewUuid(request_id);
     HeaderView headers[4];
@@ -632,6 +772,7 @@ class Session {
                                                  ByteSpan(out_env_, kOutScratch));
     if (!r.ok()) {
       ML_LOGW("request refused locally: %s", r.status().str());
+      sending_bytes_ = 0;
       return 0;
     }
     if (!Flush()) return -1;
@@ -643,6 +784,14 @@ class Session {
       }
       off += part;
     }
+    sending_bytes_ = 0;
+    last_req_bytes_ = req.body_len;
+    last_req_at_ = p_.NowMs();
+    size_t shown = 0;  // 只留路径，不要查询串（里面可能有会话 id）
+    for (const char* c = req.path; *c && *c != '?' && shown + 1 < sizeof(disc_.last_path); c++) {
+      disc_.last_path[shown++] = *c >= 0x20 && *c < 0x7f ? *c : '?';
+    }
+    disc_.last_path[shown] = '\0';
     return 1;
   }
 
@@ -806,6 +955,7 @@ class Session {
     if (r.frame_status != InboundFrameStatus::Complete || !r.ok()) {
       // 解密失败、协议违例，或消息大到放不进重组缓冲：这条连接不能再用。
       ML_LOGW("inbound frame rejected: %s", r.status.str());
+      Note(MUSE_LINK_DISC_NOISE_ERROR);
       End(Outcome::kClosed);
       return;
     }
@@ -818,12 +968,15 @@ class Session {
     bool ended = false;
     if (frame.kind == ServiceFrameKind::Reset) {
       ML_LOGW("control stream reset by the VM");
+      Note(MUSE_LINK_DISC_CONTROL_ENDED);
       End(Outcome::kClosed);
       return;
     } else if (frame.kind == ServiceFrameKind::Response) {
       int status = frame.response.status;
       if (status < 200 || status > 299) {
         ML_LOGW("%s refused: HTTP %d", kControlPath, status);
+        Note(MUSE_LINK_DISC_CONTROL_ENDED);
+        disc_.http_status = static_cast<int16_t>(status);
         End(status == 403 ? Outcome::kForbidden : Outcome::kClosed);
         return;
       }
@@ -838,12 +991,14 @@ class Session {
     size_t skipped = control_.skipped();
     if (!control_.Feed(data.data(), data.size(), OnControlThunk, this)) {
       ML_LOGE("out of memory for a control message");
+      Note(MUSE_LINK_DISC_LOCAL_ERROR);
       End(Outcome::kClosed);
       return;
     }
     if (control_.skipped() != skipped) ML_LOGW("skipped an oversized control message");
     if (!done_ && ended) {
       ML_LOGI("control stream ended by the VM");
+      Note(MUSE_LINK_DISC_CONTROL_ENDED);
       End(Outcome::kClosed);
     }
   }
@@ -853,6 +1008,7 @@ class Session {
   bool ShouldStop() {
     SessionHost::Control c = sp_.host->PollControl();
     if (c == SessionHost::kContinue) return false;
+    Note(c == SessionHost::kStop ? MUSE_LINK_DISC_STOPPED : MUSE_LINK_DISC_KICKED);
     End(c == SessionHost::kStop ? Outcome::kStopped : Outcome::kKicked);
     return true;
   }
@@ -862,6 +1018,7 @@ class Session {
   Outcome RunInner() {
     if (!Alloc()) {
       ML_LOGE("out of memory for session buffers");
+      Note(MUSE_LINK_DISC_LOCAL_ERROR);
       return Outcome::kClosed;
     }
     dec_.Reset(msg_, kWsMessageMax);
@@ -869,6 +1026,7 @@ class Session {
     conn_ = p_.Connect(ep.host.c_str(), ep.port, ep.tls, kConnectTimeoutMs);
     if (!conn_) {
       ML_LOGW("could not connect to the Muse");
+      Note(MUSE_LINK_DISC_CONNECT_FAILED);
       return Outcome::kClosed;
     }
     last_rx_ = last_tx_ = p_.NowMs();
@@ -894,12 +1052,15 @@ class Session {
       // 加密失败会让 Noise 会话永久失效；WebSocket ping 仍可能成功，所以每轮查一次。
       if (!ns_.isEstablished()) {
         ML_LOGW("Noise session broke; reconnecting");
+        Note(MUSE_LINK_DISC_NOISE_ERROR);
+        close_out_ = 1002;
         return Outcome::kClosed;
       }
 
       uint64_t now = p_.NowMs();
       if (now - last_rx_ >= kRxIdleTimeoutMs) {
         ML_LOGW("nothing received for %us; reconnecting", (unsigned)((now - last_rx_) / 1000));
+        Note(MUSE_LINK_DISC_RX_IDLE);
         return Outcome::kClosed;
       }
       if (heartbeat_enabled_ && (!heartbeat_sent || now - last_heartbeat >= kHeartbeatMs)) {
@@ -947,6 +1108,15 @@ class Session {
   ServiceType req_service_ = ServiceType::Daemon;
   bool done_ = false;
   Outcome outcome_ = Outcome::kClosed;
+
+  // 诊断
+  muse_link_disconnect_t disc_ = {};
+  bool ws_open_ = false;          // 已升级成 WebSocket（可以发关闭帧）
+  uint16_t close_out_ = 1000;     // 结束时发给对端的关闭码
+  size_t sending_bytes_ = 0;      // 正在发的请求 body / 控制消息大小
+  size_t last_req_bytes_ = 0;
+  uint64_t last_req_at_ = 0;
+  size_t max_tx_frame_ = 0;       // 本次连接发出的最大 WebSocket 帧负载
 };
 
 }  // namespace

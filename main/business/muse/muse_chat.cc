@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <functional>
 #include <map>
@@ -26,6 +27,7 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <mbedtls/base64.h>
+#include <nvs.h>
 #include "boards/common/audio/bluetooth/bluetooth_audio.h"
 #include "business/muse/muse_brief.h"
 #include "business/muse/muse_service.h"
@@ -74,6 +76,9 @@ static constexpr size_t kRecordMaxPcmBytes = static_cast<size_t>(kSampleRate) * 
 static constexpr const char* kPrefsNamespace = "muse";
 static constexpr const char* kTtsKey = "chat_tts";
 static constexpr const char* kTitlesKey = "chat_titles";
+static constexpr const char* kRemovedKey = "chat_hidden";    // 从列表移除的旁聊
+static constexpr const char* kClearsKey = "chat_cleared";    // 各会话的清空点
+static constexpr const char* kHidMsgKey = "chat_hidmsg";     // 隐藏的单条消息
 static constexpr const char* kSpokenDevice = "mcu-wearable";  // 语音便签：请 Muse 用短句回答
 
 static int64_t NowUs() {
@@ -477,6 +482,350 @@ static bool IsLocalChat(const std::string& id) {
     return false;
 }
 
+// ---- 本机隐藏与清空（s_mu 保护） ---------------------------------------------------
+//
+// Muse 没有删除会话或消息的接口，这里都只改本机显示。存 NVS（分区只有 16KB，还要给配对凭据的轮换留地方，
+// 所以条数与字节都设了上限，满了淘汰最旧的）：
+//   chat_hidden   从列表移除的旁聊，每行 "id\t标记\t标题"（标记 L = 本机新建、服务端可能还没有），旧 → 新
+//   chat_cleared  清空点，每行 "id\t最后一条消息 id\t秒"（主聊天的 id 为空），旧 → 新
+//   chat_hidmsg   隐藏的单条消息：每条 8 个字符，是 6 字节（消息 id 的 32 位哈希 + 会话 id 的 16 位哈希）的
+//                 base64；只存哈希，不存消息 id 本身
+static constexpr size_t kRemovedMax = 64;
+static constexpr size_t kRemovedBytesMax = 2000;
+static constexpr size_t kRemovedTitleBytes = 15;  // 恢复列表里显示用，约 5 个汉字
+static constexpr size_t kClearsMax = 16;
+static constexpr size_t kClearsBytesMax = 1500;
+static constexpr size_t kHiddenMsgsMax = 200;
+static constexpr size_t kClearedIdsMax = 64;      // 本次开机里清空时还在缓存中的消息 id（不落盘）
+static constexpr size_t kHideIdMaxBytes = 100;
+static constexpr int64_t kSaneUnixTime = 1700000000;
+static constexpr uint32_t kNvsReserveEntries = 24;  // 落盘后至少还要剩这么多（另加凭据重写的空间）
+
+struct RemovedChat {
+    std::string id;
+    std::string title;
+    bool local = false;  // 本机新建、移除时还没有消息：恢复时放回本机旁聊
+};
+
+struct ClearPoint {
+    std::string id;        // 会话（主聊天为空串）
+    std::string last_id;   // 清空时最后一条消息的 id（可能为空）
+    int64_t cut_s = 0;     // 清空时的墙上时间（秒）；时钟没对上时为 0
+};
+
+struct HideState {
+    std::vector<RemovedChat> removed;
+    std::vector<ClearPoint> clears;
+    std::vector<uint64_t> msgs;  // 低 48 位：消息哈希 << 16 | 会话哈希的低 16 位
+    std::vector<std::pair<std::string, std::string>> cleared_ids;  // (会话, 消息 id)
+
+    bool IsRemoved(const std::string& id) const {
+        return !id.empty() && std::any_of(removed.begin(), removed.end(), [&](const RemovedChat& r) { return r.id == id; });
+    }
+    const ClearPoint* Clear(const std::string& session) const {
+        for (const auto& c : clears) {
+            if (c.id == session) {
+                return &c;
+            }
+        }
+        return nullptr;
+    }
+    bool MessageHidden(const std::string& session, const std::string& id) const;
+};
+
+static HideState s_hide;
+static bool s_hide_loaded = false;
+static std::atomic<bool> s_hide_load_started{false};
+static std::atomic<uint32_t> s_hide_save_failures{0};
+
+static uint32_t Fnv32(const std::string& text) {
+    uint32_t h = 2166136261u;
+    for (unsigned char c : text) {
+        h = (h ^ c) * 16777619u;
+    }
+    return h;
+}
+
+static uint64_t PackHidden(const std::string& session, const std::string& message_id) {
+    return (static_cast<uint64_t>(Fnv32(message_id)) << 16) | (Fnv32(session) & 0xFFFFu);
+}
+
+bool HideState::MessageHidden(const std::string& session, const std::string& id) const {
+    if (id.empty()) {
+        return false;
+    }
+    for (const auto& c : cleared_ids) {
+        if (c.second == id && c.first == session) {
+            return true;
+        }
+    }
+    const uint64_t packed = PackHidden(session, id);
+    return std::find(msgs.begin(), msgs.end(), packed) != msgs.end();
+}
+
+// 服务端的时间文本 → Unix 秒；认不出返回 0。支持本机存的补零数字（秒或毫秒）与
+// ISO 8601（YYYY-MM-DD[T ]HH:MM[:SS][.fff][Z|±HH[:MM]]，没写时区按 UTC）。
+static int64_t WhenSeconds(const std::string& when) {
+    if (when.empty()) {
+        return 0;
+    }
+    if (when[0] == '0' && when.find('.') != std::string::npos) {
+        const double v = std::atof(when.c_str());
+        return static_cast<int64_t>(v > 1e11 ? v / 1000 : v);
+    }
+    if (when.size() < 16 || when[4] != '-' || when[7] != '-' || (when[10] != 'T' && when[10] != ' ') || when[13] != ':') {
+        return 0;
+    }
+    auto num = [&](size_t pos, size_t len) { return std::atoi(when.substr(pos, len).c_str()); };
+    int64_t y = num(0, 4);
+    const int m = num(5, 2);
+    const int d = num(8, 2);
+    if (m < 1 || m > 12 || d < 1 || d > 31) {
+        return 0;
+    }
+    int sec = 0;
+    size_t pos = 16;
+    if (when.size() >= 19 && when[16] == ':') {
+        sec = num(17, 2);
+        pos = 19;
+    }
+    while (pos < when.size() && (when[pos] == '.' || (when[pos] >= '0' && when[pos] <= '9'))) {
+        ++pos;
+    }
+    int64_t offset = 0;
+    if (pos < when.size() && (when[pos] == '+' || when[pos] == '-') && when.size() >= pos + 3) {
+        const int oh = num(pos + 1, 2);
+        int om = 0;
+        if (when.size() >= pos + 6 && when[pos + 3] == ':') {
+            om = num(pos + 4, 2);
+        } else if (when.size() >= pos + 5) {
+            om = num(pos + 3, 2);
+        }
+        offset = (when[pos] == '+' ? 1 : -1) * (oh * 3600 + om * 60);
+    }
+    // days_from_civil（Howard Hinnant）
+    y -= m <= 2;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const int64_t yoe = y - era * 400;
+    const int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    const int64_t days = era * 146097 + doe - 719468;
+    return days * 86400 + num(11, 2) * 3600 + num(14, 2) * 60 + sec - offset;
+}
+
+static bool SafeHideId(const std::string& id) {
+    return id.size() <= kHideIdMaxBytes && id.find_first_of("\t\r\n") == std::string::npos;
+}
+
+// ---- 落盘 ----
+
+static const char kPack64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+static std::string SerializeRemovedLocked() {
+    std::string out;
+    for (;;) {
+        out.clear();
+        for (const auto& r : s_hide.removed) {
+            out += r.id + "\t" + (r.local ? "L" : "S") + "\t" + r.title + "\n";
+        }
+        if (out.size() <= kRemovedBytesMax || s_hide.removed.empty()) {
+            return out;
+        }
+        s_hide.removed.erase(s_hide.removed.begin());  // 放不下：淘汰最旧的
+    }
+}
+
+static std::string SerializeClearsLocked() {
+    std::string out;
+    for (;;) {
+        out.clear();
+        for (const auto& c : s_hide.clears) {
+            out += c.id + "\t" + c.last_id + "\t" + std::to_string(static_cast<long long>(c.cut_s)) + "\n";
+        }
+        if (out.size() <= kClearsBytesMax || s_hide.clears.empty()) {
+            return out;
+        }
+        s_hide.clears.erase(s_hide.clears.begin());
+    }
+}
+
+static std::string SerializeMsgsLocked() {
+    std::string out;
+    out.reserve(s_hide.msgs.size() * 8);
+    for (uint64_t v : s_hide.msgs) {
+        for (int i = 7; i >= 0; --i) {
+            out.push_back(kPack64[(v >> (6 * i)) & 63]);
+        }
+    }
+    return out;
+}
+
+static std::vector<std::string> SplitFields(const std::string& line) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    for (;;) {
+        const size_t tab = line.find('\t', start);
+        out.push_back(line.substr(start, tab == std::string::npos ? std::string::npos : tab - start));
+        if (tab == std::string::npos) {
+            return out;
+        }
+        start = tab + 1;
+    }
+}
+
+template <typename F>
+static void ForEachLine(const std::string& text, F f) {
+    size_t start = 0;
+    while (start < text.size()) {
+        size_t nl = text.find('\n', start);
+        if (nl == std::string::npos) {
+            nl = text.size();
+        }
+        if (nl > start) {
+            f(text.substr(start, nl - start));
+        }
+        start = nl + 1;
+    }
+}
+
+// 写之前看 NVS 还剩多少：给配对凭据（token 轮换时要新旧两份同时在）留足地方，宁可这次不存。
+static bool NvsHasRoom(size_t bytes) {
+    nvs_stats_t stats{};
+    if (nvs_get_stats(nullptr, &stats) != ESP_OK) {
+        return true;  // 拿不到统计：照常写，失败时 Settings 会报
+    }
+    const uint32_t need = static_cast<uint32_t>(bytes / 32 + 3);
+    const uint32_t reserve = 2 * (MuseStoreGetInfo().blob_bytes / 32 + 3) + kNvsReserveEntries;
+    return stats.free_entries >= need + reserve;
+}
+
+enum : uint8_t { kSaveRemoved = 1, kSaveClears = 2, kSaveMsgs = 4 };
+
+// 存储任务里执行
+static void SaveHideWork(uint8_t what) {
+    std::string texts[3];
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        if (what & kSaveRemoved) {
+            texts[0] = SerializeRemovedLocked();
+        }
+        if (what & kSaveClears) {
+            texts[1] = SerializeClearsLocked();
+        }
+        if (what & kSaveMsgs) {
+            texts[2] = SerializeMsgsLocked();
+        }
+    }
+    static const char* const kKeys[3] = {kRemovedKey, kClearsKey, kHidMsgKey};
+    Settings settings(kPrefsNamespace, true);
+    bool ok = true;
+    for (int i = 0; i < 3; ++i) {
+        if (!(what & (1 << i))) {
+            continue;
+        }
+        if (texts[i].empty()) {
+            ok &= settings.EraseKey(kKeys[i]);
+        } else if (NvsHasRoom(texts[i].size())) {
+            ok &= settings.SetString(kKeys[i], texts[i]);
+        } else {
+            ESP_LOGW(kTag, "operation=save_hide key=%s bytes=%u result=nvs_low", kKeys[i],
+                     static_cast<unsigned>(texts[i].size()));
+            ok = false;
+        }
+    }
+    if (!ok || !settings.Commit()) {
+        s_hide_save_failures.fetch_add(1);
+        ESP_LOGW(kTag, "operation=save_hide what=%u result=failed", what);
+    }
+}
+
+static void LoadHideWork() {
+    std::string texts[3];
+    {
+        Settings settings(kPrefsNamespace, false);
+        texts[0] = settings.GetString(kRemovedKey, "");
+        texts[1] = settings.GetString(kClearsKey, "");
+        texts[2] = settings.GetString(kHidMsgKey, "");
+    }
+    HideState loaded;
+    ForEachLine(texts[0], [&](const std::string& line) {
+        const auto f = SplitFields(line);
+        if (f.size() >= 3 && !f[0].empty() && SafeHideId(f[0])) {
+            loaded.removed.push_back({f[0], f[2], f[1] == "L"});
+        }
+    });
+    ForEachLine(texts[1], [&](const std::string& line) {
+        const auto f = SplitFields(line);
+        if (f.size() >= 3) {
+            loaded.clears.push_back({f[0], f[1], std::atoll(f[2].c_str())});
+        }
+    });
+    for (size_t i = 0; i + 8 <= texts[2].size(); i += 8) {
+        uint64_t v = 0;
+        bool good = true;
+        for (size_t k = 0; k < 8; ++k) {
+            const char* at = std::strchr(kPack64, texts[2][i + k]);
+            good &= at != nullptr && *at != '\0';
+            v = (v << 6) | (good ? static_cast<uint64_t>(at - kPack64) : 0);
+        }
+        if (good) {
+            loaded.msgs.push_back(v);
+        }
+    }
+    bool merged = false;
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        // 读出之前本机已经做过的操作排在后面（较新）
+        for (auto& r : s_hide.removed) {
+            loaded.removed.erase(std::remove_if(loaded.removed.begin(), loaded.removed.end(),
+                                                [&](const RemovedChat& x) { return x.id == r.id; }),
+                                 loaded.removed.end());
+            loaded.removed.push_back(std::move(r));
+            merged = true;
+        }
+        for (auto& c : s_hide.clears) {
+            loaded.clears.erase(std::remove_if(loaded.clears.begin(), loaded.clears.end(),
+                                               [&](const ClearPoint& x) { return x.id == c.id; }),
+                                loaded.clears.end());
+            loaded.clears.push_back(std::move(c));
+            merged = true;
+        }
+        for (uint64_t v : s_hide.msgs) {
+            loaded.msgs.erase(std::remove(loaded.msgs.begin(), loaded.msgs.end(), v), loaded.msgs.end());
+            loaded.msgs.push_back(v);
+            merged = true;
+        }
+        loaded.cleared_ids.swap(s_hide.cleared_ids);
+        s_hide = std::move(loaded);
+        s_hide_loaded = true;
+        Bump();
+        ESP_LOGI(kTag, "operation=load_hide removed=%u cleared=%u messages=%u merged=%d",
+                 static_cast<unsigned>(s_hide.removed.size()), static_cast<unsigned>(s_hide.clears.size()),
+                 static_cast<unsigned>(s_hide.msgs.size()), merged);
+    }
+    if (merged) {
+        SaveHideWork(kSaveRemoved | kSaveClears | kSaveMsgs);
+    }
+}
+
+static void EnsureHideLoaded() {
+    if (s_hide_load_started.exchange(true)) {
+        return;
+    }
+    if (!TaskExecutor::Schedule(LoadHideWork, TaskDomain::Storage)) {
+        s_hide_load_started.store(false);
+    }
+}
+
+// 存储任务串行执行：排在读盘之后，存的是合并后的内容
+static void SaveHide(uint8_t what) {
+    EnsureHideLoaded();
+    if (!TaskExecutor::Schedule([what] { SaveHideWork(what); }, TaskDomain::Storage)) {
+        s_hide_save_failures.fetch_add(1);
+        ESP_LOGW(kTag, "operation=save_hide stage=schedule result=unavailable");
+    }
+}
+
 // ---- 事件解析（对话任务里，持 s_mu） -----------------------------------------------
 
 static const char* const kTerminalStatuses[] = {"completed", "failed", "errored", "cancelled", "canceled"};
@@ -763,6 +1112,31 @@ struct HistRow {
     std::string when;
 };
 
+// 同一个会话的一批历史行（旧 → 新）里哪些不在本机显示：隐藏的消息，以及清空点之前的
+//（清空时最后那条及更早的；或服务端时间不晚于清空时刻的）。
+static std::vector<bool> RowsHidden(const HideState& hide, const std::vector<const HistRow*>& rows,
+                                    const std::string& session) {
+    std::vector<bool> hidden(rows.size(), false);
+    const ClearPoint* clear = hide.Clear(session);
+    int cut = -1;
+    if (clear && !clear->last_id.empty()) {
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i]->id == clear->last_id) {
+                cut = static_cast<int>(i);
+            }
+        }
+    }
+    for (size_t i = 0; i < rows.size(); ++i) {
+        bool h = hide.MessageHidden(session, rows[i]->id);
+        if (!h && clear) {
+            const int64_t when = clear->cut_s ? WhenSeconds(rows[i]->when) : 0;
+            h = static_cast<int>(i) <= cut || (when && when <= clear->cut_s);
+        }
+        hidden[i] = h;
+    }
+    return hidden;
+}
+
 static const cJSON* HistoryList(const cJSON* root) {
     if (cJSON_IsArray(root)) {
         return root;
@@ -942,9 +1316,17 @@ static void MergeHistory(const std::vector<HistRow>& rows, const std::string& se
     if (session != s_want_session) {
         return;  // 取的时候用户已经切走了
     }
-    std::deque<MuseChatEntry> fresh;
+    std::vector<const HistRow*> mine;
     for (const auto& row : rows) {
-        if (!RowInSession(row, session, main_key) || (!row.id.empty() && FindById(row.id))) {
+        if (RowInSession(row, session, main_key)) {
+            mine.push_back(&row);
+        }
+    }
+    const std::vector<bool> hidden = RowsHidden(s_hide, mine, session);
+    std::deque<MuseChatEntry> fresh;
+    for (size_t i = 0; i < mine.size(); ++i) {
+        const HistRow& row = *mine[i];
+        if (hidden[i] || (!row.id.empty() && FindById(row.id))) {
             continue;
         }
         bool duplicate = false;
@@ -1046,6 +1428,24 @@ static void RefreshSessionsWork() {
         ok = FetchHistory(query, rows, nullptr, nullptr);
     }
     const std::string main_key = GuessMainKey(rows);
+    HideState hide;
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        hide = s_hide;
+    }
+    // 每个会话自己的行，用来判断哪些在本机隐藏或在清空点之前（这些不算进预览与条数，会话本身仍列出）
+    std::map<std::string, std::vector<const HistRow*>> by_session;
+    for (const auto& row : rows) {
+        const bool is_main = row.key.empty() || row.key == main_key;
+        by_session[is_main ? std::string() : row.key].push_back(&row);
+    }
+    std::map<const HistRow*, bool> row_hidden;
+    for (const auto& [key, list] : by_session) {
+        const std::vector<bool> flags = RowsHidden(hide, list, key);
+        for (size_t i = 0; i < list.size(); ++i) {
+            row_hidden[list[i]] = flags[i];
+        }
+    }
     struct Agg {
         MuseChatSession session;
         std::string first_user;
@@ -1057,19 +1457,25 @@ static void RefreshSessionsWork() {
     for (size_t i = 0; i < rows.size(); ++i) {
         const HistRow& row = rows[i];
         const bool is_main = row.key.empty() || row.key == main_key;
+        if (!is_main && hide.IsRemoved(row.key)) {
+            continue;  // 从列表移除了：有新消息也不再出现
+        }
         Agg& agg = is_main ? main_agg : others[row.key];
         if (!is_main) {
             agg.session.id = row.key;
         }
+        agg.last_index = i;
+        if (!row.server_title.empty()) {
+            agg.session.title = Snippet(row.server_title, kMuseChatTitleMaxBytes);
+        }
+        if (row_hidden[&row]) {
+            continue;
+        }
         agg.session.messages++;
         agg.session.preview = Snippet(row.text, 60);
         agg.session.when = row.when;
-        agg.last_index = i;
         if (!row.channel.empty()) {
             agg.session.channel = row.channel;
-        }
-        if (!row.server_title.empty()) {
-            agg.session.title = Snippet(row.server_title, kMuseChatTitleMaxBytes);
         }
         if (agg.first_user.empty() && row.role == MuseChatRole::User) {
             agg.first_user = Snippet(row.text, 30);
@@ -1086,7 +1492,7 @@ static void RefreshSessionsWork() {
     // 本机新建、在取到的历史里还没出现的旁聊：排在主聊天后面（新建的在前）
     for (auto it = s_local_chats.rbegin(); it != s_local_chats.rend(); ++it) {
         const bool seen = std::any_of(sorted.begin(), sorted.end(), [&](const Agg& a) { return a.session.id == it->first; });
-        if (!seen) {
+        if (!seen && !s_hide.IsRemoved(it->first)) {
             MuseChatSession local;
             local.id = it->first;
             local.title = it->second;
@@ -1105,7 +1511,7 @@ static void RefreshSessionsWork() {
         list.push_back(std::move(agg.session));
     }
     // 当前打开的旁聊不在列表里（例如历史窗口之外）：也放进来，免得列表里找不到自己
-    if (!s_want_session.empty() &&
+    if (!s_want_session.empty() && !s_hide.IsRemoved(s_want_session) &&
         std::none_of(list.begin(), list.end(), [](const MuseChatSession& s) { return s.id == s_want_session; })) {
         MuseChatSession current;
         current.id = s_want_session;
@@ -2164,6 +2570,7 @@ static void LoadPrefs() {
         },
         TaskDomain::Storage);
     LoadLocalChats();
+    EnsureHideLoaded();
 }
 
 // 当前会话的历史：订阅打开后取（之间到的事件按 id 去重）；订阅迟迟不开也先取
@@ -2258,6 +2665,7 @@ static bool EnsureTask() {
 // ---- 对外接口 -----------------------------------------------------------------------
 
 void MuseChatSetForeground(bool foreground) {
+    EnsureHideLoaded();  // 设置里的「恢复」要知道条数：进 Muse 页面就读
     {
         std::lock_guard<std::mutex> lock(s_mu);
         if (s_want_since_us == 0) {
@@ -2300,7 +2708,14 @@ uint32_t MuseChatVersion() {
 
 std::vector<MuseChatEntry> MuseChatGetEntries() {
     std::lock_guard<std::mutex> lock(s_mu);
-    return std::vector<MuseChatEntry>(s_entries.begin(), s_entries.end());
+    std::vector<MuseChatEntry> out;
+    out.reserve(s_entries.size());
+    for (const auto& entry : s_entries) {
+        if (!s_hide.MessageHidden(s_want_session, entry.id)) {
+            out.push_back(entry);
+        }
+    }
+    return out;
 }
 
 void MuseChatRefreshSessions() {
@@ -2328,6 +2743,9 @@ std::vector<MuseChatSession> MuseChatGetSessions() {
     std::vector<MuseChatSession> list(1);
     list[0].main = true;
     for (auto it = s_local_chats.rbegin(); it != s_local_chats.rend(); ++it) {
+        if (s_hide.IsRemoved(it->first)) {
+            continue;
+        }
         MuseChatSession local;
         local.id = it->first;
         local.title = it->second;
@@ -2337,29 +2755,34 @@ std::vector<MuseChatSession> MuseChatGetSessions() {
     return list;
 }
 
+// 切到某个会话（调用方持 s_mu，已确认不在发送中）：换 epoch 让对话任务关旧订阅开新订阅
+static void SwitchSessionLocked(const std::string& id, const std::string& title) {
+    s_want_session = id;
+    s_want_epoch++;
+    s_want_since_us = NowUs();
+    std::string shown = LocalTitle(id);
+    if (shown.empty()) {
+        shown = Snippet(Clean(title.c_str()), kMuseChatTitleMaxBytes);
+    }
+    s_status.title = id.empty() ? std::string() : shown;
+    s_entries.clear();
+    ResetTurn();
+    s_status.phase = MuseChatPhase::Idle;
+    s_status.error = MuseChatError::None;
+    s_status.agent_busy = false;
+    s_status.activity_text.clear();
+    s_history_needed = true;
+    s_catchup_needed = false;
+    Bump();
+}
+
 bool MuseChatOpenSession(const std::string& id, const std::string& title) try {
     {
         std::lock_guard<std::mutex> lock(s_mu);
         if (s_outbox || s_status.phase == MuseChatPhase::Sending) {
             return false;
         }
-        s_want_session = id;
-        s_want_epoch++;
-        s_want_since_us = NowUs();
-        std::string shown = LocalTitle(id);
-        if (shown.empty()) {
-            shown = Snippet(Clean(title.c_str()), kMuseChatTitleMaxBytes);
-        }
-        s_status.title = id.empty() ? std::string() : shown;
-        s_entries.clear();
-        ResetTurn();
-        s_status.phase = MuseChatPhase::Idle;
-        s_status.error = MuseChatError::None;
-        s_status.agent_busy = false;
-        s_status.activity_text.clear();
-        s_history_needed = true;
-        s_catchup_needed = false;
-        Bump();
+        SwitchSessionLocked(id, title);
     }
     ESP_LOGI(kTag, "operation=open_session side=%d", !id.empty());
     EnsureTask();
@@ -2557,6 +2980,381 @@ void MuseChatStopSpeaking() {
     if (s_tts_active.load()) {
         s_tts_stop.store(true);
     }
+}
+
+// ---- 本机隐藏与清空：对外接口 ----------------------------------------------------------
+
+// 调用方持 s_mu：已知的会话标题（本机标题 > 列表里的 > 当前标题）
+static std::string KnownTitleLocked(const std::string& id) {
+    std::string title = LocalTitle(id);
+    if (title.empty()) {
+        for (const auto& session : s_sessions) {
+            if (session.id == id && !session.main) {
+                title = session.title;
+                break;
+            }
+        }
+    }
+    if (title.empty() && id == s_want_session) {
+        title = s_status.title;
+    }
+    return title;
+}
+
+static void RequestRefreshLocked() {
+    if (!s_status.sessions_loading) {
+        s_sessions_requested = true;
+        s_status.sessions_loading = true;
+    }
+}
+
+MuseChatHideResult MuseChatRemoveSession(const std::string& id) try {
+    if (id.empty() || !SafeHideId(id)) {
+        return MuseChatHideResult::Invalid;  // 主聊天不能移除
+    }
+    EnsureHideLoaded();
+    bool local_changed = false;
+    bool was_current = false;
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        was_current = s_want_session == id;
+        if (was_current && (s_outbox || s_status.phase == MuseChatPhase::Sending)) {
+            return MuseChatHideResult::Busy;
+        }
+        RemovedChat removed;
+        removed.id = id;
+        std::string title = KnownTitleLocked(id);
+        title.resize(MuseUtf8Prefix(title, kRemovedTitleBytes));
+        removed.title = title;
+        const auto listed = std::find_if(s_sessions.begin(), s_sessions.end(),
+                                         [&](const MuseChatSession& s) { return s.id == id; });
+        removed.local = IsLocalChat(id) && (listed == s_sessions.end() || listed->messages == 0);
+        auto& list = s_hide.removed;
+        list.erase(std::remove_if(list.begin(), list.end(), [&](const RemovedChat& r) { return r.id == id; }), list.end());
+        list.push_back(std::move(removed));
+        while (list.size() > kRemovedMax) {
+            list.erase(list.begin());
+        }
+        // 本机新建旁聊的标题一并删除
+        const size_t before = s_local_chats.size();
+        s_local_chats.erase(std::remove_if(s_local_chats.begin(), s_local_chats.end(),
+                                           [&](const auto& chat) { return chat.first == id; }),
+                            s_local_chats.end());
+        local_changed = s_local_chats.size() != before;
+        if (listed != s_sessions.end()) {
+            s_sessions.erase(listed);
+            s_status.sessions = static_cast<uint32_t>(s_sessions.size());
+        }
+        if (was_current) {
+            // 正看着的会话被移除：切回主聊天（关掉它的订阅），界面回到会话列表
+            SwitchSessionLocked("", "");
+        }
+        Bump();
+    }
+    if (local_changed) {
+        SaveLocalChats();
+    }
+    SaveHide(kSaveRemoved);
+    ESP_LOGI(kTag, "operation=remove_session current=%d local=%d", was_current, local_changed);
+    Notify();
+    return MuseChatHideResult::Ok;
+} catch (const std::bad_alloc&) {
+    return MuseChatHideResult::Busy;
+}
+
+MuseChatHideResult MuseChatClearSession(const std::string& id) try {
+    if (!SafeHideId(id)) {
+        return MuseChatHideResult::Invalid;
+    }
+    EnsureHideLoaded();
+    bool current = false;
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        current = s_want_session == id;
+        if (current && (s_outbox || s_status.phase == MuseChatPhase::Sending)) {
+            return MuseChatHideResult::Busy;
+        }
+        ClearPoint clear;
+        clear.id = id;
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        clear.cut_s = now >= kSaneUnixTime ? now : 0;
+        if (current) {
+            for (auto it = s_entries.rbegin(); it != s_entries.rend(); ++it) {
+                if (!it->id.empty() && SafeHideId(it->id)) {
+                    clear.last_id = it->id;
+                    break;
+                }
+            }
+        }
+        if (!clear.cut_s && clear.last_id.empty()) {
+            return MuseChatHideResult::NoClock;
+        }
+        if (current) {
+            // 缓存里现有的都隐藏（本次开机内）：流式中的回复之后再来事件也不会冒出来
+            for (const auto& entry : s_entries) {
+                if (!entry.id.empty()) {
+                    s_hide.cleared_ids.emplace_back(id, entry.id);
+                }
+            }
+            while (s_hide.cleared_ids.size() > kClearedIdsMax) {
+                s_hide.cleared_ids.erase(s_hide.cleared_ids.begin());
+            }
+            s_entries.clear();
+            ResetTurn();
+            s_status.phase = MuseChatPhase::Idle;
+            s_status.error = MuseChatError::None;
+        }
+        auto& list = s_hide.clears;
+        list.erase(std::remove_if(list.begin(), list.end(), [&](const ClearPoint& c) { return c.id == id; }), list.end());
+        list.push_back(std::move(clear));
+        while (list.size() > kClearsMax) {
+            list.erase(list.begin());
+        }
+        for (auto& session : s_sessions) {
+            if (session.id == id) {
+                session.preview.clear();
+                session.when.clear();
+                session.messages = 0;
+            }
+        }
+        Bump();
+    }
+    SaveHide(kSaveClears);
+    ESP_LOGI(kTag, "operation=clear_session side=%d current=%d", !id.empty(), current);
+    return MuseChatHideResult::Ok;
+} catch (const std::bad_alloc&) {
+    return MuseChatHideResult::Busy;
+}
+
+MuseChatHideResult MuseChatHideMessage(const std::string& message_id) try {
+    if (message_id.empty()) {
+        return MuseChatHideResult::Invalid;
+    }
+    EnsureHideLoaded();
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        const uint64_t packed = PackHidden(s_want_session, message_id);
+        auto& list = s_hide.msgs;
+        list.erase(std::remove(list.begin(), list.end(), packed), list.end());
+        list.push_back(packed);
+        while (list.size() > kHiddenMsgsMax) {
+            list.erase(list.begin());
+        }
+        Bump();
+    }
+    SaveHide(kSaveMsgs);
+    ESP_LOGI(kTag, "operation=hide_message");
+    return MuseChatHideResult::Ok;
+} catch (const std::bad_alloc&) {
+    return MuseChatHideResult::Busy;
+}
+
+// 调用方持 s_mu。返回撤销了几项；what 记下要重写哪些键。
+static size_t RestoreLocked(const std::string& id, uint8_t& what, bool& local_changed) {
+    size_t restored = 0;
+    auto& removed = s_hide.removed;
+    for (auto it = removed.begin(); it != removed.end();) {
+        if (it->id == id) {
+            if (it->local && !IsLocalChat(id)) {
+                s_local_chats.emplace_back(id, it->title);
+                while (s_local_chats.size() > kLocalChatsMax) {
+                    s_local_chats.erase(s_local_chats.begin());
+                }
+                local_changed = true;
+            }
+            it = removed.erase(it);
+            what |= kSaveRemoved;
+            ++restored;
+        } else {
+            ++it;
+        }
+    }
+    const size_t clears = s_hide.clears.size();
+    s_hide.clears.erase(std::remove_if(s_hide.clears.begin(), s_hide.clears.end(),
+                                       [&](const ClearPoint& c) { return c.id == id; }),
+                        s_hide.clears.end());
+    if (s_hide.clears.size() != clears) {
+        what |= kSaveClears;
+        ++restored;
+    }
+    s_hide.cleared_ids.erase(std::remove_if(s_hide.cleared_ids.begin(), s_hide.cleared_ids.end(),
+                                            [&](const auto& c) { return c.first == id; }),
+                             s_hide.cleared_ids.end());
+    const uint32_t session_hash = Fnv32(id) & 0xFFFFu;
+    const size_t msgs = s_hide.msgs.size();
+    s_hide.msgs.erase(std::remove_if(s_hide.msgs.begin(), s_hide.msgs.end(),
+                                     [&](uint64_t v) { return (v & 0xFFFFu) == session_hash; }),
+                      s_hide.msgs.end());
+    if (s_hide.msgs.size() != msgs) {
+        what |= kSaveMsgs;
+        restored += msgs - s_hide.msgs.size();
+    }
+    return restored;
+}
+
+// 恢复之后：当前会话重新取历史（以前藏起来的会补回来），会话列表重新刷新
+static void AfterRestoreLocked(bool current_affected) {
+    if (current_affected) {
+        s_entries.clear();
+        s_history_needed = true;
+        s_want_since_us = NowUs() - kHistoryWaitSubUs;  // 订阅已开着时立刻取
+    }
+    RequestRefreshLocked();
+    Bump();
+}
+
+bool MuseChatRestoreSession(const std::string& id) try {
+    EnsureHideLoaded();
+    uint8_t what = 0;
+    bool local_changed = false;
+    size_t restored = 0;
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        restored = RestoreLocked(id, what, local_changed);
+        if (restored) {
+            AfterRestoreLocked(id == s_want_session && s_outbox == std::nullopt &&
+                               s_status.phase != MuseChatPhase::Sending);
+        }
+    }
+    if (local_changed) {
+        SaveLocalChats();
+    }
+    if (what) {
+        SaveHide(what);
+    }
+    ESP_LOGI(kTag, "operation=restore_session side=%d restored=%u", !id.empty(), static_cast<unsigned>(restored));
+    EnsureTask();
+    Notify();
+    return restored > 0;
+} catch (const std::bad_alloc&) {
+    return false;
+}
+
+size_t MuseChatRestoreAll() try {
+    EnsureHideLoaded();
+    bool local_changed = false;
+    size_t restored = 0;
+    {
+        std::lock_guard<std::mutex> lock(s_mu);
+        for (const auto& r : s_hide.removed) {
+            if (r.local && !IsLocalChat(r.id)) {
+                s_local_chats.emplace_back(r.id, r.title);
+                local_changed = true;
+            }
+        }
+        while (s_local_chats.size() > kLocalChatsMax) {
+            s_local_chats.erase(s_local_chats.begin());
+        }
+        restored = s_hide.removed.size() + s_hide.clears.size() + s_hide.msgs.size();
+        s_hide.removed.clear();
+        s_hide.clears.clear();
+        s_hide.msgs.clear();
+        s_hide.cleared_ids.clear();
+        AfterRestoreLocked(s_outbox == std::nullopt && s_status.phase != MuseChatPhase::Sending);
+    }
+    if (local_changed) {
+        SaveLocalChats();
+    }
+    SaveHide(kSaveRemoved | kSaveClears | kSaveMsgs);
+    ESP_LOGI(kTag, "operation=restore_all restored=%u", static_cast<unsigned>(restored));
+    EnsureTask();
+    Notify();
+    return restored;
+} catch (const std::bad_alloc&) {
+    return 0;
+}
+
+std::vector<MuseChatHiddenInfo> MuseChatGetHidden() {
+    EnsureHideLoaded();
+    std::lock_guard<std::mutex> lock(s_mu);
+    std::vector<MuseChatHiddenInfo> out;
+    auto find = [&](const std::string& id) -> MuseChatHiddenInfo& {
+        for (auto& info : out) {
+            if (!info.other && info.id == id) {
+                return info;
+            }
+        }
+        MuseChatHiddenInfo info;
+        info.id = id;
+        info.main = id.empty();
+        out.push_back(std::move(info));
+        return out.back();
+    };
+    for (const auto& r : s_hide.removed) {
+        MuseChatHiddenInfo& info = find(r.id);
+        info.removed = true;
+        info.title = r.title;
+    }
+    for (const auto& c : s_hide.clears) {
+        find(c.id).cleared = true;
+    }
+    // 隐藏的消息只存了会话 id 的哈希：在已知的会话里找它属于谁
+    std::vector<std::string> known = {std::string(), s_want_session};
+    for (const auto& r : s_hide.removed) {
+        known.push_back(r.id);
+    }
+    for (const auto& c : s_hide.clears) {
+        known.push_back(c.id);
+    }
+    for (const auto& session : s_sessions) {
+        known.push_back(session.id);
+    }
+    for (const auto& chat : s_local_chats) {
+        known.push_back(chat.first);
+    }
+    uint32_t other = 0;
+    for (uint64_t v : s_hide.msgs) {
+        const std::string* owner = nullptr;
+        for (const auto& id : known) {
+            if ((Fnv32(id) & 0xFFFFu) == (v & 0xFFFFu)) {
+                owner = &id;
+                break;
+            }
+        }
+        if (owner) {
+            find(*owner).hidden_messages++;
+        } else {
+            ++other;
+        }
+    }
+    for (auto& info : out) {
+        if (info.title.empty() && !info.main) {
+            info.title = KnownTitleLocked(info.id);
+        }
+    }
+    if (other) {
+        MuseChatHiddenInfo info;
+        info.other = true;
+        info.hidden_messages = other;
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+
+MuseChatHideCounts MuseChatGetHideCounts() {
+    EnsureHideLoaded();
+    MuseChatHideCounts counts;
+    std::lock_guard<std::mutex> lock(s_mu);
+    counts.removed = static_cast<uint32_t>(s_hide.removed.size());
+    counts.cleared = static_cast<uint32_t>(s_hide.clears.size());
+    counts.messages = static_cast<uint32_t>(s_hide.msgs.size());
+    counts.loaded = s_hide_loaded;
+    counts.save_failures = s_hide_save_failures.load();
+    return counts;
+}
+
+const char* MuseChatHideResultName(MuseChatHideResult result) {
+    switch (result) {
+        case MuseChatHideResult::Ok:
+            return "ok";
+        case MuseChatHideResult::Invalid:
+            return "invalid";
+        case MuseChatHideResult::Busy:
+            return "busy";
+        case MuseChatHideResult::NoClock:
+            return "no_clock";
+    }
+    return "?";
 }
 
 static std::atomic<MuseChatUiRequest> s_ui_request{MuseChatUiRequest::None};

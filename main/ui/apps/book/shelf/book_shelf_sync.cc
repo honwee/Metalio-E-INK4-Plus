@@ -8,6 +8,7 @@
 #include "assets/lang_reader.h"
 #include "boards/common/board/board.h"
 #include "business/reader/book_reading_sync.h"
+#include "infra/network/endpoints/cloudzao_endpoints.h"
 #include "infra/network/http/download_gate.h"
 #include "sysmgmt/tasks/task_executor.h"
 #include "ui/application_ui.h"
@@ -70,9 +71,18 @@ static BookReadingSyncResult SubmitReadingSync(const std::shared_ptr<ReadingSync
     return BookReadingSyncResult::NoMemory;
 }
 
+// 自编固件的同步地址留空（cloudzao_endpoints.c）：这时请求必然失败，过去每次开机都会弹「上传失败（1009）」。
+static bool ReadingSyncConfigured() {
+    return cloudzao_reading_sync_url[0] != '\0';
+}
+
 void UiTryStartBootReadingSync() {
     static bool attempted = false; // 仅由系统节拍任务访问
     if (attempted) {
+        return;
+    }
+    if (!ReadingSyncConfigured()) {
+        attempted = true;  // 没有同步地址：开机不上传，也不提示
         return;
     }
     auto& board = Board::GetInstance();
@@ -133,6 +143,10 @@ void OnReadingSyncClicked(lv_event_t* event) try {
         return;
     }
     if (s_sync_work || s_sync_running.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!ReadingSyncConfigured()) {
+        ScreenShowToast(LangString_BOOK_READING_SYNC_UNCONFIGURED);
         return;
     }
     auto& board = Board::GetInstance();

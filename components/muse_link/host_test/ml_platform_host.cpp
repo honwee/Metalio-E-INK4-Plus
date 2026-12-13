@@ -63,14 +63,27 @@ class HostConn : public Conn {
     struct pollfd pfd = {fd_, POLLIN, 0};
     int ready = poll(&pfd, 1, timeout_ms);
     if (ready == 0) return 0;
-    if (ready < 0) return errno == EINTR ? 0 : -1;
+    if (ready < 0) {
+      if (errno == EINTR) return 0;
+      failure_ = {false, -1, errno};
+      return -1;
+    }
     ssize_t n = recv(fd_, buf, cap, 0);
-    return n > 0 ? static_cast<int>(n) : -1;
+    if (n > 0) return static_cast<int>(n);
+    failure_ = {n == 0, static_cast<int>(n), n == 0 ? 0 : errno};
+    return -1;
   }
-  bool WriteAll(const uint8_t* buf, size_t len) override { return SendAll(fd_, buf, len); }
+  bool WriteAll(const uint8_t* buf, size_t len) override {
+    errno = 0;
+    if (SendAll(fd_, buf, len)) return true;
+    failure_ = {false, -1, errno};
+    return false;
+  }
+  Failure LastFailure() const override { return failure_; }
 
  private:
   int fd_;
+  Failure failure_;
 };
 
 class HostPlatform : public Platform {

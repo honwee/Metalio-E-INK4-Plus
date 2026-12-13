@@ -25,6 +25,7 @@ noise_host 设为 ws://<Mac 的 IP>:8781，凭据写成本脚本启动时打印�
   invoke-big <命令名> <字节数>    参数 {"text": "x"*N}，用来测大消息/多帧重组
   unpair                          发 link.unpaired（设备应清除凭据）
   close                           断开当前连接（设备应重连）
+  （--max-frame N：设备发来的单条 WebSocket 消息超过 N 字节时以 1009 关闭连接）
   expect-request <路径> [秒]      等设备主动发来一个该路径的请求（如 /chat/stream）
   wait-register [秒]              等下一次 link.register
   expect-subscribe [秒]           等设备打开 /chat/subscribe（流式）
@@ -199,6 +200,27 @@ class Fragmenting:
         await self._ws.close()
 
 
+class Measuring:
+    """包一层 WebSocket：记下设备发来的最大一条消息（检验设备上行的单帧大小）。"""
+
+    def __init__(self, ws, hub) -> None:
+        self._ws = ws
+        self._hub = hub
+
+    async def send(self, data) -> None:
+        await self._ws.send(data)
+
+    async def recv(self):
+        data = await self._ws.recv()
+        size = len(data)
+        if size > self._hub.max_rx:
+            self._hub.max_rx = size
+        return data
+
+    async def close(self) -> None:
+        await self._ws.close()
+
+
 class Hub:
     """当前会话与命令执行。"""
 
@@ -229,6 +251,7 @@ class Hub:
         self.tasks: set = set()
         self.expected: dict[str, int] = {}
         self.texts_seen: list[str] = []
+        self.max_rx = 0                          # 设备发来的最大一条 WebSocket 消息（字节）
 
     # ---- WebSocket 升级前的检查 ------------------------------------------------
 
@@ -254,7 +277,8 @@ class Hub:
 
     async def handle(self, ws) -> None:
         say(f"[vm] 连接来自 {ws.remote_address[0]}，开始 Noise 握手")
-        vm = self.FakeVm(Fragmenting(ws) if self.args.fragment else ws)
+        self.max_rx = 0
+        vm = self.FakeVm(Measuring(Fragmenting(ws) if self.args.fragment else ws, self))
         try:
             await asyncio.wait_for(vm.handshake(), 20)
         except Exception as exc:
@@ -296,8 +320,13 @@ class Hub:
                         say(f"[vm] 设备关闭了订阅 stream {frame.stream_id}")
                     say(f"[vm] 设备取消了 stream {frame.stream_id}")
         except Exception as exc:
-            say(f"[vm] 连接结束：{type(exc).__name__}")
+            # websockets 的 ConnectionClosed 带着双方的关闭帧：超过 --max-frame 时我们发的是 1009
+            sent = getattr(exc, "sent", None)
+            rcvd = getattr(exc, "rcvd", None)
+            say(f"[vm] 连接结束：{type(exc).__name__}（我方关闭码 sent={getattr(sent, 'code', None)}，"
+                f"设备关闭码 rcvd={getattr(rcvd, 'code', None)}）")
         finally:
+            say(f"[vm] 本连接设备发来的最大 WebSocket 消息：{self.max_rx} 字节（上限 {self.args.max_frame}）")
             for stream_id in [k for k, v in self.subs.items() if v[0] is vm]:
                 self.subs.pop(stream_id, None)
             if self.vm is vm:
@@ -660,7 +689,7 @@ async def main_async(args, sdk) -> int:
     api = http.server.ThreadingHTTPServer((args.host, args.api_port), make_api_handler(state))
     threading.Thread(target=api.serve_forever, daemon=True).start()
     async with serve(hub.handle, args.host, args.noise_port, process_request=hub.process_request,
-                     compression=None, max_size=1 << 20):
+                     compression=None, max_size=args.max_frame):
         shown = "<本机局域网 IP>" if args.host in ("0.0.0.0", "::") else args.host
         say(f"假 Muse 服务已启动（仅调试用，明文）：\n"
             f"  api_url    = http://{shown}:{args.api_port}\n"
@@ -712,6 +741,9 @@ def main() -> None:
     parser.add_argument("--payload-wrap", action="store_true", help="刷新响应包在 payload 里")
     parser.add_argument("--fragment", action="store_true", help="把发给设备的每条 WebSocket 消息拆成两个分片")
     parser.add_argument("--print-register", action="store_true", help="打印完整的 link.register")
+    parser.add_argument("--max-frame", type=int, default=1 << 20, metavar="BYTES",
+                        help="设备发来的单条 WebSocket 消息上限；超过时以关闭码 1009（Message Too Big）断开，"
+                             "用来检验设备上行分块（默认 1 MiB）")
     parser.add_argument("--tts-file", help="TTS 请求回这个 MP3 文件（默认回假字节）")
     parser.add_argument("--do", action="append", default=[], metavar="CMD",
                         help="启动后依次执行的命令（可重复）")

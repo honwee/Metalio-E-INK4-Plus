@@ -41,13 +41,20 @@ class EspConn : public Conn {
       struct timeval tv = {timeout_ms / 1000, (timeout_ms % 1000) * 1000};
       int ready = lwip_select(fd_ + 1, &readable, nullptr, nullptr, &tv);
       if (ready == 0) return 0;
-      if (ready < 0) return -1;
+      if (ready < 0) {
+        NoteFailure(false, ready, errno);
+        return -1;
+      }
     }
+    errno = 0;
     ssize_t n = esp_tls_conn_read(tls_, buf, cap);
+    const int err = errno;
     if (n > 0) return static_cast<int>(n);
     // 只到了半条 TLS 记录：下次再读。
     if (n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE) return 0;
-    if (n < 0 && fd_is_plain_ && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+    if (n < 0 && fd_is_plain_ && (err == EAGAIN || err == EWOULDBLOCK)) return 0;
+    // 0：对端正常关闭（TCP FIN 或 TLS close_notify）；<0：mbedTLS / socket 错误
+    NoteFailure(n == 0, static_cast<int>(n), err);
     return -1;
   }
 
@@ -55,6 +62,7 @@ class EspConn : public Conn {
     size_t off = 0;
     int stalls = 0;
     while (off < len) {
+      errno = 0;
       ssize_t n = esp_tls_conn_write(tls_, buf + off, len - off);
       if (n > 0) {
         off += static_cast<size_t>(n);
@@ -62,18 +70,34 @@ class EspConn : public Conn {
       } else if ((n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE) && ++stalls < 2) {
         continue;  // 发送超时（SO_SNDTIMEO）一次还可以再试，两次就放弃
       } else {
+        NoteFailure(false, static_cast<int>(n), errno);
         return false;
       }
     }
     return true;
   }
 
+  Failure LastFailure() const override { return failure_; }
+
   void set_plain(bool plain) { fd_is_plain_ = plain; }
 
  private:
+  // errno 被 mbedTLS 吞掉时（返回的是 MBEDTLS_ERR_NET_*），再看一眼 socket 自己记的错误。
+  void NoteFailure(bool eof, int rc, int err) {
+    failure_.eof = eof;
+    failure_.rc = rc;
+    if (err == 0) {
+      int so_error = 0;
+      socklen_t len = sizeof(so_error);
+      if (lwip_getsockopt(fd_, SOL_SOCKET, SO_ERROR, &so_error, &len) == 0) err = so_error;
+    }
+    failure_.sys_errno = err;
+  }
+
   esp_tls_t* tls_;
   int fd_;
   bool fd_is_plain_ = false;
+  Failure failure_;
 };
 
 class EspPlatform : public Platform {

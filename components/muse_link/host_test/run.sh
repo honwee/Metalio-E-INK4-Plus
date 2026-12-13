@@ -101,6 +101,15 @@ expect "refresh rejected" "refresh → 401"
 scenario reject reject --reject-register
 expect "register seen" "link.register（"
 
+# 上行分块：单条 WebSocket 消息限 9000 字节时，700 KB 的上传（≈15 秒语音便签的 base64）照常成功。
+scenario bigupload bigupload --max-frame 9000
+expect "700 KB upload arrived" "设备请求 POST /echo（service=SERVICE_DAEMON，body 700000 字节"
+expect "streamed upload arrived" "设备请求 POST /echo（service=SERVICE_DAEMON，body 300000 字节"
+
+# 超大帧：单条消息限 4096 字节，设备发 8 KB 的帧 → 假服务以 1009 关闭，设备记下关闭码。
+scenario toobig toobig --max-frame 4096
+expect "fake closed with 1009" "我方关闭码 sent=1009"
+
 # 任何 token 都不许进日志（假服务用的 token 都以 fake- 开头）。
 if grep -l "fake-access\|fake-refresh\|fake-vm-token\|mgst_fake" "$BUILD"/device.*.log; then
   echo "TOKEN LEAKED into the device log"; fail=1

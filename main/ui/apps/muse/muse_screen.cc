@@ -58,6 +58,7 @@ static constexpr lv_coord_t kFooterH = UiSy(60);
 static constexpr lv_coord_t kButtonH = UiSy(52);
 static constexpr lv_coord_t kConfirmH = UiSy(84);
 static constexpr lv_coord_t kRadius = UiSx(10);
+static constexpr lv_coord_t kTitleMenuW = UiSx(56);  // 标题行最右「…」的点按宽度
 static constexpr uint32_t kPollMs = 500;
 
 enum class MuseView : uint8_t {
@@ -83,6 +84,7 @@ struct MuseUi {
     lv_obj_t* title_row = nullptr;     // 标题行（看板视图里隐藏，由看板的刊头代替）
     lv_obj_t* title = nullptr;         // 标题
     lv_obj_t* title_status = nullptr;  // 标题行右侧的连接状态
+    lv_obj_t* title_menu = nullptr;    // 标题行最右的「…」：对话视图里当前会话的菜单
     lv_obj_t* status = nullptr;        // 当前显示连接状态的标签：标题行右侧，或看板刊头左侧
     lv_obj_t* content = nullptr;       // 当前视图的容器
     lv_obj_t* footer = nullptr;        // 对话与阅读视图的底栏（对话、简报、消息、设置）
@@ -139,6 +141,7 @@ static bool s_power_paused = false;         // 系统正在待机（PauseApplica
 static std::string s_about_orient;          // 设置视图「应用内简报方向」当前显示的文字
 static std::string s_about_standby_orient;  // 设置视图「待机方向」当前显示的文字
 static std::string s_about_carousel;        // 设置视图「待机轮播」当前显示的文字
+static bool s_about_restore = false;        // 设置视图正在显示「恢复已移除/已清空的会话」列表
 
 // 方向切换要重建页面：重建前把视图状态存在这里，Create() 里取回
 struct MuseRestore {
@@ -1201,6 +1204,88 @@ static void BuildAbout() {
     lv_obj_set_state(tts, LV_STATE_CHECKED, MuseChatTtsEnabled());
     SettingsCreateSectionHint(chat, zh ? "打开后，对话里的回复完成时用喇叭读出来。语音模式里总是朗读。"
                                        : "Speak each reply when it finishes. Voice mode always speaks.");
+
+    // 本机隐藏与清空的恢复入口
+    lv_obj_t* hidden = SettingsCreateSection(column);
+    char restore_title[96];
+    std::snprintf(restore_title, sizeof(restore_title), zh ? "恢复已移除/已清空的会话（%u）" : "Restore removed/cleared chats (%u)",
+                  static_cast<unsigned>(MuseChatGetHidden().size()));
+    SettingsCreateListRow(SettingsCreateListGroup(hidden), restore_title, "", [](lv_event_t*) {
+        s_about_restore = true;
+        RequestView(MuseView::About);
+    });
+    SettingsCreateSectionHint(hidden, zh ? "会话的「从列表移除」「清空本机记录」和单条消息的「隐藏」都只影响本机显示，"
+                                           "不会删除 Muse 服务器上的记录；如需彻底删除，请在 Muse App 中操作。"
+                                         : "Removing, clearing and hiding only change what this device shows. Nothing "
+                                           "is deleted on the Muse server; to delete for good, use the Muse app.");
+}
+
+// 设置里的「恢复已移除/已清空的会话」：逐个恢复或全部恢复。恢复 = 撤销移除、清空点与隐藏的消息。
+static void BuildRestoreList() {
+    const bool zh = std::strncmp(LangCurrent(), "zh", 2) == 0;
+    lv_obj_t* column = CreateColumn(true);
+    lv_obj_set_style_pad_row(column, UiSy(18), 0);
+    lv_obj_t* section = SettingsCreateSection(column);
+    SettingsCreateSectionHint(section, zh ? "这些只是在本机移除或清空了，Muse 服务器上的记录一直都在。点一项即恢复显示。"
+                                            "如需彻底删除，请在 Muse App 中操作。"
+                                          : "These were only removed or cleared on this device; the Muse server still "
+                                            "has them. Tap one to show it again. To delete for good, use the Muse app.");
+    const std::vector<MuseChatHiddenInfo> items = MuseChatGetHidden();
+    if (items.empty()) {
+        SettingsCreateSectionHint(section, zh ? "没有已移除或已清空的会话。" : "Nothing removed or cleared.");
+        return;
+    }
+    lv_obj_t* group = SettingsCreateListGroup(section);
+    static std::vector<std::string> s_restore_ids;  // 行的 user data 是下标
+    s_restore_ids.clear();
+    for (const auto& item : items) {
+        std::string title = item.other ? std::string(zh ? "其他会话里隐藏的消息" : "Hidden messages in other chats")
+                            : item.main ? std::string(zh ? "主聊天" : "Main chat")
+                            : !item.title.empty() ? item.title
+                                                  : (zh ? "旁聊 " : "Side chat ") + item.id.substr(0, 8);
+        std::string value;
+        auto add = [&](const std::string& part) {
+            value += value.empty() ? part : (zh ? "·" : ", ") + part;
+        };
+        if (item.removed) {
+            add(zh ? "已移除" : "removed");
+        }
+        if (item.cleared) {
+            add(zh ? "已清空" : "cleared");
+        }
+        if (item.hidden_messages) {
+            char text[40];
+            std::snprintf(text, sizeof(text), zh ? "隐藏 %u 条" : "%u hidden", static_cast<unsigned>(item.hidden_messages));
+            add(text);
+        }
+        const intptr_t index = item.other ? -1 : static_cast<intptr_t>(s_restore_ids.size());
+        if (!item.other) {
+            s_restore_ids.push_back(item.id);
+        }
+        SettingsCreateListRow(
+            group, title.c_str(), value.c_str(),
+            [](lv_event_t* event) {
+                const intptr_t i = reinterpret_cast<intptr_t>(lv_event_get_user_data(event));
+                const bool zh_now = std::strncmp(LangCurrent(), "zh", 2) == 0;
+                if (i >= 0 && static_cast<size_t>(i) < s_restore_ids.size()) {
+                    MuseChatRestoreSession(s_restore_ids[i]);
+                } else {
+                    MuseChatRestoreAll();  // 认不出会话的那些只能一起恢复
+                }
+                ScreenShowToast(zh_now ? "已恢复" : "Restored");
+                RequestView(MuseView::About);
+            },
+            index, false);
+    }
+    lv_obj_t* all = SettingsCreateListGroup(section);
+    SettingsCreateListRow(all, zh ? "全部恢复" : "Restore all", "", [](lv_event_t*) {
+        const size_t n = MuseChatRestoreAll();
+        const bool zh_now = std::strncmp(LangCurrent(), "zh", 2) == 0;
+        char text[48];
+        std::snprintf(text, sizeof(text), zh_now ? "已全部恢复（%u 项）" : "Restored %u", static_cast<unsigned>(n));
+        ScreenShowToast(text);
+        RequestView(MuseView::About);
+    });
 }
 
 // ---- 视图切换与页面外壳 -----------------------------------------------------------
@@ -1212,6 +1297,9 @@ static const char* ViewTitle(MuseView view) {
         case MuseView::Pairing:
             return LangString_MUSE_PAIR_TITLE;
         case MuseView::About:
+            if (s_about_restore) {
+                return std::strncmp(LangCurrent(), "zh", 2) == 0 ? "恢复会话" : "Restore chats";
+            }
             return LangString_MUSE_SETTINGS;
         case MuseView::Chat:
             return MuseChatViewTitle();
@@ -1233,6 +1321,9 @@ static void ShowView(MuseView view) try {
     ReaderTarget target;
     if (view == MuseView::Reader) {
         target = ResolveReader();
+    }
+    if (view != MuseView::About) {
+        s_about_restore = false;
     }
     s_view = view;
     if (DisplayUiGetOrient() != WantedOrient(view, target.kind)) {
@@ -1274,7 +1365,11 @@ static void ShowView(MuseView view) try {
             BuildPairing();
             break;
         case MuseView::About:
-            BuildAbout();
+            if (s_about_restore) {
+                BuildRestoreList();
+            } else {
+                BuildAbout();
+            }
             break;
         case MuseView::Chat:
             MuseChatViewBuild(s_ui.content, LV_HOR_RES, s_ui.view_h);
@@ -1284,6 +1379,10 @@ static void ShowView(MuseView view) try {
             BuildReader(target);
             break;
     }
+    // 标题行最右的「…」：只在看某个会话时出现，连接状态让到它左边
+    const bool menu = view == MuseView::Chat && !chat_full && MuseChatViewHasMenu();
+    lv_obj_set_flag(s_ui.title_menu, LV_OBJ_FLAG_HIDDEN, !menu);
+    lv_obj_align(s_ui.title_status, LV_ALIGN_RIGHT_MID, menu ? -kPad - kTitleMenuW : -kPad, 0);
     s_seen_version = MuseInboxVersion();
     s_seen_brief_version = MuseBriefsVersion();
     SyncAutoOrient();
@@ -1318,6 +1417,11 @@ static bool ReaderBack() {
 }
 
 static void OnBackClicked(lv_event_t*) {
+    if (s_view == MuseView::About && s_about_restore) {
+        s_about_restore = false;  // 恢复列表 → 设置
+        RequestView(MuseView::About);
+        return;
+    }
     if (s_view == MuseView::Chat) {
         if (!MuseChatViewBack()) {
             ScreenNavigateBack();
@@ -1760,6 +1864,17 @@ lv_obj_t* MuseScreen::Create() {
     s_status_text = StatusText(MuseServiceGetStatus());
     lv_label_set_text(s_ui.title_status, s_status_text.c_str());
     lv_obj_align(s_ui.title_status, LV_ALIGN_RIGHT_MID, -kPad, 0);
+    s_ui.title_menu = lv_label_create(title_row);
+    lv_obj_set_style_text_font(s_ui.title_menu, UiFont(UiFontRole::TitleEmphasis), 0);
+    lv_label_set_text(s_ui.title_menu, "…");
+    lv_obj_set_style_text_align(s_ui.title_menu, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_size(s_ui.title_menu, kTitleMenuW, kTitleH);
+    lv_obj_align(s_ui.title_menu, LV_ALIGN_RIGHT_MID, -UiSx(4), 0);
+    lv_obj_add_flag(s_ui.title_menu, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_ui.title_menu, LV_OBJ_FLAG_HIDDEN);
+    HapticAttachClick(s_ui.title_menu);
+    lv_obj_add_event_cb(
+        s_ui.title_menu, [](lv_event_t*) { MuseChatViewMenu(); }, LV_EVENT_CLICKED, nullptr);
 
     s_ui.content_top = status_bar.height + kTitleH;
     s_ui.content_h = LV_VER_RES - s_ui.content_top;

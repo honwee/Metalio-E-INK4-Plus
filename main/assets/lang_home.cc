@@ -1016,6 +1016,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BOOK_READING_SYNC_RUNNING, "本地进度上传云端中", "Syncing progress…") \
     X(BOOK_READING_SYNC_DONE, "本地进度上传云端成功", "Progress synced") \
     X(BOOK_READING_SYNC_FAILED_FMT, "本地进度上传云端失败（%d），请重试", "Sync failed (%d). Try again.") \
+    X(BOOK_READING_SYNC_UNCONFIGURED, "本固件没有配置进度同步服务", "Progress sync isn't set up in this firmware") \
     X(BOOK_DELETING, "正在删除，请等待操作结束...", "Deleting. Please wait for the operation to finish...")                                                                                \
     X(BOOK_DELETE_STOPPING, "正在停止，请等待当前文件清理完成...",                                                                                                                         \
       "Stopping. Please wait for the current file cleanup to finish...")                                                                                                                   \

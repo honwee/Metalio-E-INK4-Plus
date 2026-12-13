@@ -106,6 +106,8 @@ struct SessionParams {
 struct SessionResult {
   Outcome outcome = Outcome::kClosed;
   uint64_t registered_ms = 0;  // 注册成功持续了多久；没注册成为 0
+  // 这次会话为什么结束（at_s / unix_time / repeats 由服务循环填）
+  muse_link_disconnect_t disc = {};
 };
 
 SessionResult RunSession(Platform& platform, const SessionParams& params);

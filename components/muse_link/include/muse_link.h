@@ -154,6 +154,53 @@ void muse_link_get_status(muse_link_status_t *out);
 /* 状态的英文短名（日志用），如 "registered"。 */
 const char *muse_link_state_name(muse_link_state_t state);
 
+/* ---- 断线记录（诊断用，任意任务可调） ---------------------------------------- */
+
+typedef enum {
+    MUSE_LINK_DISC_NONE = 0,
+    MUSE_LINK_DISC_CONNECT_FAILED,    /* TCP/TLS 连不上 */
+    MUSE_LINK_DISC_UPGRADE_REFUSED,   /* WebSocket 升级被拒（http_status） */
+    MUSE_LINK_DISC_HANDSHAKE_FAILED,  /* Noise 握手失败或超时 */
+    MUSE_LINK_DISC_PEER_EOF,          /* 对端关了 TCP/TLS，没有发关闭帧 */
+    MUSE_LINK_DISC_READ_ERROR,        /* 读出错（io_error / sys_errno） */
+    MUSE_LINK_DISC_WRITE_ERROR,       /* 写出错（io_error / sys_errno） */
+    MUSE_LINK_DISC_CLOSE_FRAME,       /* 收到对端的 WebSocket 关闭帧（close_code / close_reason） */
+    MUSE_LINK_DISC_WS_ERROR,          /* WebSocket 协议错误，或入站消息超过接收缓冲 */
+    MUSE_LINK_DISC_NOISE_ERROR,       /* 入站帧解密/解析失败，或 Noise 会话失效 */
+    MUSE_LINK_DISC_CONTROL_ENDED,     /* 控制流被 VM 拒绝、Reset 或结束 */
+    MUSE_LINK_DISC_RX_IDLE,           /* 太久没收到任何数据 */
+    MUSE_LINK_DISC_REGISTER_REJECTED, /* link.register 被拒 */
+    MUSE_LINK_DISC_UNPAIRED,          /* Muse 移除了本设备 */
+    MUSE_LINK_DISC_KICKED,            /* muse_link_kick() */
+    MUSE_LINK_DISC_STOPPED,           /* muse_link_stop() */
+    MUSE_LINK_DISC_LOCAL_ERROR,       /* 本地内存不足、加密失败等 */
+} muse_link_disc_reason_t;
+
+#define MUSE_LINK_DISCONNECT_LOG 8 /* 保留最近几次 */
+
+typedef struct {
+    uint32_t at_s;             /* 发生时刻：开机后的秒数（单调时钟） */
+    int64_t unix_time;         /* 墙上时间（秒）；没对过时为 0 */
+    uint8_t reason;            /* muse_link_disc_reason_t */
+    uint16_t close_code;       /* CLOSE_FRAME：对端给的关闭码（没给为 1005）；其余为 0 */
+    int16_t http_status;       /* UPGRADE_REFUSED：升级响应的 HTTP 状态 */
+    int32_t io_error;          /* 读/写失败时底层的返回值（esp-tls/mbedTLS 错误码，如 -0x50）；0 = 无 */
+    int32_t sys_errno;         /* 读/写失败时 socket 的 errno（如 104 = ECONNRESET）；0 = 无 */
+    uint32_t registered_ms;    /* 注册成功后多久断开；没注册上为 0 */
+    uint32_t sending_bytes;    /* 断开时正在发的消息大小（请求 body 或控制消息）；0 = 没在发 */
+    uint32_t last_req_bytes;   /* 断开前最近一个已发出的设备请求的 body 字节数 */
+    uint32_t last_req_ago_ms;  /* 那个请求发出后多久断开 */
+    uint32_t max_tx_frame;     /* 本次连接发出的最大 WebSocket 帧负载（字节） */
+    uint16_t repeats;          /* 连续以同一原因（同码）结束的次数，≥ 1 */
+    char last_path[24];        /* 最近一个设备请求的路径（不含查询串，截断） */
+    char close_reason[40];     /* 关闭帧里的原因文本（可打印 ASCII，截断）；没有为空 */
+} muse_link_disconnect_t;
+
+/* 取最近的断线记录（新 → 旧），返回条数。连续同原因的只占一条（repeats 计数）。 */
+size_t muse_link_get_disconnects(muse_link_disconnect_t *out, size_t cap);
+/* 断线原因的英文短名，如 "peer_eof"。 */
+const char *muse_link_disc_reason_name(uint8_t reason);
+
 /* ---- 设备主动请求 ---------------------------------------------------------- */
 
 typedef struct {

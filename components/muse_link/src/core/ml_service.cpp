@@ -40,6 +40,7 @@ class Service : public SessionHost {
   muse_link_err_t StreamOpen(const muse_link_request_t* req, const muse_link_stream_handlers_t* handlers,
                              muse_link_stream_t* out);
   void StreamClose(muse_link_stream_t id);
+  size_t GetDisconnects(muse_link_disconnect_t* out, size_t cap);
 
   // SessionHost
   Control PollControl() override { return stop_ ? kStop : kick_ ? kKick : kContinue; }
@@ -61,6 +62,7 @@ class Service : public SessionHost {
     Sleep(ms);
   }
   bool Interrupted() const { return stop_ || kick_; }
+  void RecordDisconnect(const SessionResult& result);
   bool TokenDue() const;
   Refresh MaybeRefresh(bool force);
   int FetchVms(std::vector<Vm>& vms);
@@ -86,6 +88,10 @@ class Service : public SessionHost {
   std::atomic<uint32_t> invokes_{0};
   std::mutex status_mu_;
   char vm_name_[sizeof(((muse_link_status_t*)nullptr)->vm_name)] = {};
+  // 最近几次断线（环形，status_mu_ 保护）
+  muse_link_disconnect_t disc_[MUSE_LINK_DISCONNECT_LOG] = {};
+  size_t disc_count_ = 0;
+  size_t disc_next_ = 0;
 
   uint64_t tokens_since_ = 0;     // 本次运行里这组 token 开始使用的单调时间
   uint64_t last_refresh_try_ = 0;
@@ -111,6 +117,37 @@ void Service::Sleep(uint32_t ms) {
     p_->SleepMs(left < kSleepSliceMs ? static_cast<uint32_t>(left) : kSleepSliceMs);
   }
   wake_at_ = 0;
+}
+
+// 连续同一原因（同码）的断线只占一条，计 repeats；别的原因不会被它挤掉。
+void Service::RecordDisconnect(const SessionResult& result) {
+  muse_link_disconnect_t d = result.disc;
+  d.at_s = static_cast<uint32_t>(p_->NowMs() / 1000);
+  const int64_t now = p_->UnixTime();
+  d.unix_time = now >= kSaneUnixTime ? now : 0;
+  d.repeats = 1;
+  std::lock_guard<std::mutex> lock(status_mu_);
+  if (disc_count_) {
+    muse_link_disconnect_t& last = disc_[(disc_next_ + MUSE_LINK_DISCONNECT_LOG - 1) % MUSE_LINK_DISCONNECT_LOG];
+    if (last.reason == d.reason && last.close_code == d.close_code && last.io_error == d.io_error &&
+        last.sys_errno == d.sys_errno && last.http_status == d.http_status) {
+      d.repeats = last.repeats < UINT16_MAX ? last.repeats + 1 : last.repeats;
+      last = d;
+      return;
+    }
+  }
+  disc_[disc_next_] = d;
+  disc_next_ = (disc_next_ + 1) % MUSE_LINK_DISCONNECT_LOG;
+  if (disc_count_ < MUSE_LINK_DISCONNECT_LOG) disc_count_++;
+}
+
+size_t Service::GetDisconnects(muse_link_disconnect_t* out, size_t cap) {
+  std::lock_guard<std::mutex> lock(status_mu_);
+  size_t n = 0;
+  for (; n < disc_count_ && n < cap; n++) {
+    out[n] = disc_[(disc_next_ + MUSE_LINK_DISCONNECT_LOG - 1 - n) % MUSE_LINK_DISCONNECT_LOG];
+  }
+  return n;
 }
 
 std::string Service::UserAgent() const {
@@ -280,8 +317,9 @@ void Service::Loop() {
     vms.clear();  // 其余 VM 的 token 不必留在内存里
     ML_LOGI("connecting");
     SessionResult result = RunSession(*p_, params);
-    ML_LOGI("session ended (%u), registered for %us", (unsigned)result.outcome,
-            (unsigned)(result.registered_ms / 1000));
+    RecordDisconnect(result);
+    ML_LOGI("session ended (%u, %s), registered for %u ms", (unsigned)result.outcome,
+            muse_link_disc_reason_name(result.disc.reason), (unsigned)result.registered_ms);
 
     if (result.outcome == Outcome::kStopped) break;
     if (result.outcome == Outcome::kKicked) continue;
@@ -498,6 +536,33 @@ extern "C" const char* muse_link_state_name(muse_link_state_t state) {
     case MUSE_LINK_STATE_WAITING: return "waiting";
     case MUSE_LINK_STATE_AUTH_FAILED: return "auth_failed";
     case MUSE_LINK_STATE_REMOVED: return "removed";
+  }
+  return "?";
+}
+
+extern "C" size_t muse_link_get_disconnects(muse_link_disconnect_t* out, size_t cap) {
+  return out ? ml::g_service.GetDisconnects(out, cap) : 0;
+}
+
+extern "C" const char* muse_link_disc_reason_name(uint8_t reason) {
+  switch (reason) {
+    case MUSE_LINK_DISC_NONE: return "none";
+    case MUSE_LINK_DISC_CONNECT_FAILED: return "connect_failed";
+    case MUSE_LINK_DISC_UPGRADE_REFUSED: return "upgrade_refused";
+    case MUSE_LINK_DISC_HANDSHAKE_FAILED: return "handshake_failed";
+    case MUSE_LINK_DISC_PEER_EOF: return "peer_eof";
+    case MUSE_LINK_DISC_READ_ERROR: return "read_error";
+    case MUSE_LINK_DISC_WRITE_ERROR: return "write_error";
+    case MUSE_LINK_DISC_CLOSE_FRAME: return "close_frame";
+    case MUSE_LINK_DISC_WS_ERROR: return "ws_error";
+    case MUSE_LINK_DISC_NOISE_ERROR: return "noise_error";
+    case MUSE_LINK_DISC_CONTROL_ENDED: return "control_ended";
+    case MUSE_LINK_DISC_RX_IDLE: return "rx_idle";
+    case MUSE_LINK_DISC_REGISTER_REJECTED: return "register_rejected";
+    case MUSE_LINK_DISC_UNPAIRED: return "unpaired";
+    case MUSE_LINK_DISC_KICKED: return "kicked";
+    case MUSE_LINK_DISC_STOPPED: return "stopped";
+    case MUSE_LINK_DISC_LOCAL_ERROR: return "local_error";
   }
   return "?";
 }

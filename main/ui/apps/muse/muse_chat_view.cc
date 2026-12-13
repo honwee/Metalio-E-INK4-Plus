@@ -467,10 +467,14 @@ static std::vector<int> SplitPages(const std::vector<Row>& rows, lv_coord_t heig
     return starts;
 }
 
+static std::vector<std::string> s_render_ids;  // 这一页上可长按的消息 id（下标是控件的 user data）
+static void OnMessageLongPressed(lv_event_t* event);
+
 static void RenderConversation() {
     if (s_ui.conv == nullptr) {
         return;
     }
+    s_render_ids.clear();
     lv_obj_clean(s_ui.conv);
     const std::vector<MuseChatEntry> entries = MuseChatGetEntries();
     const MuseChatStatus status = MuseChatGetStatus();
@@ -569,6 +573,16 @@ static void RenderConversation() {
             lv_obj_update_layout(note);
             lv_obj_set_pos(note, s_ui.width - kPad - lv_obj_get_width(note), y + block_h - kGap -
                                                                                 MuseUiFont(MuseFontRole::Meta)->line_height);
+        }
+        // 长按这条消息 →「从本机隐藏」。透明的点按区，滑动手势照常交给消息区翻页
+        if (!block.entry->id.empty() && !block.entry->pending) {
+            lv_obj_t* hit = Box(s_ui.conv, s_ui.width, block_h);
+            lv_obj_set_pos(hit, 0, y);
+            lv_obj_add_flag(hit, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_flag(hit, LV_OBJ_FLAG_GESTURE_BUBBLE);
+            lv_obj_add_event_cb(hit, OnMessageLongPressed, LV_EVENT_LONG_PRESSED,
+                                reinterpret_cast<void*>(static_cast<uintptr_t>(s_render_ids.size())));
+            s_render_ids.push_back(block.entry->id);
         }
         y += block_h;
     }
@@ -841,6 +855,156 @@ static void OnSessionClicked(lv_event_t* event) {
     Rebuild();
 }
 
+// ---- 本机隐藏与清空（只影响本机显示，Muse 服务器上的记录不变） ---------------------------
+
+static void FillSessionList();
+
+static lv_obj_t* DialogParent() {
+    return s_ui.root != nullptr ? lv_obj_get_screen(s_ui.root) : lv_screen_active();
+}
+
+static const char* HideErrorText(MuseChatHideResult result) {
+    switch (result) {
+        case MuseChatHideResult::Busy:
+            return T("正在发送，请稍后再试", "Still sending, try again later");
+        case MuseChatHideResult::NoClock:
+            return T("时间还没同步，请稍后再试", "Clock not set yet, try again later");
+        case MuseChatHideResult::Invalid:
+        default:
+            return T("这一项不能这样操作", "Can't do that here");
+    }
+}
+
+static std::string Quoted(const std::string& title) {
+    std::string shown = title;
+    constexpr size_t kMaxBytes = 30;
+    if (shown.size() > kMaxBytes) {
+        size_t n = kMaxBytes;
+        while (n > 0 && (static_cast<unsigned char>(shown[n]) & 0xC0) == 0x80) {
+            --n;
+        }
+        shown.resize(n);
+        shown.append("…");
+    }
+    return Zh() ? "「" + shown + "」" : "\"" + shown + "\"";
+}
+
+static void ConfirmRemove(const std::string& id, const std::string& title) {
+    const std::string text =
+        (Zh() ? "从列表移除" + Quoted(title) +
+                    "？\n只是本机不再显示，即使之后有新消息也不会出现；不会删除 Muse 服务器上的记录，"
+                    "如需彻底删除请在 Muse App 中操作。可在 Muse 设置里恢复。"
+              : "Remove " + Quoted(title) +
+                    " from the list?\nOnly this device stops showing it. Nothing is deleted on the Muse server; "
+                    "to delete it for good, use the Muse app. You can restore it in Muse settings.");
+    ScreenDialogAction actions[] = {
+        {T("移除", "Remove"),
+         [id] {
+             const bool was_current = MuseChatGetStatus().session == id;
+             const MuseChatHideResult result = MuseChatRemoveSession(id);
+             if (result != MuseChatHideResult::Ok) {
+                 ScreenShowToast(HideErrorText(result));
+                 return;
+             }
+             ScreenShowToast(T("已从列表移除（服务器上的记录仍在）", "Removed from the list"));
+             if (was_current && s_mode == Mode::Conversation) {
+                 s_mode = Mode::Sessions;  // 正看着的会话被移除：回到会话列表
+                 s_page = 0;
+                 Rebuild();
+             } else if (s_mode == Mode::Sessions) {
+                 FillSessionList();
+             }
+         }},
+        {T("取消", "Cancel"), {}},
+    };
+    ScreenShowChoiceDialog(DialogParent(), text.c_str(), actions, 2);
+}
+
+static void ConfirmClear(const std::string& id, const std::string& title) {
+    const std::string text =
+        (Zh() ? "清空" + Quoted(title) +
+                    "的本机记录？\n设备上不再显示此前的消息，之后的新消息照常显示。不会删除 Muse 服务器上的记录，"
+                    "如需彻底删除请在 Muse App 中操作。可在 Muse 设置里恢复。"
+              : "Clear " + Quoted(title) +
+                    " on this device?\nEarlier messages stop showing here; new ones still appear. Nothing is deleted "
+                    "on the Muse server; to delete for good, use the Muse app. You can restore it in Muse settings.");
+    ScreenDialogAction actions[] = {
+        {T("清空", "Clear"),
+         [id] {
+             const MuseChatHideResult result = MuseChatClearSession(id);
+             if (result != MuseChatHideResult::Ok) {
+                 ScreenShowToast(HideErrorText(result));
+                 return;
+             }
+             ScreenShowToast(T("已清空本机记录（服务器上的记录仍在）", "Cleared on this device"));
+             s_page = 0;
+             if (s_mode == Mode::Sessions) {
+                 FillSessionList();
+             }
+         }},
+        {T("取消", "Cancel"), {}},
+    };
+    ScreenShowChoiceDialog(DialogParent(), text.c_str(), actions, 2);
+}
+
+// 会话的菜单：旁聊可以「从列表移除」，任何会话都可以「清空本机记录」（都要二次确认）
+static void ShowSessionMenu(const std::string& id, const std::string& title) {
+    const std::string shown = id.empty() ? std::string(T("主聊天", "Main chat"))
+                              : title.empty() ? std::string(T("旁聊", "Side chat"))
+                                              : title;
+    const std::string head = (Zh() ? "会话" : "Chat ") + Quoted(shown);
+    if (id.empty()) {
+        ScreenDialogAction actions[] = {
+            {T("清空本机记录", "Clear on this device"), [shown] { ConfirmClear("", shown); }},
+            {T("取消", "Cancel"), {}},
+        };
+        ScreenShowChoiceDialog(DialogParent(), head.c_str(), actions, 2);
+        return;
+    }
+    ScreenDialogAction actions[] = {
+        {T("从列表移除", "Remove from list"), [id, shown] { ConfirmRemove(id, shown); }},
+        {T("清空本机记录", "Clear on this device"), [id, shown] { ConfirmClear(id, shown); }},
+        {T("取消", "Cancel"), {}},
+    };
+    ScreenShowChoiceDialog(DialogParent(), head.c_str(), actions, 3);
+}
+
+static void OnSessionLongPressed(lv_event_t* event) try {
+    const size_t index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
+    if (index >= s_shown_sessions.size()) {
+        return;
+    }
+    const MuseChatSession session = s_shown_sessions[index];
+    ShowSessionMenu(session.main ? std::string() : session.id, session.title);
+} catch (const std::bad_alloc&) {
+    ScreenShowToast(T("内存不足", "Out of memory"));
+}
+
+static void OnMessageLongPressed(lv_event_t* event) try {
+    const size_t index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
+    if (index >= s_render_ids.size()) {
+        return;
+    }
+    const std::string id = s_render_ids[index];
+    const char* text = T("从本机隐藏这条消息？\n不会删除 Muse 服务器上的记录，如需彻底删除请在 Muse App 中操作。"
+                         "可在 Muse 设置里恢复。",
+                         "Hide this message on this device?\nNothing is deleted on the Muse server; to delete it for "
+                         "good, use the Muse app. You can restore it in Muse settings.");
+    ScreenDialogAction actions[] = {
+        {T("隐藏", "Hide"),
+         [id] {
+             const MuseChatHideResult result = MuseChatHideMessage(id);
+             if (result != MuseChatHideResult::Ok) {
+                 ScreenShowToast(HideErrorText(result));
+             }
+         }},
+        {T("取消", "Cancel"), {}},
+    };
+    ScreenShowChoiceDialog(DialogParent(), text, actions, 2);
+} catch (const std::bad_alloc&) {
+    ScreenShowToast(T("内存不足", "Out of memory"));
+}
+
 static void OnNewSideChat(const std::string& title) {
     const std::string id = MuseChatNewSideChat(title);
     if (id.empty()) {
@@ -876,6 +1040,9 @@ static void FillSessionList() {
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         HapticAttachClick(row);
         lv_obj_add_event_cb(row, OnSessionClicked, LV_EVENT_CLICKED, reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
+        // 长按 → 菜单：从列表移除（旁聊）、清空本机记录
+        lv_obj_add_event_cb(row, OnSessionLongPressed, LV_EVENT_LONG_PRESSED,
+                            reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
         // 第一行：粗体标题 [置顶] ……… 时间
         const std::string when = ShortWhen(session.when);
         lv_obj_t* when_label = nullptr;
@@ -1518,6 +1685,20 @@ void MuseChatViewExitVoice() {
     s_mode = s_mode_before_voice == Mode::Voice ? Mode::Conversation : s_mode_before_voice;
     s_page = 0;
     Rebuild();
+}
+
+bool MuseChatViewHasMenu() {
+    return s_mode == Mode::Conversation;
+}
+
+void MuseChatViewMenu() try {
+    if (s_mode != Mode::Conversation) {
+        return;
+    }
+    const MuseChatStatus status = MuseChatGetStatus();
+    ShowSessionMenu(status.session, status.session.empty() ? std::string() : status.title);
+} catch (const std::bad_alloc&) {
+    ScreenShowToast(T("内存不足", "Out of memory"));
 }
 
 bool MuseChatViewInVoice() {

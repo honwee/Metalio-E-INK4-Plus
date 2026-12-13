@@ -79,6 +79,7 @@ extern const char* LangString_BOOK_READING_SYNC;
 extern const char* LangString_BOOK_READING_SYNC_RUNNING;
 extern const char* LangString_BOOK_READING_SYNC_DONE;
 extern const char* LangString_BOOK_READING_SYNC_FAILED_FMT;
+extern const char* LangString_BOOK_READING_SYNC_UNCONFIGURED;
 extern const char* LangString_BOOK_WEEK_READING;
 extern const char* LangString_BOOK_MINUTES_FMT;
 extern const char* LangString_BOOK_WEEK_MON;
