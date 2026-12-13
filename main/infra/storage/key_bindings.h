@@ -27,10 +27,10 @@ enum class BindingAction : uint8_t {
     Wake,           // 退出待机
     Mute,           // 切换静音
     Light,          // 切换前光
-    OpenAi,         // 快捷进入 AI 应用
-    Record,         // 按住录音
+    OpenAi,         // 打开 Muse（原「快捷进入 AI 应用」，数值与存储名 open_ai 不变）
+    Record,         // 在 Muse 页面按住说话（按下/抬起交给页面）
     ReaderSettings, // 阅读设置
-    Interrupt,      // 打断播报
+    Interrupt,      // 原「打断播报」，已随百问 AI 停用：读到旧配置时丢弃，不再提供选择
     Previous,       // 上一页
     Next,           // 下一页
     Shutdown,       // 软件关机

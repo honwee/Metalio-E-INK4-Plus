@@ -1,5 +1,4 @@
 #include <cerrno>
-#include <climits>
 #include <utility>
 #include <new>
 #include <sys/stat.h>
@@ -15,11 +14,8 @@
 #include "boards/common/board/board.h"
 #include "boards/common/input/input.h"
 #include "boards/common/storage/SdCardManager.hpp"
-#include "business/conversation/activation_polling.h"
 #include "sysmgmt/audio/audio_runtime.h"
-#include "infra/network/endpoints/api_endpoints.h"
 #include "infra/ota/firmware_image.h"
-#include "infra/network/device_config_client.h"
 #include "infra/ota/firmware_ignore.h"
 #include "infra/storage/sd_paths.h"
 #include "sysmgmt/system_control.h"
@@ -40,64 +36,6 @@ struct FirmwareCheckOccupancy {
     }
 };
 
-static bool ReadVersionSegment(const std::string& version, size_t& position, unsigned& value) {
-    const size_t begin = position;
-    value = 0;
-    while (position < version.size() && version[position] >= '0' && version[position] <= '9') {
-        const unsigned digit = unsigned(version[position++] - '0');
-        if (value > (unsigned(INT_MAX) - digit) / 10) {
-            return false;
-        }
-        value = value * 10 + digit;
-    }
-    if (position == begin || (position < version.size() && version[position] != '.')) {
-        return false;
-    }
-    if (position < version.size()) {
-        ++position;
-        if (position == version.size()) {
-            return false;
-        }
-    }
-    return true;
-}
-
-static bool IsValidFirmwareVersion(const std::string& version) {
-    size_t position = 0;
-    unsigned value = 0;
-    if (version.empty()) {
-        return false;
-    }
-    while (position < version.size()) {
-        if (!ReadVersionSegment(version, position, value)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-static bool FirmwareVersionIsNewer(const std::string& current, const std::string& next, bool& newer) {
-    newer = false;
-    if (!IsValidFirmwareVersion(current) || !IsValidFirmwareVersion(next)) {
-        return false;
-    }
-    size_t current_position = 0;
-    size_t next_position = 0;
-    while (current_position < current.size() && next_position < next.size()) {
-        unsigned current_value = 0;
-        unsigned next_value = 0;
-        ReadVersionSegment(current, current_position, current_value);
-        ReadVersionSegment(next, next_position, next_value);
-        if (current_value != next_value) {
-            newer = next_value > current_value;
-            return true;
-        }
-    }
-    // 保持已有规则：公共段相等时，段数更多的版本较新。
-    newer = next_position < next.size();
-    return true;
-}
-
 FirmwareUpdate& FirmwareUpdate::GetInstance() {
     static FirmwareUpdate instance;
     return instance;
@@ -108,54 +46,17 @@ void FirmwareUpdate::Initialize(bool (*prepare_update)(), void (*resume_conversa
     resume_conversation_ = resume_conversation;
 }
 
-bool FirmwareUpdate::VersionChecked() const {
-    return version_checked_.load(std::memory_order_acquire);
-}
-
 FirmwareCheckResult FirmwareUpdate::QueryVersion(const std::function<bool()>& still_needed) try {
     FirmwareCheckResult result;
     result.current = esp_app_get_description()->version;
-    auto cancelled = [&] {
-        return busy_.load(std::memory_order_acquire) || StandbyPresentation::IsActive() ||
-               SystemState::GetInstance().Phase() == SystemPhase::Restarting ||
-               ActivationPolling::GetInstance().IsPaused() || (still_needed && !still_needed());
-    };
-    if (cancelled()) {
+    if (busy_.load(std::memory_order_acquire) || StandbyPresentation::IsActive() ||
+        SystemState::GetInstance().Phase() == SystemPhase::Restarting || (still_needed && !still_needed())) {
         result.status = FirmwareCheckStatus::Deferred;
         return result;
     }
-    if (!ApiHasDefaultOtaUrl()) {
-        result.status = FirmwareCheckStatus::Current;
-        return result;
-    }
-    ActivationPollGuard poll_guard;
-    if (!poll_guard) {
-        result.status = FirmwareCheckStatus::Deferred;
-        return result;
-    }
-    PowerNeedHold network(PowerNeed::OtaDownload);
-    DeviceConfigClient client(cancelled);
-    const esp_err_t err = client.QueryFirmware();
-    if (cancelled()) {
-        result.status = FirmwareCheckStatus::Deferred;
-        return result;
-    }
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "operation=query_firmware code=%d", int(err));
-        return result;
-    }
-    result.version = client.GetFirmwareVersion();
-    result.url = client.GetFirmwareUrl();
-    if (result.version.empty() && result.url.empty()) {
-        result.status = FirmwareCheckStatus::Current;
-        return result;
-    }
-    bool newer = false;
-    if (!FirmwareVersionIsNewer(result.current, result.version, newer) || result.url.empty()) {
-        ESP_LOGE(TAG, "operation=query_firmware result=invalid_metadata");
-        return result;
-    }
-    result.status = newer ? FirmwareCheckStatus::Available : FirmwareCheckStatus::Current;
+    // 自编固件没有在线升级服务（原官方云的设备配置接口已移除）：一律视为已是最新。
+    // SD 卡升级（TrySdCard）与指定地址升级（RequestFromUrl/RequestManual）不受影响。
+    result.status = FirmwareCheckStatus::Current;
     return result;
 } catch (const std::bad_alloc&) {
     ESP_LOGE(TAG, "operation=query_firmware result=no_memory");
@@ -182,53 +83,6 @@ bool FirmwareUpdate::RequestVersionCheck(std::function<bool()> still_needed,
 } catch (const std::bad_alloc&) {
     checking_.store(false, std::memory_order_release);
     ESP_LOGE(TAG, "operation=request_firmware_check result=no_memory");
-    return false;
-}
-
-bool FirmwareUpdate::CheckVersion() try {
-    bool idle = false;
-    if (prepare_update_ == nullptr || !Board::GetInstance().IsNetworkReady() ||
-        !checking_.compare_exchange_strong(idle, true)) {
-        return false;
-    }
-    FirmwareCheckOccupancy occupancy{checking_};
-    const bool background = SystemState::GetInstance().IsReady();
-    if (!background) {
-        SystemState::GetInstance().PublishDevice(kDeviceStateActivating);
-        Board::GetInstance().GetDisplay()->SetStatus(LangString_CHECKING_NEW_VERSION);
-    }
-    const auto offer = QueryVersion({});
-    if (offer.status == FirmwareCheckStatus::Deferred) {
-        return false;
-    }
-    if (offer.status == FirmwareCheckStatus::Failed) {
-        UiShowSystemAlert(LangString_ERROR, LangString_SERVER_ERROR, "cloud_slash");
-    } else if (offer.status == FirmwareCheckStatus::Available && !FirmwareIgnoreIsIgnored(offer.version)) {
-        const auto choice =
-            OtaConfirmDialog::ShowBlocking(offer.current.c_str(), offer.version.c_str(), OtaConfirmDialog::Mode::Boot);
-        if (choice == OtaConfirmDialog::Choice::Failed) {
-            ESP_LOGW(TAG, "operation=confirm_firmware result=unavailable");
-            return false;
-        }
-        if (choice == OtaConfirmDialog::Choice::Upgrade) {
-            if (background) {
-                if (!RequestFromUrl(offer.url, offer.current, offer.version)) {
-                    ESP_LOGE(TAG, "operation=request_upgrade result=not_accepted");
-                }
-            } else {
-                bool idle_upgrade = false;
-                if (busy_.compare_exchange_strong(idle_upgrade, true)) {
-                    UpgradeFromUrl(offer.url, offer.current, offer.version);
-                }
-            }
-        } else if (choice == OtaConfirmDialog::Choice::IgnorePersist) {
-            FirmwareIgnoreSet(offer.version);
-        }
-    }
-    version_checked_.store(true, std::memory_order_release);
-    return true;
-} catch (const std::bad_alloc&) {
-    ESP_LOGE(TAG, "operation=check_firmware result=no_memory");
     return false;
 }
 

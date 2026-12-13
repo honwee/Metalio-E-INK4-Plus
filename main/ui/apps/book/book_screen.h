@@ -15,7 +15,7 @@
 // 进待机停钟，退出待机若仍在正文则恢复。
 // 书籍推送由「传输」处理，阅读进度可在阅读首页手动同步。
 // 导航约定：阅读首页为应用根；短按 vk_home：正文→详情→（书架或首页）→系统首页；
-// 长按 vk_home：交默认策略一键回系统首页（不进百问）；vk_prev 子系统内退一级；
+// 长按 vk_home：交默认策略一键回系统首页（不进Muse）；vk_prev 子系统内退一级；
 // 首页 fallthrough 回系统首页；书架长按 prev/next 翻网格页；
 // 目录/正文长按 prev/next 自按下起每 1s ±10 页；正文音量+=上一页、音量-=下一页（含长按连翻）。
 // 字体 / 行距 / 边距 / 底栏字段 / 下划线偏好由正文悬浮排版卡片写入 NVS；设置卡 vk_prev 在字体多选时先取消批量。
@@ -52,7 +52,7 @@ public:
     static bool OnBootClick();
 
     /**
-     * @brief BOOT 长按：进百问（正文先落盘并释放 session）；盖板 vk_home 长按不进百问
+     * @brief BOOT 长按：进Muse（正文先落盘并释放 session）；盖板 vk_home 长按不进Muse
      * @note 盖板 prev/next 长按：书库/目录/正文自按下起每 1s ±10 页，松手停止
      */
     static bool OnBootLongPress();

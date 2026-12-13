@@ -3,8 +3,8 @@
 
 enum class UiAppId : uint8_t {
     None, // 非内置应用入口
-    Assistant, // 百问
-    Book, // 阅读
+    // 1 原为已移除的百问 AI，数值保持不变
+    Book = 2, // 阅读
     Wallpaper, // 壁纸
     Cloud, // 传输
     Settings, // 设置

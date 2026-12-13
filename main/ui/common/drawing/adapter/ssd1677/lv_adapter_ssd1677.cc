@@ -29,8 +29,6 @@
 #include "ui/common/runtime/display_ui.h"
 #include "sysmgmt/power/standby_presentation.h"
 #include "sysmgmt/power/standby_wallpaper.h"
-#include "business/conversation/conversation_presentation.h"
-#include "business/conversation/activation_polling.h"
 #include "sysmgmt/system_state.h"
 #include "lv_adapter_ssd1677.h"
 #include "assets/lang_config.h"
@@ -54,7 +52,6 @@
 #include "business/wallpaper/wallpaper_active.h"
 #include "config.h"
 #include "sysmgmt/power/policy/power_policy.h"
-#include "ui/common/drawing/a2ui/a2ui_image.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
 #include "ui/common/drawing/display_orient.h"
 #include "ui/common/drawing/font/ui_fonts.h"
@@ -2251,26 +2248,6 @@ LvAdapterSsd1677::~LvAdapterSsd1677() {
     }
 }
 
-void LvAdapterSsd1677::SetEmotion(const char* emotion) {
-    // 非对话页无表情控件，跳过加锁，少打断其它屏局刷。
-    if (!ConversationPresentation::IsActive()) {
-        return;
-    }
-    DisplayLockGuard lock(this);
-    if (!lock) {
-        return;
-    }
-    ConversationPresentation::SetEmotion(emotion);
-}
-
-void LvAdapterSsd1677::SetChatMessage(const char* role, const char* content) {
-    // 只转发；AddMessage 内自行短持锁做 UI。解析/落盘在锁外，避免流式每包堵住翻页。
-    if (!ConversationPresentation::IsActive()) {
-        return;
-    }
-    ConversationPresentation::AddMessage(role, content);
-}
-
 void LvAdapterSsd1677::SetStatusTitlePrefix(const char* prefix) {
     DisplayLockGuard lock(this);
     if (!lock) {
@@ -2775,27 +2752,6 @@ void LvAdapterSsd1677::ApplyStatusTextLocked(const char* status) {
 }
 
 void LvAdapterSsd1677::SetStatus(const char* status) {
-    char activation_status[64];
-    const auto activation_code = ActivationPolling::GetInstance().Code();
-    const bool has_activation = !activation_code.empty();
-    if (has_activation) {
-        std::snprintf(activation_status, sizeof(activation_status), LangString_ACTIVATION_CODE_FMT,
-                      activation_code.c_str());
-        status = activation_status;
-    }
-    const bool is_clock_text =
-        status != nullptr && std::strlen(status) == 5 &&
-        ((status[2] == ':' && status[0] >= '0' && status[0] <= '9' && status[1] >= '0' && status[1] <= '9' &&
-          status[3] >= '0' && status[3] <= '9' && status[4] >= '0' && status[4] <= '9') ||
-         std::strcmp(status, "--:--") == 0);
-    // 百问页：屏蔽待命/聆听/回答，保留连接网络/登录等系统提示（跟 DeviceState）
-    // 连接完成切回 Idle 时，允许立即显示时钟，清掉残留的「连接中」。
-    if (ConversationPresentation::IsActive() && !has_activation && !is_clock_text) {
-        const DeviceState state = SystemState::GetInstance().Device();
-        if (state == kDeviceStateIdle || state == kDeviceStateListening || state == kDeviceStateSpeaking) {
-            return;
-        }
-    }
     DisplayLockGuard lock(this);
     if (!lock) {
         return;
@@ -2853,21 +2809,8 @@ void LvAdapterSsd1677::UpdateStatusBar(bool update_all) {
 
     char time_str[64] = {};
     bool set_time = false;
-    const auto activation_code = ActivationPolling::GetInstance().Code();
-    if (!activation_code.empty()) {
-        std::snprintf(time_str, sizeof(time_str), LangString_ACTIVATION_CODE_FMT, activation_code.c_str());
-        set_time = true;
-    }
-    const bool assistant_page = ConversationPresentation::IsActive();
     const auto device_state = SystemState::GetInstance().Device();
-    // 百问联网/启动中：顶栏保留「连接中…」等，勿用时钟盖住；Idle/聆听/播报仍刷时钟（对话文案已在 SetStatus
-    // 过滤）
-    const bool assistant_net_hint =
-        assistant_page && (device_state == kDeviceStateConnecting || device_state == kDeviceStateStarting ||
-                           device_state == kDeviceStateWifiConfiguring || device_state == kDeviceStateActivating);
-    const bool want_clock =
-        AllowsIdleStatusClock() && activation_code.empty() && !assistant_net_hint &&
-        (assistant_page || (!SystemState::GetInstance().IsVoiceActive() && device_state == kDeviceStateIdle));
+    const bool want_clock = AllowsIdleStatusClock() && device_state == kDeviceStateIdle;
     if (want_clock &&
         (update_all || last_status_update_time_ + std::chrono::seconds(10) < std::chrono::system_clock::now())) {
         time_t now = time(nullptr);
@@ -2901,8 +2844,7 @@ void LvAdapterSsd1677::UpdateStatusBar(bool update_all) {
     // 常态约 10s；WiFi 扫描/连接中每秒刷，配合弱→中→强梯度
     if (update_all || wifi_busy || (++seconds_counter % 10 == 0)) {
         static const std::vector<DeviceState> allowed_states = {
-            kDeviceStateIdle,      kDeviceStateStarting, kDeviceStateWifiConfiguring, kDeviceStateConnecting,
-            kDeviceStateListening, kDeviceStateSpeaking, kDeviceStateActivating,
+            kDeviceStateIdle, kDeviceStateStarting, kDeviceStateWifiConfiguring,
         };
         if (update_all || wifi_busy ||
             std::find(allowed_states.begin(), allowed_states.end(), device_state) != allowed_states.end()) {

@@ -293,8 +293,8 @@ void HomePixel_FillAppsPage() {
     while (lv_obj_get_child_count(s.root) > s_app_child_start) {
         lv_obj_delete(lv_obj_get_child(s.root, s_app_child_start));
     }
-    // 与 kBuiltinSlashApps 前五项顺序一致。
-    const char* icons[] = {"A:ic_px_book.spng", "A:ic_px_wallpaper.spng", "A:ic_px_ai.spng", "A:ic_px_cloud.spng",
+    // 与 kBuiltinSlashApps 前五项顺序一致：Muse（沿用原 AI 像素图标）、阅读、壁纸、传输、设置。
+    const char* icons[] = {"A:ic_px_ai.spng", "A:ic_px_book.spng", "A:ic_px_wallpaper.spng", "A:ic_px_cloud.spng",
                            "A:ic_px_setting.spng"};
     const int icon_count = static_cast<int>(sizeof(icons) / sizeof(icons[0]));
     const int grid_left = X(64), grid_width = X(700);
@@ -316,7 +316,8 @@ void HomePixel_FillAppsPage() {
         lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
         lv_image_set_antialias(icon, false);
         lv_obj_align(icon, LV_ALIGN_CENTER, 0, -Y(6));
-        const char* name = app == 0 ? LangString_HOME_PIXEL_READ : Home_AppLabel(kSlashApps[app]);
+        const char* name = kSlashApps[app].builtin_id == UiAppId::Book ? LangString_HOME_PIXEL_READ
+                                                                       : Home_AppLabel(kSlashApps[app]);
         BlackTab(card, name, true);
     }
 }

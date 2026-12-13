@@ -16,7 +16,6 @@
 #include "boards/common/board/board.h"
 #include "boards/common/storage/sd_log_writer.h"
 #include "ui/apps/settings/settings_common.h"
-#include "ui/apps/settings/settings_log_upload.h"
 #include "ui/common/drawing/display.h"
 #include "ui/common/widgets/screen_common.h"
 
@@ -24,7 +23,6 @@ struct SettingsLogUi {
     lv_obj_t* toggle = nullptr;  // 日志采集开关
     lv_obj_t* count = nullptr;  // 本地日志文件数量
     lv_obj_t* updated = nullptr;  // 最近文件修改时间
-    lv_obj_t* upload_btn = nullptr;     // 上传按钮
     lv_obj_t* clear_btn = nullptr;
 };
 
@@ -96,12 +94,11 @@ static void RefreshOptions() {
         lv_obj_set_state(s_ui.toggle, LV_STATE_CHECKED, enabled);
         lv_obj_set_state(s_ui.toggle, LV_STATE_DISABLED, s_clearing.load());
     }
-    refresh_row(s_ui.upload_btn);
     refresh_row(s_ui.clear_btn);
 }
 
 static void OnOptionClicked(lv_event_t* e) {
-    if (s_clearing.load() || SettingsLogUpload_IsActive()) {
+    if (s_clearing.load()) {
         return;
     }
     const bool enable = lv_obj_has_state(lv_event_get_current_target_obj(e), LV_STATE_CHECKED);
@@ -112,15 +109,8 @@ static void OnOptionClicked(lv_event_t* e) {
     RefreshOptions();
 }
 
-static void OnUploadClicked(lv_event_t* e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED || s_clearing.load()) {
-        return;
-    }
-    SettingsLogUpload_Start();
-}
-
 static void OnClearClicked(lv_event_t* e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED || s_clearing.load() || SettingsLogUpload_IsActive()) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED || s_clearing.load()) {
         return;
     }
     s_clearing.store(true);
@@ -164,7 +154,6 @@ void SettingsLogTab_Build(lv_obj_t* page) {
     s_ui.updated = lv_obj_get_child(updated, 1);
     auto* operation = SettingsCreateSection(page, LangString_SETTINGS_LOG_LOG_ACTIONS);
     auto* actions = SettingsCreateListGroup(operation);
-    s_ui.upload_btn = SettingsCreateListRow(actions, LangString_SETTINGS_LOG_UPLOAD, "", OnUploadClicked);
     s_ui.clear_btn = SettingsCreateListRow(actions, LangString_SETTINGS_LOG_CLEAR, "", OnClearClicked);
 
     RefreshOptions();
@@ -173,6 +162,5 @@ void SettingsLogTab_Build(lv_obj_t* page) {
 void SettingsLogTab_Reset() {
     s_page.Unbind();
     s_metadata.reset();
-    SettingsLogUpload_Teardown();
     s_ui = {};
 }

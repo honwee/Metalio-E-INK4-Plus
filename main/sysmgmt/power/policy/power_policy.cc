@@ -12,7 +12,6 @@
 #include "config.h"
 #include "infra/storage/settings.h"
 #include "power_policy_priv.h"
-#include "business/diagnostics/log_upload.h"
 #include "sysmgmt/power/power_lifecycle.h"
 #include "sysmgmt/power/standby_presentation.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
@@ -217,7 +216,6 @@ static void EnterStandbyUiShowCb(void* /*arg*/) {
     if (!still_idle) {
         return;
     }
-    LogUploadCancel();
     UiStopTransferForStandby();
     StandbyPresentation::Show();
 }
@@ -520,7 +518,6 @@ bool PowerPolicy::HasPendingHardwareWork() const {
 }
 
 void PowerPolicyBeginPowerOffLocked() {
-    LogUploadCancel();
     if (power_policy_shutdown_requested) {
         return;
     }
@@ -826,7 +823,6 @@ void PowerPolicy::OnStandbyOverlayDismissed() {
 }
 
 void PowerPolicy::RequestPowerOff() {
-    LogUploadCancel();
     if (power_policy_mu == nullptr) {
         PowerLifecycleBeginPowerOff();
         return;

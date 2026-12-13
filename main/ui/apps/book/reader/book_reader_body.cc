@@ -296,7 +296,7 @@ lv_obj_t* CreateReaderScreen(const BookInfo& info) {
     SyncFooterClockTimer();
     st.reader.session->SetViewport(st.reader.viewport_w, st.reader.viewport_h);
     ScreenSetIsHome(false);
-    // factory=ResumeReader：进百问压栈后返回依 .pos 续读；短按 HOME 回详情
+    // factory=ResumeReader：进Muse压栈后返回依 .pos 续读；短按 HOME 回详情
     VkKey_AttachScreen(scr, kScreenRead, BookAiLongPressDesc(ResumeReaderScreen));
     StartOpenWorker(st.shelf.selected);
     return scr;

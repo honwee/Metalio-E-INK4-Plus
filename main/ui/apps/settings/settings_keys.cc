@@ -75,8 +75,6 @@ static const SettingsKeyActionText kActions[] = {
      &LangString_SETTINGS_KEYS_HELP_HOLD_TO_SPEAK_ON_AN_AI_PAGE_RELEASE_TO_FINISH},
     {BindingAction::ReaderSettings, &LangString_BOOK_READING_SETTINGS,
      &LangString_SETTINGS_KEYS_HELP_SHOW_OR_HIDE_SETTINGS_WHILE_READING_A_BOOK},
-    {BindingAction::Interrupt, &LangString_SETTINGS_KEYS_STOP_SPEAKING,
-     &LangString_SETTINGS_KEYS_HELP_STOP_ASSISTANT_SPEECH_AND_RETURN_TO_IDLE},
     {BindingAction::RejectCall, &LangString_SETTINGS_KEYS_REJECT_CALL,
      &LangString_SETTINGS_KEYS_HELP_REJECT_CALL}
 };

@@ -30,7 +30,7 @@ bool ReaderWorkersBusy();
 /** @brief 阅读相关 worker 占线时打一条，便于串口对照「点了继续阅读却无 StartOpenWorker」 */
 void WarnReaderWorkersBusy(const char* where);
 
-/** @brief 与进百问同源：open_token 失效 worker 回调；opening 时 deferred_cleanup，避免 UAF/泄漏 */
+/** @brief 与进Muse同源：open_token 失效 worker 回调；opening 时 deferred_cleanup，避免 UAF/泄漏 */
 void ReleaseReaderSessionForLeave();
 
 /** @brief 导航真正执行前清理当前活动阅读屏；须在 LVGL 任务调用。 */
@@ -39,8 +39,8 @@ void ReleaseReaderForSystemHome();
 /** @brief 从目录/设置等返回已有正文屏 */
 lv_obj_t* ResumeReaderScreen();
 
-/** @brief 从正文请求打开百问 */
-void RequestOpenAssistantFromReader();
+/** @brief 从正文请求打开Muse */
+void RequestOpenMuseFromReader();
 
 /** @brief 打开壁纸应用，并在退出后恢复当前书籍的阅读设置。 */
 void OpenReadingWallpaper();
@@ -81,8 +81,8 @@ void AttachReadBodyInput(lv_obj_t* obj);
 /** @brief 异步退回系统首页 */
 void GoHomeFromBookAsync(void* user_data);
 
-/** @brief 异步打开百问（LVGL 任务） */
-void OpenAssistantFromReaderAsync(void* user_data);
+/** @brief 异步打开Muse（LVGL 任务） */
+void OpenMuseFromReaderAsync(void* user_data);
 
 /** @brief 作废列表/目录封面补全；须在清槽/离页前调用。 */
 void CancelListCoverFill();

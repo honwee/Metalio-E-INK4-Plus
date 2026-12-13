@@ -19,9 +19,7 @@
 #include <freertos/idf_additions.h>
 #include <freertos/stream_buffer.h>
 #include <freertos/task.h>
-#include <opus.h>
 #include "app_audio_mp3.h"
-#include "app_audio_ogg.h"
 #include "app_audio_player.h"
 #include "app_audio_wav.h"
 #include "boards/common/audio/audio_codec.h"
@@ -41,7 +39,8 @@ static constexpr size_t kAudioStackBytes = 64 * 1024;
 static constexpr size_t kShortAudioCacheBytes = 256 * 1024;
 // 应用解码与 PCM 输出同级，屏幕扫描供数保留更高优先级。
 static constexpr UBaseType_t kAudioPriority = configMAX_PRIORITIES - 2;
-static constexpr size_t kPcmBlockSamples = kAudioRate * kOpusFrameDurationMs / 1000;
+static constexpr uint32_t kPcmBlockMs = 60; // 每次写入硬件的 PCM 块时长
+static constexpr size_t kPcmBlockSamples = kAudioRate * kPcmBlockMs / 1000;
 static constexpr size_t kPcmBlockBytes = kPcmBlockSamples * sizeof(int16_t);
 static_assert(kPcmBlockSamples % AUDIO_CODEC_DMA_FRAME_NUM == 0);
 
@@ -50,7 +49,7 @@ struct AppAudioPlayer {
     uint32_t source = XZ_APP_AUDIO_SD; // 音频来源
     uint32_t offset = 0; // 资源区域起始字节
     uint32_t length = 0; // 资源区域长度
-    uint32_t format = XZ_APP_AUDIO_OGG_OPUS; // 音频编码格式
+    uint32_t format = XZ_APP_AUDIO_MP3; // 音频编码格式
     bool loop = false; // 循环播放
     uint32_t loop_gap_ms = 0; // 本地 MP3 两次播放之间补静音的时长
     bool skip_idle_check = false; // 仅由应用显式启用，不跳过实际音频资源检查
@@ -297,7 +296,7 @@ private:
             if (filled < kPcmBlockSamples && !(finishing_.load() && xStreamBufferIsEmpty(queue_))) continue;
             if (!filled) {
                 // write 返回只表示已交给 DMA；等待尾块实际播出后再报告结束。
-                if (last_write && esp_timer_get_time() - last_write < 2 * kOpusFrameDurationMs * 1000) continue;
+                if (last_write && esp_timer_get_time() - last_write < 2 * kPcmBlockMs * 1000) continue;
                 drained_.store(true);
                 break;
             }
@@ -577,98 +576,7 @@ static void AppAudioRun(const std::shared_ptr<AppAudioPlayer>& player) {
         AppAudioRunMp3(*player, file, output);
         return;
     }
-    AppAudioOggReader reader;
-    int result = reader.Open(AppAudioSource::Read, &file, file.length, 0, file.Streaming());
-    if (result != XZ_APP_OK) {
-        AppAudioFailure(*player, "ogg_header", result);
-        return;
-    }
-    int opus_error = OPUS_OK;
-    std::unique_ptr<OpusDecoder, decltype(&opus_decoder_destroy)> decoder(
-        opus_decoder_create(kAudioRate, 1, &opus_error), opus_decoder_destroy);
-    if (!decoder || opus_error != OPUS_OK) {
-        AppAudioFailure(*player, "decoder_create", XZ_APP_ERR_MEMORY);
-        return;
-    }
-    if (opus_decoder_ctl(decoder.get(), OPUS_SET_GAIN(reader.Gain())) != OPUS_OK) {
-        AppAudioFailure(*player, "decoder_gain", XZ_APP_ERR_UNSUPPORTED);
-        return;
-    }
-    uint64_t duration = reader.Duration48k();
-    {
-        std::lock_guard<std::mutex> lock(player->mutex);
-        player->status.duration_ms = duration / 48;
-    }
-    std::vector<int16_t> pcm(kAudioRate * 120 / 1000);
-    uint64_t decoded_48k = 0;
-    uint64_t played_samples = 0;
-    ESP_LOGI(kAudioTag, "operation=play result=started source=%u loop=%d", player->source, player->loop);
-    while (!player->cancelled.load()) {
-        if (!AppAudioPrepareOutput(*player, file, output)) break;
-        result = reader.Next();
-        if (file.Streaming() && reader.Duration48k()) {
-            duration = reader.Duration48k();
-            std::lock_guard<std::mutex> lock(player->mutex);
-            player->status.duration_ms = duration / 48;
-        }
-        if (result == 1) {
-            if (decoded_48k < reader.PreSkip() + duration ||
-                reader.FinalGranule() != reader.PreSkip() + duration) {
-                AppAudioFailure(*player, "ogg_duration", XZ_APP_ERR_INVALID);
-                break;
-            }
-            if (!file.EndStream()) {
-                AppAudioFailure(*player, "ogg_end", XZ_APP_ERR_INVALID);
-                break;
-            }
-            {
-                std::lock_guard<std::mutex> lock(player->mutex);
-                ++player->status.loops;
-                player->status.position_ms = player->status.duration_ms;
-            }
-            if (!player->loop) {
-                if (AppAudioDrainOutput(*player, file, output)) AppAudioState(*player, XZ_APP_AUDIO_ENDED);
-                break;
-            }
-            result = reader.Open(AppAudioSource::Read, &file, file.length, duration);
-            if (result != XZ_APP_OK || opus_decoder_ctl(decoder.get(), OPUS_RESET_STATE) != OPUS_OK ||
-                opus_decoder_ctl(decoder.get(), OPUS_SET_GAIN(reader.Gain())) != OPUS_OK) {
-                AppAudioFailure(*player, "loop_restart", result == XZ_APP_OK ? XZ_APP_ERR_IO : result);
-                break;
-            }
-            decoded_48k = played_samples = 0;
-            continue;
-        }
-        if (result != XZ_APP_OK) {
-            AppAudioFailure(*player, "ogg_packet", result);
-            break;
-        }
-        pcm.resize(kAudioRate * 120 / 1000);
-        const auto& packet = reader.Packet();
-        const int samples = opus_decode(decoder.get(), packet.data(), packet.size(), pcm.data(), pcm.size(), 0);
-        if (samples <= 0) {
-            AppAudioFailure(*player, "opus_decode", XZ_APP_ERR_INVALID);
-            break;
-        }
-        const uint64_t begin = decoded_48k;
-        decoded_48k += uint64_t(samples) * 3;
-        const uint64_t keep_begin = std::max<uint64_t>(begin, reader.PreSkip());
-        const uint64_t keep_end = duration ? std::min<uint64_t>(decoded_48k, reader.PreSkip() + duration) : decoded_48k;
-        if (keep_end <= keep_begin) continue;
-        const size_t skip = static_cast<size_t>((keep_begin - begin) / 3);
-        const size_t keep = static_cast<size_t>((keep_end - begin) / 3) - skip;
-        if (!keep) continue;
-        std::memmove(pcm.data(), pcm.data() + skip, keep * sizeof(int16_t));
-        pcm.resize(keep);
-        if (!AppAudioWritePcm(*player, file, output, pcm)) break;
-        played_samples += keep;
-        {
-            std::lock_guard<std::mutex> lock(player->mutex);
-            player->status.position_ms = played_samples * 1000 / kAudioRate;
-        }
-        AppAudioState(*player, XZ_APP_AUDIO_PLAYING);
-    }
-    ESP_LOGI(kAudioTag, "operation=play result=finished");
+    AppAudioFailure(*player, "format", XZ_APP_ERR_UNSUPPORTED);
 }
 
 static void AppAudioTask(void* context) {
@@ -696,7 +604,7 @@ int AppAudioGetCaps(xz_app_audio_caps_t* result) {
     auto* codec = Board::GetInstance().GetAudioCodec();
     if (!codec || codec->output_sample_rate() != kAudioRate || codec->output_channels() != 1)
         return XZ_APP_ERR_UNSUPPORTED;
-    const xz_app_audio_caps_t caps {sizeof(caps), XZ_APP_AUDIO_OGG_OPUS | XZ_APP_AUDIO_WAV_PCM | XZ_APP_AUDIO_MP3,
+    const xz_app_audio_caps_t caps {sizeof(caps), XZ_APP_AUDIO_WAV_PCM | XZ_APP_AUDIO_MP3,
         XZ_APP_AUDIO_SD, kAudioRate, 1};
     return AppAudioCopy(result, result->struct_size, &caps, sizeof(caps));
 }
@@ -713,8 +621,7 @@ int AppAudioPlay(std::shared_ptr<AppAudioPlayer>& player, const xz_app_audio_con
     caps.struct_size = sizeof(caps);
     const int available = AppAudioGetCaps(&caps);
     if (available != XZ_APP_OK) return available;
-    if (config->format != XZ_APP_AUDIO_OGG_OPUS && config->format != XZ_APP_AUDIO_WAV_PCM &&
-        config->format != XZ_APP_AUDIO_MP3) return XZ_APP_ERR_UNSUPPORTED;
+    if (config->format != XZ_APP_AUDIO_WAV_PCM && config->format != XZ_APP_AUDIO_MP3) return XZ_APP_ERR_UNSUPPORTED;
     if (config->source != XZ_APP_AUDIO_SD) return XZ_APP_ERR_INVALID;
     if (loop_gap_ms && (!config->loop || config->format != XZ_APP_AUDIO_MP3)) return XZ_APP_ERR_INVALID;
     auto next = AppAudioCreate();

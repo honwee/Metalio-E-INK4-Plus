@@ -26,14 +26,12 @@
 #include "business/cloud/cloud_resource_service.h"
 #include "business/cloud/cloud_download_queue.h"
 #include "ui/common/drawing/rendering/home_icon_source.h"
-#include "business/yunxin_binding/yunxin_binding.h"
 #include "wifi_station.h"
 #include "assets/lang_network.h"
 #include "boards/common/board/board.h"
 #include "boards/common/board/dual_network_board.h"
 #include "business/transfer/ap_transfer.h"
 #include "business/transfer/transfer_session.h"
-#include "ui/common/widgets/binding_panel.h"
 #include "ui/common/widgets/ui_qrcode.h"
 #include "ui/apps/settings/network/network_screen.h"
 #include "ui/apps/cloud/usb/cloud_usb_panel.h"
@@ -124,7 +122,6 @@ struct CloudPageState {
         lv_obj_t* filter_lbls[kFilterTabCount] = {};
         lv_obj_t* header_row = nullptr;
         lv_obj_t* list_frame = nullptr;
-        lv_obj_t* binding_panel = nullptr;  // App 推送内容区的扫码绑定面板
         lv_obj_t* section_title = nullptr;
         lv_obj_t* status_lbl = nullptr;
         lv_obj_t* wifi_panel = nullptr;  // WIFI 列表、密码与连接信息共用内容区
@@ -778,7 +775,7 @@ static void ShowStorageErrorDialog() {
 
 static void ScheduleCloudFetch() {
     auto& state = s_cloud;
-    if (!ScreenAlive() || state.data.mode != kCloudModeApp || YunxinBinding::NeedsBinding() || state.request) {
+    if (!ScreenAlive() || state.data.mode != kCloudModeApp || state.request) {
         return;
     }
     if (CloudResourcesBusy()) {
@@ -953,13 +950,8 @@ static int CloudSyncRowHeight() {
         kSyncBtnH, ScreenTextHeight(UiFont()) + kSyncUnderlinePadBottom + kSyncUnderlineH + kSyncDividerW + UiSy(8));
 }
 
-static bool ShowBindingPanel();
-
 static void ScheduleUserCloudSync() {
     auto& st = s_cloud;
-    if (ShowBindingPanel()) {
-        return;
-    }
     if (Board::GetInstance().IsWifiConfigMode()) {
         st.data.error = LangString_CLOUD_NEED_WIFI_CFG;
         RenderListPage();
@@ -991,33 +983,6 @@ static void ShowAppBody(bool on) {
     ShowObj(st.chrome.list_body, on);
     ShowObj(st.chrome.footer, on);
     ShowObj(st.chrome.page_lbl, on);
-}
-
-static bool ShowBindingPanel() {
-    auto& st = s_cloud;
-    if (st.data.mode != kCloudModeApp || !YunxinBinding::NeedsBinding()) {
-        return false;
-    }
-    ShowAppBody(false);
-    ShowObj(st.chrome.radio_status_lbl, false);
-    if (!st.chrome.binding_panel) {
-        st.chrome.binding_panel = YunxinBindingCreatePanel(st.chrome.list_frame, []() {
-            auto& st = s_cloud;
-            st.chrome.binding_panel = nullptr;
-            if (!ScreenAlive() || st.data.mode != kCloudModeApp) {
-                return;
-            }
-            ShowAppBody(true);
-            ScheduleUserCloudSync();
-        });
-        if (!st.chrome.binding_panel) {
-            if (!YunxinBinding::NeedsBinding()) {
-                return false;
-            }
-            ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
-        }
-    }
-    return true;
 }
 
 static void FitApPanel() {
@@ -1145,9 +1110,6 @@ static void PollCloudTransferSession() {
         return;
     }
     SetRadioStatus(nullptr);
-    if (ShowBindingPanel()) {
-        return;
-    }
     ShowAppBody(true);
     if (!st.data.fetch_done && !st.data.loading && !st.data.waiting_net) {
         ScheduleUserCloudSync();
@@ -1203,10 +1165,6 @@ static void EnterCloudMode(int mode) {
     if (prev == kCloudModeUsb && mode != kCloudModeUsb) {
         LeaveUsbMode();
     }
-    if (st.chrome.binding_panel) {
-        lv_obj_delete(st.chrome.binding_panel);
-        st.chrome.binding_panel = nullptr;
-    }
     st.data.mode = mode;
     ShowAppBody(false);
     ShowObj(st.chrome.ap_panel, false);
@@ -1235,7 +1193,6 @@ static void EnterCloudMode(int mode) {
         return;
     }
     SetRadioStatus(LangString_CLOUD_CONNECTING_NET);
-    ShowBindingPanel();
     KickRadio(mode);
 }
 
@@ -1817,7 +1774,6 @@ static void Cloud_OnScreenDeleted(lv_event_t* e) {
     st.chrome.status_lbl = nullptr;
     st.chrome.header_row = nullptr;
     st.chrome.list_frame = nullptr;
-    st.chrome.binding_panel = nullptr;
     st.chrome.wifi_panel = nullptr;
     st.chrome.ap_panel = nullptr;
     st.chrome.ap_ssid_lbl = nullptr;
@@ -1864,7 +1820,6 @@ lv_obj_t* CloudScreen::Create() {
     st.chrome.status_lbl = nullptr;
     st.chrome.header_row = nullptr;
     st.chrome.list_frame = nullptr;
-    st.chrome.binding_panel = nullptr;
     st.chrome.wifi_panel = nullptr;
     st.chrome.ap_panel = nullptr;
     st.chrome.ap_ssid_lbl = nullptr;

@@ -62,7 +62,6 @@
       "includes": {
         "sysmgmt/application.cc": [
           "ui/application_ui.h",
-          "ui/common/drawing/a2ui/a2ui_img_cache.h",
           "ui/common/drawing/display.h",
           "ui/common/drawing/font/fontpack_lvgl.h",
           "ui/common/drawing/font/ui_fonts.h",
@@ -91,9 +90,6 @@
     "common_application": {
       "reason": "既有显示或输入适配中的应用协作；保留行为，禁止扩大引用范围。",
       "includes": {
-        "ui/common/drawing/rendering/system_notice.cc": [
-          "ui/apps/assistant/assistant_screen.h"
-        ],
         "ui/common/runtime/input/boot_key_handler.cc": [
           "ui/apps/cloud/cloud_screen.h"
         ]

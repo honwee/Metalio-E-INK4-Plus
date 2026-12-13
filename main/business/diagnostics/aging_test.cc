@@ -14,7 +14,7 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include "aging_test.h"
-#include "assets/factory_test_assets.h"
+#include <cmath>
 #include "assets/lang_config.h"
 #include "boards/common/audio/bluetooth/bluetooth_audio.h"
 #include "boards/common/haptics/vibration.h"
@@ -273,6 +273,24 @@ static void InitializeAudio(uint32_t generation) {
     }
 }
 
+// 老化喇叭测试音：三声 1 kHz 短鸣（原内置 OGG/Opus 音效随 Opus 解码器一并移除）。
+static std::vector<int16_t> AgingTestTone() {
+    constexpr int kRate = 16000;
+    constexpr int kBeepMs = 300;
+    constexpr int kGapMs = 200;
+    std::vector<int16_t> pcm;
+    pcm.reserve(kRate * (3 * kBeepMs + 2 * kGapMs) / 1000);
+    for (int beep = 0; beep < 3; ++beep) {
+        for (int i = 0; i < kRate * kBeepMs / 1000; ++i) {
+            pcm.push_back(static_cast<int16_t>(12000 * std::sin(2.0 * M_PI * 1000.0 * i / kRate)));
+        }
+        if (beep < 2) {
+            pcm.insert(pcm.end(), kRate * kGapMs / 1000, 0);
+        }
+    }
+    return pcm;
+}
+
 static void PlayAudioCycle(uint32_t generation, int side) {
     if (!Running(generation)) {
         return;
@@ -288,7 +306,7 @@ static void PlayAudioCycle(uint32_t generation, int side) {
             }
             return;
         }
-        audio.PlaySound(FactoryTestAssets_OGG_FACTORY_TEST_AUDIO);
+        audio.PlayPcm(AgingTestTone(), 16000);
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             if (s_generation.load() != generation || s_phase != AgingTestPhase::Running) {

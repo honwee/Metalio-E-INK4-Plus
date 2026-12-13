@@ -42,14 +42,16 @@ static constexpr BindingMask kDefaultRejectCall = Bit(BindingAction::RejectCall)
 static constexpr BindingMask kDefaultRejectCall = 0;
 #endif
 static constexpr KeyBindingConfig kDefaults{
-    {{Bit(BindingAction::ReaderSettings) | Bit(BindingAction::Interrupt),
-      Bit(BindingAction::OpenAi) | Bit(BindingAction::Record)},
+    {{Bit(BindingAction::OpenAi), Bit(BindingAction::OpenAi) | Bit(BindingAction::Record)},
      {Bit(BindingAction::Standby) | Bit(BindingAction::Wake) | kDefaultRejectCall, Bit(BindingAction::Shutdown)},
      {Bit(BindingAction::VolumeUp), Bit(BindingAction::VolumeMax)},
      {Bit(BindingAction::VolumeDown), Bit(BindingAction::VolumeMin)},
      {Bit(BindingAction::Back) | Bit(BindingAction::Previous), 0},
      {Bit(BindingAction::Next), 0},
      {Bit(BindingAction::Back), Bit(BindingAction::Home)}}};
+// 版本 1（百问 AI 时期）的 BOOT 短按默认值，迁移时用来识别「用户没改过」。
+static constexpr BindingMask kLegacyBootShort = Bit(BindingAction::ReaderSettings) | Bit(BindingAction::Interrupt);
+static constexpr int kConfigVersion = 2;
 static std::atomic<BindingMask> s_values[kKeyCount][2];
 static std::atomic<bool> s_gestures_enabled{true};
 static std::atomic<bool> s_reject_keeps_awake{true};
@@ -196,7 +198,7 @@ static BindingSaveResult Save(const KeyBindingConfig &config) {
         return BindingSaveResult::IoError;
     }
     std::unique_ptr<cJSON, decltype(&cJSON_Delete)> json(cJSON_CreateObject(), cJSON_Delete);
-    if (!json || !cJSON_AddNumberToObject(json.get(), "version", 1) ||
+    if (!json || !cJSON_AddNumberToObject(json.get(), "version", kConfigVersion) ||
         !cJSON_AddBoolToObject(json.get(), "gestures_enabled", config.gestures_enabled) ||
         !cJSON_AddBoolToObject(json.get(), "reject_keeps_awake", config.reject_keeps_awake)) {
         ESP_LOGE(TAG, "operation=save stage=root result=no_memory");
@@ -416,7 +418,9 @@ bool KeyBindingsPollStorage() {
                                                          cJSON_Delete);
     KeyBindingConfig config{};
     const auto *version = cJSON_GetObjectItemCaseSensitive(json.get(), "version");
-    bool valid = cJSON_IsObject(json.get()) && cJSON_IsNumber(version) && version->valuedouble == 1;
+    bool valid = cJSON_IsObject(json.get()) && cJSON_IsNumber(version) &&
+                 (version->valuedouble == 1 || version->valuedouble == kConfigVersion);
+    const bool legacy = valid && version->valuedouble == 1;
     const auto *gestures = cJSON_GetObjectItemCaseSensitive(json.get(), "gestures_enabled");
     if (gestures) {
         valid &= cJSON_IsBool(gestures);
@@ -460,16 +464,28 @@ bool KeyBindingsPollStorage() {
             }
         }
     }
+    if (valid) {
+        // 「打断播报」已停用：旧配置里的该动作直接丢弃。
+        for (auto& press : config.values) {
+            if (legacy && &press == &config.values[static_cast<unsigned>(BindingKey::Boot)] &&
+                press[0] == kLegacyBootShort) {
+                // 版本 1 的 BOOT 短按仍是出厂值：换成新的默认值（打开 Muse）。用户改过的绑定原样保留。
+                press[0] = kDefaults.values[static_cast<unsigned>(BindingKey::Boot)][0];
+            }
+            press[0] &= ~Bit(BindingAction::Interrupt);
+            press[1] &= ~Bit(BindingAction::Interrupt);
+        }
+    }
     if (!valid || !Validate(config)) {
         ESP_LOGE(TAG, "operation=load stage=validate result=invalid; defaults used, file retained");
         Publish(kDefaults);
         return true;
     }
-    if (recovered && Save(config) != BindingSaveResult::Saved) {
-        ESP_LOGW(TAG, "operation=load stage=recover_backup result=not_committed");
+    if ((recovered || legacy) && Save(config) != BindingSaveResult::Saved) {
+        ESP_LOGW(TAG, "operation=load stage=%s result=not_committed", legacy ? "migrate" : "recover_backup");
     }
     Publish(config);
-    ESP_LOGI(TAG, "operation=load result=ok version=1");
+    ESP_LOGI(TAG, "operation=load result=ok version=%d migrated=%d", kConfigVersion, legacy);
     return true;
 }
 

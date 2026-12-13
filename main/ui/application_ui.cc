@@ -4,7 +4,6 @@
 #include "config.h"
 #include "assets/lang_config.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
-#include "ui/apps/assistant/assistant_screen.h"
 #include "ui/apps/cloud/cloud_screen.h"
 #include "ui/apps/settings/settings_screen.h"
 #include "ui/application_ui.h"
@@ -18,7 +17,6 @@
 #include "business/reader/book_tap_zones.h"
 #include "business/wallpaper/wallpaper_active.h"
 #include "ui/common/drawing/font/ui_fonts.h"
-#include "business/conversation/conversation_presentation.h"
 #include "ui/apps/settings/settings_test/settings_test_screens.h"
 #include "boards/common/board/board.h"
 #include "ui/common/runtime/screen_common_nav.h"
@@ -33,6 +31,7 @@
 #include "ui/apps/wallpaper/wallpaper_screen.h"
 #include "ui/home/home_screen.h"
 #include "ui/common/runtime/haptic_feedback.h"
+#include "ui/common/runtime/input/binding_dispatch.h"
 #include "ui/common/runtime/input/input_dispatch.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 #include "sysmgmt/power/standby_presentation.h"
@@ -49,7 +48,7 @@ struct UiApplicationEntry {
 };
 
 static const UiApplicationEntry kApplications[] = {
-    {UiAppId::Assistant, "A:ic_app_home_teacher.spng", nullptr, AssistantScreen::Create},
+    {UiAppId::Muse, "A:ic_app_home_muse.spng", &LangString_HOME_APP_MUSE, MuseScreen::Create},
     {UiAppId::Book, "A:ic_app_home_book.spng", &LangString_HOME_APP_BOOK, BookScreen::Create},
     {UiAppId::Wallpaper, "A:ic_app_home_wallpaper.spng", &LangString_HOME_APP_WALLPAPER, WallpaperScreen::Create},
     {UiAppId::Cloud, "A:ic_app_home_cloud.spng", &LangString_HOME_APP_CLOUD, CloudScreen::Create},
@@ -57,7 +56,6 @@ static const UiApplicationEntry kApplications[] = {
     #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     {UiAppId::Phone, "A:ic_app_home_phone.spng", &LangString_HOME_APP_PHONE, PhoneScreen::Create},
     #endif
-    {UiAppId::Muse, "A:ic_app_home_muse.spng", &LangString_HOME_APP_MUSE, MuseScreen::Create},
 };
 static bool s_cellular_hardware = false; // 首次建屏传入的硬件能力，运行期不变
 static lv_obj_t* s_pending_origin = nullptr; // 请求来源，仅用于比较，不解引用
@@ -87,8 +85,7 @@ UiAppInfo UiGetAppInfo(UiAppId id) {
     if (entry == nullptr) {
         return {};
     }
-    const char* name = id == UiAppId::Assistant ? AssistantScreen::DisplayName(true) : *entry->name;
-    return {entry->icon_path, name};
+    return {entry->icon_path, *entry->name};
 }
 
 bool UiOpenApp(UiAppId id) {
@@ -144,10 +141,6 @@ static lv_obj_t* CreateStartupPage(bool touch_ready, bool defer_restore, bool ce
     return HomeScreen::Create();
 }
 
-static bool IsPageWaveVisible() {
-    return ConversationPresentation::IsPttWaveVisible();
-}
-
 static void PrepareApplicationNavigation() {
     MuseScreen::PrepareLeave();
     ReleaseReaderForSystemHome();
@@ -175,13 +168,20 @@ static void OnIncomingCall() {
 
 void UiInitializeApplications() {
     BookInstallMissingFontHint();
-    DisplayUiConfigure({CreateStartupPage, BookScreen::PreparePowerOff, IsPageWaveVisible});
+    DisplayUiConfigure({CreateStartupPage, BookScreen::PreparePowerOff, nullptr});
     ScreenConfigureNavigation({HomeScreen::Create, PrepareApplicationNavigation, StandbyPresentation::IsActive,
                                OpenNetworkSettings, PollApplicationNavigation});
 #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     PhoneCallSetIncomingListener(OnIncomingCall);
 #endif
     MuseScreen::InstallNotifications();
+    // AI 键（默认 BOOT）：任何页面打开 Muse；在 Muse 页面时把按下/抬起交给页面（按住说话的预留入口）
+    BindingDispatchConfigureAi({MuseScreen::IsActive,
+                                [] {
+                                    HapticPulseIfEnabled();
+                                    UiOpenApp(UiAppId::Muse);
+                                },
+                                MuseScreen::OnTalkKey});
     DevBridgeInit();
 }
 

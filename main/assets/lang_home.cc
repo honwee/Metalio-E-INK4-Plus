@@ -34,12 +34,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
       "Touchscreen not detected. Power off and check the connection.")                                                                                                                     \
     X(STORE_CONFIRM, "确认", "Confirm")                                                                                                                                                    \
     X(STORE_BUSY, "正在处理，请稍候…", "Working. Please wait…")                                                                                                                            \
-    X(YUNXIN_BINDING_OPEN_AI, "请前往网易AI扫码绑定设备", "Open NetEase AI and scan the code to link your device.")                                                                        \
-    X(YUNXIN_BINDING_CHECKING, "正在检查设备绑定，请稍候…", "Checking device link. Please wait...")                                                                                        \
-    X(YUNXIN_BINDING_SCAN, "请使用小程序扫码绑定设备\n完成绑定后即可使用此功能",                                                                                                           \
-      "Scan with the mini program to link your device.\nThis feature is available once linking is complete.")                                                                              \
-    X(YUNXIN_BINDING_RETRY, "暂时无法确认设备绑定，正在重试\n请保持网络连接",                                                                                                              \
-      "Unable to confirm the device link. Retrying...\nKeep your device connected to Wi-Fi.")                                                                                              \
     X(BOOK_FONT_DECREASE, "减小字号", "Smaller text")                                                                                                                                      \
     X(BOOK_FONT_INCREASE, "增加字号", "Larger text")                                                                                                                                       \
     X(BOOK_TURN_INTERVAL, "间隔", "Interval")                                                                                                                                              \
@@ -76,17 +70,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(BOOK_INDENT_TWO, "2字", "2 chars")                                                                                                                                                   \
     X(BOOK_INDENT_THREE, "3字", "3 chars")                                                                                                                                                 \
     X(SETTINGS_TEST_FRONTLIGHT_START, "点击开启", "Tap to turn on")                                                                                                                        \
-    X(DEVICE_ACTIVATE_FIRST, "请先前往CloudZao app绑定设备", "Please link your device in the CloudZao app first")                                                                          \
     X(STORAGE_IO_ERROR, "SD 卡读写异常，请检查后重试", "SD card read/write error. Check it and retry.")                                                                                                                       \
-    X(AUDIO_SERVICE_NOT_READY, "音频服务尚未就绪，请稍后重试", "Audio service is not ready. Try again shortly.")                                                                           \
-    X(AUDIO_CALLBACK_UNAVAILABLE, "录音回调不可用，请重新进入应用", "Recording is unavailable. Reopen the app.")                                                                           \
-    X(AUDIO_RECORDING_BUSY, "上一轮录音尚未结束，请稍后重试",                                                                                                                              \
-      "The previous recording is still finishing. Try again shortly.")                                                                                                                     \
-    X(AUDIO_MIC_BUSY, "麦克风正被其他功能使用，请结束后重试",                                                                                                                              \
-      "The microphone is in use. Stop the other recording and retry.")                                                                                                                     \
-    X(AUDIO_RECORDING_MEMORY, "录音内存不足，请稍后重试", "Not enough memory to record. Try again shortly.")                                                                               \
-    X(AUDIO_PROCESSOR_FAILED, "录音处理器初始化失败，请重新进入应用",                                                                                                                      \
-      "Recording initialization failed. Reopen the app.")                                                                                                                                  \
     X(TTF_SIZE_FAILED_FMT, "无法设置字号 %d", "Cannot set font size %d")                                                                                                                   \
     X(TTF_SD_IO_FAILED, "存储卡读写失败，请检查存储卡", "SD card read/write failed. Check the card.")                                                                                      \
     X(TTF_NO_GLYPHS_FMT, "字号 %d 无可用字形", "No glyphs available at size %d")                                                                                                           \
@@ -100,23 +84,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(TTF_CANCELLED, "转换已取消", "Conversion cancelled")                                                                                                                                 \
     X(TTF_GLYPH_MEMORY, "字形缓存内存不足，请减小字号", "Not enough memory for glyphs. Reduce the font size.")                                                                             \
     X(TTF_CANCELLED_OR_NO_SD, "转换已取消或 SD 卡不可用", "Conversion cancelled or SD card unavailable")                                                                                   \
-    X(ASSISTANT_PHOTO_FAILED, "无法拍照，请检查摄像头后重试", "Cannot capture. Check the camera and retry.")                                                                               \
-    X(ASSISTANT_PHOTO_BUSY, "拍照、录音或上传正在进行，请稍后重试",                                                                                                                        \
-      "Capture, recording or upload in progress. Retry shortly.")                                                                                                                          \
-    X(ASSISTANT_PHOTO_CLOSE, "请先关闭图片预览", "Close the image preview first.")                                                                                                         \
-    X(ASSISTANT_PHOTO_UPLOADING, "正在上传图片…", "Uploading image…")                                                                                                                      \
-    X(ASSISTANT_PHOTO_ANALYSIS_FAILED, "图片分析失败，照片已保留，请重试",                                                                                                                 \
-      "Image analysis failed. Photo kept. Retry.")                                                                                                                                         \
-    X(ASSISTANT_PHOTO_DISABLED, "识图服务未开启，照片已保留", "Image service is disabled. Photo kept.")                                                                                    \
-    X(ASSISTANT_PHOTO_SENT, "图片提问已发送", "Image question sent.")                                                                                                                      \
-    X(ASSISTANT_PHOTO_QUESTION_FAILED, "提问未发送，照片已保留，请重试", "Question not sent. Photo kept. Retry.")                                                                          \
-    X(ASSISTANT_PHOTO_HISTORY_FAILED, "图片已上传，未能加入聊天记录，请重试",                                                                                                              \
-      "Image uploaded but not added to chat. Retry.")                                                                                                                                      \
-    X(ASSISTANT_PHOTO_UPLOAD_FAILED, "图片上传失败，照片已保留，请重试", "Upload failed. Photo kept. Retry.")                                                                              \
-    X(ASSISTANT_RELEASE_SEND, "松开发送", "Release to send")                                                                                                                               \
-    X(ASSISTANT_SEND, "发送", "Send")                                                                                                                                                      \
-    X(ASSISTANT_USER_PREFIX, "用户：", "User: ")                                                                                                                                           \
-    X(ASSISTANT_CONNECTING_HOLD, "正在连接语音服务，请继续按住", "Connecting to voice service. Keep holding.")                                                                             \
     X(BOOK_IMPORT_TTF, "导入 TTF", "Import TTF")                                                                                                                                           \
     X(BOOK_ORIENT_AUTO, "自动", "Auto")                                                                                                                                                    \
     X(BOOK_ORIENT_TITLE, "阅读方向", "Orientation")                                                                                                                                        \
@@ -292,19 +259,13 @@ static bool s_language_writer = false;            // 同时只运行一个语言
       "Dither comparison: black and white pixels simulate gray levels.")                                                                                                                   \
     X(SETTINGS_DISPLAY_RETEST_HINT, "可重复点击测试；NEXT 重测，PREV 返回。",                                                                                                              \
       "Tap to repeat. NEXT retests; PREV goes back.")                                                                                                                                      \
-    X(AUDIO_MODULE_INIT_FAILED, "音频模块初始化失败，请检查模块连接后重启设备",                                                                                                            \
-      "Audio module initialization failed. Check the connection and restart the device.")                                                                                                  \
-    X(AUDIO_MODULE_NOT_READY, "音频模块尚未就绪，请稍后重试", "Audio module is not ready. Try again shortly.")                                                                             \
-    X(AUDIO_SERVICE_START_FAILED, "音频服务启动失败，请稍后重试", "Audio service failed to start. Try again shortly.")                                                                     \
     X(BOOK_BOOKMARK_LAYOUT_BUSY, "正文正在编排，请稍后添加书签", "Laying out text. Add the bookmark shortly.")                                                                             \
     X(BOOK_BOOKMARK_ADD_MEMORY, "内存不足，无法添加书签", "Not enough memory to add a bookmark")                                                                                           \
     X(BOOK_BOOKMARK_LOCATE_FAILED, "无法定位书签，请检查书籍是否发生变化",                                                                                                                 \
       "Cannot locate bookmark. Check whether the book has changed.")                                                                                                                       \
-    X(ASSISTANT_AI_PREFIX, "AI：", "AI: ")                                                                                                                                                 \
     X(BOOK_BOOKMARK_IMAGE_SUFFIX, "（图片或章节页）", " (Image or chapter page)")                                                                                                          \
     X(BOOK_BOOKMARK_IMAGE, "图片或章节页", "Image or chapter page")                                                                                                                        \
     X(WIFI_DISABLED_RETRY, "Wi-Fi 已关闭，请打开 Wi-Fi 后重试", "Wi-Fi is off. Turn it on and try again.")                                                                                 \
-    X(AUDIO_INIT_FAILED, "音频初始化失败", "Audio initialization failed")                                                                                                                  \
     X(SETTINGS_TEST_CAMERA_DETECTED, "已检测到", "Detected")                                                                                                                               \
     X(SETTINGS_TEST_CAMERA_NOT_DETECTED, "未检测到", "Not detected")                                                                                                                       \
     X(SETTINGS_TEST_CAMERA_SHOT, "拍照", "Capture")                                                                                                                                        \
@@ -381,17 +342,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_LOG_CLEARING, "正在清理…", "Clearing…")                                                                                                                                     \
     X(SETTINGS_LOG_CLEAR_OK, "日志已清除", "Logs cleared")                                                                                                                                 \
     X(SETTINGS_LOG_CLEAR_FAIL, "清理失败，请检查SD卡或稍后重试", "Clear failed. Check SD card or try again.")                                                                              \
-    X(SETTINGS_LOG_UPLOAD, "上传日志", "Upload logs")                                                                                                                                      \
-    X(SETTINGS_LOG_CONNECTING_NET, "正在连接网络", "Connecting to network")                                                                                                                \
-    X(SETTINGS_LOG_UPLOAD_COUNT_FMT, "已完成 %u，待上传 %u", "Completed %u, remaining %u")                                                                                                 \
-    X(SETTINGS_LOG_UPLOADING, "正在上传日志", "Uploading logs")                                                                                                                            \
-    X(SETTINGS_LOG_UPLOAD_OK, "日志上传成功", "Logs uploaded")                                                                                                                             \
-    X(SETTINGS_LOG_UPLOAD_FAIL, "日志上传失败，请重试", "Upload failed. Please retry")                                                                                                     \
-    X(SETTINGS_LOG_UPLOAD_NO_FILE, "没有可上传的日志", "No logs to upload")                                                                                                                \
-    X(SETTINGS_LOG_CANCELLING, "正在取消，请稍候", "Cancelling, please wait")                                                                                                              \
-    X(SETTINGS_LOG_PREPARING, "正在准备日志", "Preparing logs")                                                                                                                            \
-    X(SETTINGS_LOG_SD_UNAVAILABLE, "SD卡不可用，请关闭虚拟U盘后重试", "SD unavailable. Disable USB disk and retry")                                                                        \
-    X(SETTINGS_LOG_NO_MEMORY, "内存不足，请稍后重试", "Not enough memory. Please retry later")                                                                                             \
     X(HOME_APP_BOOK, "阅读", "Books")                                                                                                                                                      \
     X(HOME_APP_WALLPAPER, "壁纸", "Walls")                                                                                                                                                 \
     X(HOME_APP_CLOUD, "传输", "Transfer")                                                                                                                                                  \
@@ -595,7 +545,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_SCREEN_REFRESH_FAST_HINT, "保留灰阶，响应更快；可能加重残影。",                                                                                                             \
       "Faster response with grayscale retained; may increase ghosting.")                                                                                                                   \
     X(SETTINGS_TAB_FRONTLIGHT, "前光", "Frontlight")                                                                                                                                           \
-    X(SETTINGS_TAB_CONVERSATION, "对话", "Chat")                                                                                                                                           \
     X(SETTINGS_TAB_BLUETOOTH, "蓝牙", "Bluetooth")                                                                                                                                         \
     X(SETTINGS_PAGER_CONNECT, "连接", "Connect")                                                                                                                                           \
     X(SETTINGS_PAGER_SAVE, "保存", "Save")                                                                                                                                                 \
@@ -668,17 +617,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_POWER_3_HOURS, "3 小时", "3 hours") \
     X(SETTINGS_POWER_24_HOURS, "24 小时", "24 hours") \
     X(SETTINGS_POWER_OFF_HINT, "待机累计达到时长后自动关机", "Powers off after the total time in standby") \
-    X(SETTINGS_CONV_TITLE, "语音播报", "Voice playback")                                                                                                                                   \
-    X(SETTINGS_CONV_PARSE_FAIL, "响应解析失败", "Response parse failed")                                                                                                                   \
-    X(SETTINGS_CONV_REQUEST_FAIL, "请求失败", "Request failed")                                                                                                                            \
-    X(SETTINGS_CONV_MISSING_ENABLED, "缺少 enabled", "Missing enabled")                                                                                                                    \
     X(COMMON_NO_NETWORK, "无网络", "No network")                                                                                                                                    \
-    X(SETTINGS_CONV_CONN_FAIL, "创建连接失败", "Connection failed")                                                                                                                        \
-    X(SETTINGS_CONV_NET_NOT_READY, "网络未就绪", "Network not ready")                                                                                                                      \
-    X(SETTINGS_CONV_ENABLING, "正在开启…", "Enabling…")                                                                                                                                    \
-    X(SETTINGS_CONV_DISABLING, "正在关闭…", "Disabling…")                                                                                                                                  \
-    X(SETTINGS_CONV_BUSY, "忙，请稍候", "Busy, please wait")                                                                                                                               \
-    X(SETTINGS_CONV_CONNECTING, "连接网络…", "Connecting…")                                                                                                                                \
     X(SETTINGS_STORAGE_PC_BUSY, "内存卡：电脑使用中", "SD: in use by PC")                                                                                                                  \
     X(SETTINGS_STORAGE_INSERTED, "内存卡：已插入，正在检测容量...", "SD: inserted, checking capacity...")                                                                                                                         \
     X(SETTINGS_STORAGE_MISSING, "内存卡：未检测到", "SD: not detected")                                                                                                                    \
@@ -872,27 +811,15 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_TEST_AGING_SAVE_FAILED, "老化状态保存失败，正在重试", "Cannot save aging state. Retrying.")                                                                                 \
     X(SETTINGS_TEST_AGING_RUNNING, "老化测试中（震动循环）", "Aging in progress")                                                                                                          \
     X(STANDBY, "待命", "Standby")                                                                                                                                                          \
-    X(CONNECTING, "连接中...", "Connecting...")                                                                                                                                            \
-    X(LISTENING, "聆听中...", "Listening...")                                                                                                                                              \
-    X(SPEAKING, "回答中...", "Speaking...")                                                                                                                                                \
-    X(PLEASE_WAIT, "请稍候...", "Please wait...")                                                                                                                                          \
-    X(LOADING_PROTOCOL, "登录服务...", "Logging in...")                                                                                                                                    \
-    X(VOICE_STARTING_NET, "正在联网启动，完成后自动开始", "Connecting; will start automatically")                                                                                          \
-    X(SERVER_NOT_CONNECTED, "无法连接服务，请稍后再试", "Unable to connect to service")                                                                                                    \
     X(WIFI_CONFIG_MODE, "配网模式", "Wi-Fi Setup")                                                                                                                                         \
-    X(NEED_WIFI_CFG, "请先完成配网", "Set up Wi-Fi first")                                                                                                                                 \
     X(VERSION, "版本 ", "Ver ")                                                                                                                                                            \
     X(ERROR, "错误", "Error")                                                                                                                                                              \
     X(CHECKING_NEW_VERSION, "检查新版本...", "Checking for new version...")                                                                                                                \
-    X(ACTIVATION, "激活设备", "Activation")                                                                                                                                                \
-    X(ACTIVATION_CODE_FMT, "验证码:%s", "Code:%s")                                                                                                                                         \
     X(OTA_UPGRADE, "OTA 升级", "OTA Upgrade")                                                                                                                                              \
     X(UPGRADING, "正在升级系统...", "System is upgrading...")                                                                                                                              \
     X(UPGRADE_FAILED, "升级失败", "Upgrade failed")                                                                                                                                        \
     X(OTA_SUCCESS_REBOOT, "升级成功，即将重启", "Upgrade OK, rebooting")                                                                                                                   \
     X(OTA_MANUAL, "手动升级", "Manual upgrade")                                                                                                                                            \
-    X(SERVER_ERROR, "服务错误", "Server error")                                                                                                                                            \
-    X(SERVER_TIMEOUT, "服务超时", "Server timeout")                                                                                                                                        \
     X(OTA_TITLE, "系统升级", "System upgrade")                                                                                                                                             \
     X(OTA_CUR_VER_FMT, "当前版本: %s", "Current: %s")                                                                                                                                      \
     X(OTA_NEW_VER_FMT, "新版本: %s", "New: %s")                                                                                                                                            \
@@ -1202,10 +1129,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(WALLPAPER_SHUTDOWN_ON, "已设为关机", "Power-off selected")                                                                                                                           \
     X(WALLPAPER_STANDBY_ON, "已设为待机", "Standby selected") \
     X(SETTINGS_DEVICE_INFORMATION, "设备信息", "Device information") \
-    X(SETTINGS_CONVERSATION_SPEECH_SETTINGS, "语音设置", "Speech settings") \
-    X(SETTINGS_CONVERSATION_CLOUD_SERVICE, "云服务", "Cloud service") \
-    X(SETTINGS_CONVERSATION_BAIWEN_AI, "百问AI", "Baiwen AI") \
-    X(SETTINGS_CONVERSATION_NETEASE_AI, "网易AI", "NetEase AI") \
     X(SETTINGS_FONT_DEFAULT_FONT, "默认字体", "Default font") \
     X(SETTINGS_FONT_LOAD_FORMAT, "字体格式无效或不支持，请选择其他字体", "Invalid or unsupported font. Choose another font.") \
     X(SETTINGS_FONT_THE_WORLD_IS_FULL_OF_STORIES_MAKE_TIME_FOR_A_LITTLE_READING_01234, "山川湖海，万物有声。\n阅读，让每一刻更从容。\n0123456789  ABCDEFG\n设置 · 首页 · 返回", "The world is full of stories.\nMake time for a little reading.\n0123456789  ABCDEFG\nSettings · Home · Back") \
@@ -1324,13 +1247,11 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_KEYS_HELP_POWER_OFF_TURN_ON_WITH_THE_POWER_KEY, "关闭设备；再次开机使用电源键。", "Power off; turn on with the power key.") \
     X(SETTINGS_KEYS_HELP_GO_TO_THE_PREVIOUS_PAGE_HOLD_TO_REPEAT, "查看上一页，按住可连续翻页。", "Go to the previous page; hold to repeat.") \
     X(SETTINGS_KEYS_HELP_GO_TO_THE_NEXT_PAGE_HOLD_TO_REPEAT, "查看下一页，按住可连续翻页。", "Go to the next page; hold to repeat.") \
-    X(SETTINGS_KEYS_OPEN_AI_APP, "快捷进入AI应用", "Open AI app") \
-    X(SETTINGS_KEYS_HELP_OPEN_AI_FROM_HOME_OR_READING, "从首页或阅读页打开 AI 应用。", "Open AI from Home or reading.") \
-    X(SETTINGS_KEYS_HOLD_TO_RECORD, "按住录音", "Hold to record") \
-    X(SETTINGS_KEYS_HELP_HOLD_TO_SPEAK_ON_AN_AI_PAGE_RELEASE_TO_FINISH, "在 AI 页面按住说话，松开结束。", "Hold to speak on an AI page; release to finish.") \
+    X(SETTINGS_KEYS_OPEN_AI_APP, "打开 Muse", "Open Muse") \
+    X(SETTINGS_KEYS_HELP_OPEN_AI_FROM_HOME_OR_READING, "在任何页面打开 Muse。", "Open Muse from any page.") \
+    X(SETTINGS_KEYS_HOLD_TO_RECORD, "按住说话", "Hold to talk") \
+    X(SETTINGS_KEYS_HELP_HOLD_TO_SPEAK_ON_AN_AI_PAGE_RELEASE_TO_FINISH, "在 Muse 页面按住说话，松开结束。", "Hold to talk on the Muse page; release to finish.") \
     X(SETTINGS_KEYS_HELP_SHOW_OR_HIDE_SETTINGS_WHILE_READING_A_BOOK, "在正文中展开或收起阅读设置。", "Show or hide settings while reading a book.") \
-    X(SETTINGS_KEYS_STOP_SPEAKING, "打断播报", "Stop speaking") \
-    X(SETTINGS_KEYS_HELP_STOP_ASSISTANT_SPEECH_AND_RETURN_TO_IDLE, "停止助手当前播报，回到待命。", "Stop assistant speech and return to idle.") \
     X(SETTINGS_KEY_BOOT_KEY, "BOOT键", "BOOT key") \
     X(SETTINGS_KEY_POWER_KEY, "电源键", "Power key") \
     X(SETTINGS_KEY_VOLUME_UP_KEY, "音量加键", "Volume up key") \
@@ -1338,19 +1259,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_KEY_BOTTOM_PREVIOUS_KEY, "底部上页键", "Bottom previous key") \
     X(SETTINGS_KEY_BOTTOM_NEXT_KEY, "底部下页键", "Bottom next key") \
     X(SETTINGS_KEY_HOME_KEY, "Home键", "Home key") \
-    X(ASSISTANT_TO_DO_LIST, "记录待办", "To-do list") \
-    X(ASSISTANT_ORGANIZE_IMPORTANT_THINGS_INTO_TASKS, "帮我把重要的事项整理成待办", "Organize important things into tasks") \
-    X(ASSISTANT_TRAVEL_ASSISTANT, "旅游助手", "Travel assistant") \
-    X(ASSISTANT_PLAN_FOOD_WEATHER_AND_TRANSPORT, "攻略、美食、天气、交通，一键规划", "Plan food, weather and transport") \
-    X(ASSISTANT_EXPLORE_THE_WORLD, "探索世界", "Explore the world") \
-    X(ASSISTANT_ASK_QUESTIONS_AND_DISCOVER_MORE, "解答各种疑问，探索未知", "Ask questions and discover more") \
-    X(ASSISTANT_LET_S_CHAT, "陪伴聊天", "Let's chat") \
-    X(ASSISTANT_RELAX_SHARE_FEELINGS_AND_PASS_THE_TIME, "放松交流、分享心情、打发时间", "Relax, share feelings and pass the time") \
-    X(ASSISTANT_NE_AI, "网易AI", "NE AI") \
-    X(ASSISTANT_BW_AI, "百问AI", "BW AI") \
-    X(ASSISTANT_HOLD_TO_TALK, "长\n按\n对\n话", "Hold\nto talk") \
-    X(ASSISTANT_HELLO_I_M_YOUR_AI_ASSISTANT, "你好，\n我是你的智能助手", "Hello,\nI'm your AI assistant") \
-    X(ASSISTANT_HOW_CAN_I_HELP_YOU, "有什么可以帮你？", "How can I help you?") \
     X(COMMON_WIFI, "Wi-Fi", "Wi-Fi") \
     X(COMMON_CELLULAR_4G, "4G", "4G") \
     X(COMMON_VCOM, "VCOM", "VCOM")
@@ -1361,24 +1269,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SD_UPLOAD_CONVERSION_HINT_NO_LINK_EN, "\xEF\xBB\xBF" "Before uploading books and fonts, convert them with the appropriate tools, then copy them into the corresponding SD folders. This can greatly improve book open efficiency and reading experience.\r\n") \
     X(SD_UPLOAD_CONVERSION_HINT_ZH, "\xEF\xBB\xBF" "书籍和字体在上传前建议经过此网站 %s 的工具转换后再上传到SD对应目录中，可大幅提升书籍打开效率和阅读体验。\r\n") \
     X(SD_UPLOAD_CONVERSION_HINT_NO_LINK_ZH, "\xEF\xBB\xBF" "书籍和字体在上传前建议经过转换工具处理后再上传到SD对应目录中，可大幅提升书籍打开效率和阅读体验。\r\n") \
-    X(VISION_PHOTO_UPLOAD_FAILED, "Photo upload failed / 照片上传失败，请重试") \
-    X(VISION_SERVICE_NOT_CONFIGURED, "Vision service is not configured / 未配置视觉服务") \
-    X(VISION_CAMERA_CAPTURE_UNAVAILABLE_RETRY, "Camera capture unavailable: retry / 无法拍摄，请重试") \
-    X(VISION_NETWORK_IS_UNAVAILABLE, "Network is unavailable / 网络不可用，请重试") \
-    X(VISION_CANNOT_CONNECT_TO_VISION_SERVICE, "Cannot connect to vision service / 无法连接视觉服务") \
-    X(VISION_HTTP_ERROR, "Vision service HTTP error / 视觉服务 HTTP 错误: ") \
-    X(VISION_RESPONSE_TOO_LARGE, "Vision response is too large / 视觉识别结果过长") \
-    X(VISION_RESPONSE_FAILED, "Vision response failed / 未能获取视觉识别结果，请重试") \
-    X(VISION_REQUEST_FAILED, "Vision request failed / 视觉请求失败，请重试") \
-    X(MCP_TOOL_GET_DEVICE_STATUS, "Get the current device status, including audio, screen, battery and network.\n查询当前设备状态，包括音频、屏幕、电池和网络。") \
-    X(MCP_TOOL_SET_SPEAKER_VOLUME, "Set speaker volume. Query device status first if the current volume is unknown.\n设置扬声器音量；当前音量未知时先查询设备状态。") \
-    X(MCP_TOOL_SET_SCREEN_BRIGHTNESS, "Set screen brightness.\n设置屏幕亮度。") \
-    X(MCP_TOOL_TAKE_PHOTO, "Take a photo and explain it when asked to see or identify something.\n拍照并识别画面，适用于查看或辨认眼前事物。") \
-    X(MCP_TOOL_GET_SYSTEM_INFORMATION, "Get system information.\n获取系统信息。") \
-    X(MCP_TOOL_REBOOT_THE_SYSTEM, "Reboot the system.\n重启设备。") \
-    X(MCP_TOOL_DOWNLOAD_AND_INSTALL_FIRMWARE_THEN_REBOOT, "Download and install firmware, then reboot.\n下载并安装固件，完成后重启。") \
-    X(MCP_ERROR_INVALID_TOOL_ARGUMENTS, "工具参数无效，请检查请求。Invalid tool arguments.") \
-    X(MCP_ERROR_TOOL_EXECUTION_FAILED_PLEASE_RETRY, "工具执行失败，请重试。Tool execution failed. Please retry.")
 
 // X(name, zh, en)
 #define LANG_WEB_STRING_LIST(X) \

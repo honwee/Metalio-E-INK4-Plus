@@ -11,9 +11,6 @@ void Home_OnAppNameDraw(lv_event_t* e);
 /** @brief 盖板键短按翻应用页 */
 bool Home_OnVkKey(const char* key);
 
-/** @brief BOOT 长按快捷进百问 */
-bool Home_OnBootLongPress();
-
 /** @brief 按方向循环切换一页应用，单页时返回 false */
 bool HomePageRepeatStep(int page_delta);
 

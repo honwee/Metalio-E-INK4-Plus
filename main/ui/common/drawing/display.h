@@ -33,12 +33,6 @@ public:
     /** @brief 显示临时通知，duration_ms 指定显示时长。 */
     virtual void ShowNotification(const std::string& notification, int duration_ms = 3000);
 
-    /** @brief 设置情绪显示，具体显示方式由后端实现。 */
-    virtual void SetEmotion(const char* emotion);
-
-    /** @brief 向显示后端传递会话消息。 */
-    virtual void SetChatMessage(const char* role, const char* content);
-
     /** @brief 更新状态栏；update_all 请求重读完整状态。 */
     virtual void UpdateStatusBar(bool update_all = false);
 

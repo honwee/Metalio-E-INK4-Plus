@@ -8,7 +8,6 @@
 #include <freertos/task.h>
 #include "sdkconfig.h"
 #include "sysmgmt/tasks/task_executor.h"
-#include "business/conversation/conversation_presentation.h"
 #include "ui/home/pixel/home_pixel.h"
 #include "assets/lang_config.h"
 #include "ui/home/home_apps_slash.h"
@@ -45,12 +44,13 @@ void Home_OnAppNameDraw(lv_event_t* e) {
     lv_draw_label(lv_event_get_layer(e), &dsc, &area);
 }
 
+// Muse 排第一；像素主题按这个顺序给前五项配像素图标（见 HomePixel_FillAppsPage）。
 static constexpr UiAppId kBuiltinApps[] = {
-    UiAppId::Assistant, UiAppId::Book, UiAppId::Wallpaper, UiAppId::Cloud, UiAppId::Settings,
+    UiAppId::Muse, UiAppId::Book, UiAppId::Wallpaper, UiAppId::Cloud, UiAppId::Settings,
 };
 
 static constexpr UiAppId kBuiltinSlashApps[] = {
-    UiAppId::Book, UiAppId::Wallpaper, UiAppId::Assistant, UiAppId::Cloud, UiAppId::Settings,
+    UiAppId::Muse, UiAppId::Book, UiAppId::Wallpaper, UiAppId::Cloud, UiAppId::Settings,
 };
 
 static AppEntry BuiltinApp(UiAppId id) {
@@ -110,9 +110,6 @@ static void Home_BuildApps() {
         kSlashApps.push_back(BuiltinApp(UiAppId::Phone));
     }
     #endif
-    // Muse 排在最后：像素主题按下标写死前五个图标，追加的应用用自己的图标
-    kApps.push_back(BuiltinApp(UiAppId::Muse));
-    kSlashApps.push_back(BuiltinApp(UiAppId::Muse));
     kTotalApps = static_cast<int>(kApps.size());
     kSlashAppCount = static_cast<int>(kSlashApps.size());
 }
@@ -301,13 +298,6 @@ bool Home_OnVkKeyLongPress(const char* key) {
         return Home_OnVkKey(key);
     }
     return VkPageRepeatTryStart(key, HomePageRepeatStep);
-}
-
-// BOOT 长按快捷进百问（仍按住则 hold-through 聆听）；短按进待机改走电源键
-bool Home_OnBootLongPress() {
-    ESP_LOGI(TAG, "boot long -> assistant (hold-through PTT if still pressed)");
-    ConversationPresentation::RequestOpen();
-    return true;
 }
 
 void Home_OnHomeDeleted(lv_event_t* e) {
@@ -513,7 +503,7 @@ lv_obj_t* HomeScreen::Create() {
         lv_obj_add_event_cb(scr, Home_OnHomeDeleted, LV_EVENT_DELETE, nullptr);
         ScreenSetIsHome(true);
         VkKey_AttachScreen(scr, kScreenId,
-                           VkKeyScreenDesc{HomeScreen::Create, Home_OnVkKey, nullptr, Home_OnBootLongPress, nullptr, nullptr,
+                           VkKeyScreenDesc{HomeScreen::Create, Home_OnVkKey, nullptr, nullptr, nullptr, nullptr,
                                            Home_OnVkKeyLongPress, nullptr, Home_OnPageKey});
         return scr;
     }
@@ -546,7 +536,7 @@ lv_obj_t* HomeScreen::Create() {
         lv_obj_add_event_cb(scr, Home_OnHomeDeleted, LV_EVENT_DELETE, nullptr);
         ScreenSetIsHome(true);
         VkKey_AttachScreen(scr, kScreenId,
-                           VkKeyScreenDesc{HomeScreen::Create, Home_OnVkKey, nullptr, Home_OnBootLongPress, nullptr, nullptr,
+                           VkKeyScreenDesc{HomeScreen::Create, Home_OnVkKey, nullptr, nullptr, nullptr, nullptr,
                                            Home_OnVkKeyLongPress, nullptr, Home_OnPageKey});
         return scr;
     }
@@ -578,7 +568,7 @@ lv_obj_t* HomeScreen::Create() {
     lv_obj_add_event_cb(scr, Home_OnHomeDeleted, LV_EVENT_DELETE, nullptr);
     ScreenSetIsHome(true);
     VkKey_AttachScreen(scr, kScreenId,
-                       VkKeyScreenDesc{HomeScreen::Create, Home_OnVkKey, nullptr, Home_OnBootLongPress, nullptr, nullptr,
+                       VkKeyScreenDesc{HomeScreen::Create, Home_OnVkKey, nullptr, nullptr, nullptr, nullptr,
                                        Home_OnVkKeyLongPress, nullptr, Home_OnPageKey});
     return scr;
 }

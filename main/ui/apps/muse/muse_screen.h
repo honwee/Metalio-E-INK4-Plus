@@ -16,6 +16,12 @@ class MuseScreen {
      */
     static void PrepareLeave();
 
+    /**
+     * @brief 「按住说话」键（默认 BOOT 长按绑定）在 Muse 页面前台时的按下/抬起，成对交付，仅在 UI 线程调用。
+     *        目前是空实现：留给 Muse 对话（录音 → 16kHz PCM16 WAV 上传）接管。
+     */
+    static void OnTalkKey(bool pressed);
+
     /** @brief 界面装配时调用一次：登记紧急推送在其他页面上的顶部提示。 */
     static void InstallNotifications();
 };

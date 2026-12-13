@@ -22,20 +22,14 @@ public:
     /** @brief 获取固件检查与升级用例的唯一所有者 */
     static FirmwareUpdate& GetInstance();
 
-    /** @brief 在启动时绑定升级前的会话收尾入口 */
+    /** @brief 在启动时绑定升级前的收尾入口（返回是否需要失败后恢复）与恢复入口（可为空） */
     void Initialize(bool (*prepare_update)(), void (*resume_conversation)());
 
     /** @brief 确认当前运行镜像，须在平台存储初始化后调用 */
     void PrepareBoot();
 
-    /** @brief 处理版本检查；占用、暂停或待机时保留重试责任 */
-    bool CheckVersion();
-
     /** @brief 在网络工作线程查询版本；结果回调在该线程调用，页面需自行转交 UI 线程 */
     bool RequestVersionCheck(std::function<bool()> still_needed, std::function<void(FirmwareCheckResult)> completed);
-
-    /** @brief 查询本次启动的版本检查是否已处理 */
-    bool VersionChecked() const;
 
     /** @brief 查询升级是否已接纳或正在执行 */
     bool IsBusy() const {
@@ -62,5 +56,4 @@ private:
     bool restore_conversation_ = false;         // 仅升级执行任务访问
     std::atomic<bool> busy_{false};             // 包含已入队但尚未开始的升级
     std::atomic<bool> checking_{false};         // 查询的排队和执行占用，与镜像写入独立
-    std::atomic<bool> version_checked_{false};  // 有界检查已处理，取消不置位
 };

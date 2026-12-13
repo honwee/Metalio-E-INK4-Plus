@@ -2,7 +2,6 @@
 
 // 蓝牙复位与音频初始化文案，独立于本地生成的 lang_config.h。
 
-extern const char* LangString_AUDIO_INIT_FAILED;
 extern const char* LangString_BT_PWR_RESETTING;
 extern const char* LangString_BT_PWR_RESET_RECONNECT;
 extern const char* LangString_BT_PWR_RESET_FAILED;

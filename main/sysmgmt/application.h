@@ -30,8 +30,7 @@ private:
     esp_timer_handle_t clock_timer_handle_ = nullptr;
     TaskHandle_t dispatcher_ = nullptr;
     std::atomic<bool> started_{false};                 // 保证启动装配只执行一次
-    std::atomic<int> clock_ticks_{0};                  // 整机节拍，不随对话状态重置
-    std::atomic<bool> activation_work_queued_{false};  // 跨域刷新协调任务在途
+    std::atomic<int> clock_ticks_{0};                  // 整机节拍
     std::atomic<bool> status_work_queued_{false};      // 界面状态刷新合并
     std::atomic<bool> storage_retry_queued_{false};    // Wi-Fi 存储重试合并
 };

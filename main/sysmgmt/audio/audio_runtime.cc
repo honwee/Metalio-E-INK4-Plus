@@ -7,16 +7,11 @@
 #include "sysmgmt/tasks/task_executor.h"
 
 static constexpr const char* TAG = "AudioRuntime";
-static constexpr uint32_t kNetworkClients = static_cast<uint32_t>(AudioClient::Assistant);
+static constexpr uint32_t kNetworkClients = static_cast<uint32_t>(AudioClient::Muse);
 
 AudioRuntime& AudioRuntime::GetInstance() {
     static AudioRuntime instance;
     return instance;
-}
-
-void AudioRuntime::Configure(AudioServiceCallbacks callbacks) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    service_.SetCallbacks(callbacks);
 }
 
 bool AudioRuntime::Acquire(AudioClient client, std::function<bool()> still_needed) {
@@ -209,7 +204,7 @@ void AudioRuntime::StopIfRunning(bool force) {
         }
         return;
     }
-    service_.EnableVoiceCapture(false);
+    service_.StopCapture();
     service_.Stop();
     running_.store(false, std::memory_order_release);
     TaskExecutor::SetRetained(TaskDomain::Audio, false);

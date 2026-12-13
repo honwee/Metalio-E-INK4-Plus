@@ -51,7 +51,7 @@ static_assert([] {
 enum class PowerNeed : uint8_t {
     PhoneCall = 0,      // 蜂窝通话：满功率 + PA
     BtAudio,            // BT 通话/音频：满功率 + PA
-    AudioSession,       // 百问云端通道：待命 NetActive；播报靠 DeviceState 开 PA
+    AudioSession,       // 前台语音通道（原百问；暂无持有者，留给 Muse 对话）：待命 NetActive
     LocalMic,           // 本地录音/实时翻译采麦：硬占网，不驱动 PA
     OtaDownload,        // OTA/短时 HTTP/云同步：硬占网；持有期间不计无操作进待机
     UiKeepNet,          // 页面及热点保网满频；本页不参与 PA_en

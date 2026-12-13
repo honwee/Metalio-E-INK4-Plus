@@ -16,8 +16,6 @@
  * | .../fonts | 阅读 .ef 及扩展字库 .fontpack |
  * | .../fonts_ime/zh-CN | 中文输入法词库及许可 |
  * | .../fonts_ttf | 系统与阅读 .ttf/.otf（支持直接加载或转换为 .ef） |
- * | .../temp/bwchat/images | A2UI 图片会话缓存（开机清空） |
- * | .../temp/bwchat/messages | 百问AI 本机会话 JSON（开机清空；无卡不写） |
  * | .../settings/muse_sdk_token.txt | Muse SDK token（用户放入，一行） |
  * | .../settings/muse_dev.txt | 可选：Muse 开发配置（两行：api_url、noise_host） |
  * | .../muse/inbox.json | Muse 推送收件箱（最近 30 条） |
@@ -134,15 +132,12 @@ static inline size_t SdUtf8PrefixLength(const char* text, size_t max_bytes) {
 #define SD_PATH_PINYIN_DICT SD_PATH_IME_ZH_CN "/pinyin-dictionary.bin"  // 中文拼音词库
 #define SD_PATH_FONT_EXT SD_PATH_FONTS "/extended-fonts.fontpack"  // UI 与阅读缺字拓展字库
 #define SD_PATH_FONT_SRC SD_APP_ROOT "/fonts_ttf"                  // 系统与阅读 TTF/OTF 源字体
-#define SD_PATH_A2UI_CACHE SD_PATH_BWCHAT_TEMP "/images"           // A2UI 图片缓存
-#define SD_PATH_CHAT_LOG SD_PATH_BWCHAT_TEMP "/messages"           // 百问会话 JSON
 #define SD_PATH_WALLPAPER SD_APP_ROOT "/wallpaper"                 // 壁纸库
 #define SD_PATH_TEMP SD_APP_ROOT "/temp"                           // 临时工作文件根目录
 #define SD_PATH_BOOK_STATE SD_PATH_SETTINGS "/books"               // 进度、时长与书签
 #define SD_PATH_BOOK_TEMP SD_PATH_TEMP "/books"                    // 阅读应用缓存
 #define SD_PATH_BOOK_WORK SD_PATH_BOOK_TEMP "/work"                // 阅读会话工作文件
 #define SD_PATH_BOOK_CACHE SD_PATH_BOOK_TEMP "/cache"              // 可重建的封面和索引
-#define SD_PATH_BWCHAT_TEMP SD_PATH_TEMP "/bwchat"                 // 百问 AI 会话缓存
 #define SD_PATH_WALLPAPER_APP_TEMP SD_PATH_TEMP "/wallpaper"       // 壁纸应用缓存
 #define SD_PATH_WALLPAPER_TEMP SD_PATH_WALLPAPER_APP_TEMP "/work"  // 图片解码系数后备文件
 #define SD_PATH_WALLPAPER_META SD_PATH_WALLPAPER_APP_TEMP "/meta"  // 壁纸名称元数据

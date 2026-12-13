@@ -4,8 +4,6 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <lvgl.h>
-#include "business/conversation/conversation_presentation.h"
-#include "ui/apps/assistant/assistant_screen.h"
 #include "ui/common/widgets/screen_frontlight.h"
 #include "ui/apps/standby/standby_screen.h"
 #include "ui/apps/standby/standby_classic.h"
@@ -169,8 +167,7 @@ lv_obj_t* StandbyScreen::Create() {
     MountVariant(scr, false);
     lv_obj_add_event_cb(scr, OnScreenUnloaded, LV_EVENT_SCREEN_UNLOADED, nullptr);
     VkKey_AttachScreen(scr, kScreenId,
-                       VkKeyScreenDesc{StandbyScreen::Create, StandbyOnVkKey, StandbyPresentation::HandleBootClick,
-                                       StandbyPresentation::HandleBootLongPress});
+                       VkKeyScreenDesc{StandbyScreen::Create, StandbyOnVkKey});
     return scr;
 }
 
@@ -283,8 +280,8 @@ bool StandbyPresentation::IsResuming() {
     return PowerLifecycleIsStandbyResuming();
 }
 
-void StandbyPresentation::RequestWake(bool assistant) {
-    s_wake_request.store(assistant ? 2 : 1, std::memory_order_release);
+void StandbyPresentation::RequestWake() {
+    s_wake_request.store(1, std::memory_order_release);
 }
 
 bool StandbyPresentation::HasWakeRequest() {
@@ -292,11 +289,8 @@ bool StandbyPresentation::HasWakeRequest() {
 }
 
 void StandbyPresentation::FinishWake() {
-    const unsigned request = s_wake_request.exchange(0);
+    s_wake_request.store(0);
     Dismiss();
-    if (request == 2) {
-        ConversationPresentation::RequestOpen();
-    }
 }
 
 bool StandbyPresentation::IsPaintReady() {
@@ -388,19 +382,3 @@ void StandbyPresentation::ExitEpdSleep() {
     }
 }
 
-bool StandbyPresentation::HandleBootClick() {
-    if (!PowerLifecycleIsStandby()) {
-        return false;
-    }
-    ESP_LOGI(TAG, "boot short -> ignore (stay standby)");
-    return true;
-}
-
-bool StandbyPresentation::HandleBootLongPress() {
-    if (!PowerLifecycleIsStandby()) {
-        return false;
-    }
-    ESP_LOGI(TAG, "boot long -> dismiss + assistant (hold-through)");
-    RequestWake(true);
-    return true;
-}

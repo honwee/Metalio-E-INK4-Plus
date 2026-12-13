@@ -10,7 +10,6 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <lvgl.h>
-#include "business/conversation/conversation_presentation.h"
 #include "sysmgmt/tasks/task_executor.h"
 #include "ui/apps/book/book_nav.h"
 #include "infra/diagnostics/firmware_memory.h"
@@ -21,7 +20,7 @@
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
 #include "ui/common/drawing/display_orient.h"
 #include "ui/common/runtime/haptic_feedback.h"
-#include "ui/apps/assistant/assistant_screen.h"
+#include "ui/application_ui.h"
 #include "ui/apps/book/book_font_runtime.h"
 #include "ui/apps/book/cover/book_cover_workers.h"
 #include "ui/apps/book/book_geom.h"
@@ -560,9 +559,9 @@ lv_obj_t* ResumeReaderScreen() {
     return CreateReaderScreen(st.shelf.books[static_cast<size_t>(st.shelf.selected)]);
 }
 
-void RequestOpenAssistantFromReader() {
-    if (!ScreenLvAsyncUrgent(OpenAssistantFromReaderAsync)) {
-        ESP_LOGW(TAG, "assistant navigation queue full");
+void RequestOpenMuseFromReader() {
+    if (!ScreenLvAsyncUrgent(OpenMuseFromReaderAsync)) {
+        ESP_LOGW(TAG, "muse navigation queue full");
     }
 }
 
@@ -640,14 +639,10 @@ void GoHomeFromBookAsync(void* /*user_data*/) {
     ScreenRequestHome();
 }
 
-void OpenAssistantFromReaderAsync(void* /*user_data*/) {
-    if (ConversationPresentation::IsActive()) {
-        ESP_LOGI(TAG, "assistant from reader: already active");
-        return;
-    }
+void OpenMuseFromReaderAsync(void* /*user_data*/) {
     HapticPulseIfEnabled();
-    ESP_LOGI(TAG, "assistant from reader -> ScreenNavigateTo (resume via .pos)");
-    ScreenNavigateTo(AssistantScreen::Create);
+    ESP_LOGI(TAG, "muse from reader -> UiOpenApp (resume via .pos)");
+    UiOpenApp(UiAppId::Muse);
 }
 
 void CancelListCoverFill() {

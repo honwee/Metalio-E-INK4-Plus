@@ -13,7 +13,7 @@
 struct EpdStatusBar;
 
 /**
- * @brief EPDiy + LVGL9：默认 I1，内容按需 L8 灰度渲染；转发百问 SetChatMessage / 状态栏
+ * @brief EPDiy + LVGL9：默认 I1，内容按需 L8 灰度渲染；状态栏
  */
 class LvAdapterEpdiy : public Display {
 public:
@@ -70,12 +70,6 @@ public:
      * @param low_voltage true 显示低电压提示，false 显示电量耗尽提示
      */
     bool ShowLowBatteryShutdownNotice(bool low_voltage);
-
-    /** @brief 将会话消息转交百问页面处理。 */
-    void SetChatMessage(const char* role, const char* content) override;
-
-    /** @brief 在百问页面显示情绪状态。 */
-    void SetEmotion(const char* emotion) override;
 
     /** @brief 刷新当前绑定的网络、静音、电池和空闲状态控件。 */
     void UpdateStatusBar(bool update_all = false) override;

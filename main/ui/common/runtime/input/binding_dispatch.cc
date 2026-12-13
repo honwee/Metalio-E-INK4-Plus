@@ -6,8 +6,6 @@
 #include "boards/common/audio/audio_codec.h"
 #include "boards/common/board/board.h"
 #include "boards/common/display/frontlight.h"
-#include "business/conversation/conversation_controller.h"
-#include "business/conversation/conversation_presentation.h"
 #include "business/telephony/phone_call.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "sysmgmt/power/standby_presentation.h"
@@ -31,7 +29,8 @@ struct BindingPendingCallAction {
 
 static BindingPendingCallAction s_pending_call;
 static uint32_t s_held = 0;
-static uint32_t s_ptt = 0;
+static uint32_t s_ptt = 0; // 已向 AI 页面交付「按下」、还欠一次「抬起」的按键
+static BindingAiHooks s_ai;
 static uint32_t s_long = 0;
 static uint32_t s_cancelled = 0;
 static int s_unmuted_volume = 50;
@@ -42,16 +41,31 @@ static bool Has(BindingMask mask, BindingAction action) {
 }
 
 static bool IsAiPage() {
-    return ConversationPresentation::IsActive();
+    return s_ai.is_active != nullptr && s_ai.is_active();
 }
 
-static void BeginBootGesture(BindingKey key) {
-    const uint32_t bit = uint32_t{1} << static_cast<unsigned>(key);
-    if ((s_ptt & bit) != 0) {
+void BindingDispatchConfigureAi(const BindingAiHooks& hooks) {
+    s_ai = hooks;
+}
+
+static void EndTalk(uint32_t bit) {
+    if ((s_ptt & bit) == 0) {
         return;
     }
-    if (s_ptt == 0) {
-        BootKey_OnPressDown();
+    s_ptt &= ~bit;
+    if (s_ptt == 0 && s_ai.talk_key != nullptr) {
+        s_ai.talk_key(false);
+    }
+}
+
+// 长按绑定了「按住说话」的键在 AI 页面按下：立即把按下交给页面，抬起/取消时配对交付。
+static void BeginTalk(BindingKey key) {
+    const uint32_t bit = uint32_t{1} << static_cast<unsigned>(key);
+    if ((s_ptt & bit) != 0 || !Has(KeyBindingsGet(key, true), BindingAction::Record) || !IsAiPage()) {
+        return;
+    }
+    if (s_ptt == 0 && s_ai.talk_key != nullptr) {
+        s_ai.talk_key(true);
     }
     s_ptt |= bit;
 }
@@ -59,12 +73,7 @@ static void BeginBootGesture(BindingKey key) {
 static void Release(BindingKey key) {
     const uint32_t bit = uint32_t{1} << static_cast<unsigned>(key);
     s_held &= ~bit;
-    if (s_ptt & bit) {
-        s_ptt &= ~bit;
-        if (s_ptt == 0) {
-            BootKey_OnPressUp();
-        }
-    }
+    EndTalk(bit);
     if (s_repeat_key == key) {
         VkPageRepeatStop();
         s_repeat_key = BindingKey::Count;
@@ -77,36 +86,28 @@ static void Execute(BindingKey key, BindingMask mask, bool long_press) {
             return;
         }
     }
-    if (Has(mask, BindingAction::Record) && IsAiPage()) {
-        if ((s_held & (uint32_t{1} << static_cast<unsigned>(key))) == 0) {
+    const BindingMask ai_actions = BindingBit(BindingAction::OpenAi) | BindingBit(BindingAction::Record) |
+                                   BindingBit(BindingAction::Interrupt);
+    if ((mask & ai_actions) && IsAiPage()) {
+        // 已在 Muse 页面：不重复打开；按住说话的按下/抬起已由 BeginTalk/EndTalk 交给页面。
+        // 同一按键若还组合了全局功能（如返回），继续执行那部分。
+        mask &= ~ai_actions;
+        if (mask == 0) {
             return;
         }
-        BeginBootGesture(key);
-        BootKey_OnLongPress();
-        return;
     }
-    if (Has(mask, BindingAction::OpenAi) && !IsAiPage()) {
-        const char *screen = VkKey_ActiveScreen();
-        if (ScreenIsHome() || std::strncmp(screen, "book", 4) == 0) {
-            const uint32_t bit = uint32_t{1} << static_cast<unsigned>(key);
-            if (Has(mask, BindingAction::Record) && (s_held & bit)) {
-                BeginBootGesture(key);
-                BootKey_OnLongPress();
-            } else if (auto open = VkKey_GetBootLongPress(screen)) {
-                open();
-            }
-            return;
+    if (Has(mask, BindingAction::OpenAi)) {
+        // 任何页面打开 Muse。页面登记了 BOOT 长按回调的（阅读器要先收尾）走页面自己的入口。
+        if (auto open = VkKey_GetBootLongPress(VkKey_ActiveScreen())) {
+            open();
+        } else if (s_ai.open != nullptr) {
+            s_ai.open();
         }
+        return;
     }
     if (Has(mask, BindingAction::ReaderSettings) && (std::strcmp(VkKey_ActiveScreen(), "book_read") == 0)) {
         if (auto click = VkKey_GetBootClick(VkKey_ActiveScreen())) {
             click();
-        }
-        return;
-    }
-    if (Has(mask, BindingAction::Interrupt) && IsAiPage()) {
-        if (ConversationPresentation::IsActive()) {
-            ConversationController::GetInstance().AbortSpeakingToIdle();
         }
         return;
     }
@@ -218,6 +219,7 @@ void BindingDispatch(BindingKey key, InputAction action) {
         s_long &= ~bit;
         if (!UiInputNavigationBlocked()) {
             PowerPolicy::GetInstance().NotifyUserActivity();
+            BeginTalk(key);
         }
         return;
     }
@@ -261,14 +263,15 @@ void BindingDispatch(BindingKey key, InputAction action) {
         }
         const BindingMask navigation = BindingBit(BindingAction::Back) | BindingBit(BindingAction::Home) |
             BindingBit(BindingAction::Standby) | BindingBit(BindingAction::Shutdown);
-        const bool opens_ai = Has(mask, BindingAction::OpenAi) &&
-            (ScreenIsHome() || std::strncmp(VkKey_ActiveScreen(), "book", 4) == 0);
         const bool opens_reader_settings = Has(mask, BindingAction::ReaderSettings) &&
             std::strcmp(VkKey_ActiveScreen(), "book_read") == 0;
-        const bool starts_recording = Has(mask, BindingAction::Record) && IsAiPage();
-        if ((mask & navigation) || opens_ai || opens_reader_settings || starts_recording) {
+        if ((mask & navigation) || opens_reader_settings) {
             s_pending_call = {mask, key, long_press, call.call_id, lv_screen_active()};
             PhoneCallReject();
+            return;
+        }
+        if (Has(mask, BindingAction::OpenAi)) {
+            // 振铃中 AI 键既不拒接也不离开来电页
             return;
         }
     }
@@ -326,9 +329,6 @@ void BindingDispatchCancelAll() {
     s_long = 0;
     s_cancelled = UINT32_MAX;
     s_repeat_key = BindingKey::Count;
-    if (s_ptt) {
-        BootKey_OnPressUp();
-    }
-    s_ptt = 0;
+    EndTalk(s_ptt);
     VkPageRepeatStop();
 }

@@ -38,16 +38,6 @@ void Display::ShowNotification(const char* notification, int duration_ms) {
              notification != nullptr ? static_cast<unsigned>(std::strlen(notification)) : 0, duration_ms);
 }
 
-void Display::SetEmotion(const char* emotion) {
-    ESP_LOGD(TAG, "SetEmotion provided=%d", emotion != nullptr);
-}
-
-void Display::SetChatMessage(const char* role, const char* content) {
-    ESP_LOGD(TAG, "SetChatMessage user=%d assistant=%d bytes=%u", role != nullptr && std::strcmp(role, "user") == 0,
-             role != nullptr && std::strcmp(role, "assistant") == 0,
-             content != nullptr ? static_cast<unsigned>(std::strlen(content)) : 0);
-}
-
 void Display::UpdateStatusBar(bool update_all) {}
 
 void Display::SetIdleStatusMode(IdleStatusMode mode, const char* fixed_text) {

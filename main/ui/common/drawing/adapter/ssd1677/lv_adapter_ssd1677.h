@@ -95,14 +95,8 @@ public:
     void RegisterTouchVirtualKeys(const TouchVirtualKey* keys, size_t count, TouchVirtualKeyEventCb cb,
                                   void* user_data = nullptr);
 
-    /** @brief 将情绪状态转交前台百问页面；其他页面忽略。 */
-    void SetEmotion(const char* emotion) override;
-
     /** @brief 更新状态栏文案并缓存正文，供通知结束后恢复。 */
     void SetStatus(const char* status) override;
-
-    /** @brief 将会话消息转交百问页面处理。 */
-    void SetChatMessage(const char* role, const char* content) override;
 
     /** @brief 显示临时状态栏通知，duration_ms 指定持续时间。 */
     void ShowNotification(const char* notification, int duration_ms = 3000) override;

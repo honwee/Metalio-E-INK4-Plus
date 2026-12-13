@@ -1,32 +1,12 @@
 #include "sdkconfig.h"
 #include "cloudzao_endpoints.h"
 
-// Production endpoints.
+// Production endpoints（开源/自编固件留空）。对话、云信、OTA、ASR/TTS、识图与日志上传地址已随对应功能移除。
 const char cloudzao_host[] = "";
-const char cloudzao_ota_url[] = "";
-const char yunxin_binding_url[] = "";
-#if CONFIG_PRODUCT_GLOBAL
-const char yunxin_ota_url[] = "";
-const char yunxin_app_key[] = "";
 const char cloudzao_push_resources_host[] = "";
-#else
-const char yunxin_ota_url[] = "";
-const char yunxin_app_key[] = "";
-const char cloudzao_push_resources_host[] = "";
-#endif
-const char yunxin_websocket_url[] = "";
-const char yunxin_token[] = "";
 const char cloudzao_dictionaries_url[] = "";
 const char cloudzao_book_tools_url[] = "";
-const char cloudzao_path_asr_transcribe[] = "";
 const char cloudzao_path_weather_latest[] = "";
-const char cloudzao_path_device_settings_tts[] = "";
 const char cloudzao_path_push_resources_next[] = "";
 const char cloudzao_path_push_resources[] = "";
 const char cloudzao_reading_sync_url[] = "";
-const char cloudzao_vision_upload_host[] = "";
-const char cloudzao_path_vision_upload[] = "";
-
-const char cloudzao_log_upload_host[] = "";
-const char cloudzao_path_device_logs[] = "";
-

@@ -289,10 +289,6 @@ file(GLOB NETWORK_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/network/*.cc"
 )
 
-file(GLOB ASSISTANT_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
-    "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/assistant/*.cc"
-)
-
 file(GLOB BOOK_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/book/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/book/cover/*.cc"
@@ -330,19 +326,8 @@ file(GLOB READER_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/business/reader/*.cc"
 )
 
-file(GLOB A2UI_SRCS ${APP_SOURCE_GLOB_FLAGS}
-    "${CMAKE_CURRENT_SOURCE_DIR}/ui/common/drawing/a2ui/*.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ui/common/drawing/a2ui/*.cc"
-)
-
 file(GLOB OTA_UI_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/update/*.cc"
-)
-
-set(PROTOCOL_SRCS
-    "${CMAKE_CURRENT_SOURCE_DIR}/infra/protocols/protocol.cc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/infra/protocols/websocket_protocol.cc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/infra/protocols/mqtt_protocol.cc"
 )
 
 file(GLOB FEATURE_SERVICE_SRCS ${APP_SOURCE_GLOB_FLAGS}
@@ -373,7 +358,6 @@ idf_component_register(
         "ui/application_ui.cc"
         ${UI_COMMON_SRCS}
         ${FEATURE_SERVICE_SRCS}
-        "business/conversation/assistant_chat_store.cc"
         "infra/network/http/http_download_file.cc"
         "infra/network/wifi_radio.cc"
 
@@ -382,27 +366,16 @@ idf_component_register(
         "sysmgmt/system_state.cc"
         "sysmgmt/system_control.cc"
         "sysmgmt/update/firmware_update.cc"
-        "business/conversation/chat_activation.cc"
-        "business/conversation/conversation_controller.cc"
-        "business/conversation/conversation_settings.cc"
-        "business/conversation/conversation_photo.cc"
-        "business/conversation/conversation_protocol.cc"
-        "business/conversation/conversation_question.cc"
-        "business/conversation/conversation_text.cc"
         "ui/common/drawing/rendering/system_notice.cc"
-        "business/conversation/activation_polling.cc"
         "sysmgmt/audio/audio_runtime.cc"
         "sysmgmt/power/power_lifecycle.cc"
         "sysmgmt/tasks/task_executor.cc"
         "infra/time/time_service.cc"
         "sysmgmt/time/network_time.cc"
-        "business/diagnostics/log_upload.cc"
         "business/diagnostics/aging_test.cc"
         "business/diagnostics/cell_diagnostic.cc"
         "business/diagnostics/camera_diagnostic.cc"
         "business/diagnostics/wifi_diagnostic.cc"
-        "business/mcp_tool/mcp_tools.cc"
-        "business/yunxin_binding/yunxin_binding.cc"
         "infra/storage/settings.cc"
         "sysmgmt/storage/user_config.cc"
         "infra/storage/key_bindings.cc"
@@ -412,11 +385,9 @@ idf_component_register(
         "ui/common/runtime/haptic_feedback.cc"
 
         "assets/lang_home.cc"
-        "infra/network/device_config_client.cc"
         "infra/ota/firmware_image.cc"
         "infra/network/time/ntp_server.cc"
         "infra/ota/firmware_ignore.cc"
-        "infra/protocols/mcp/mcp_server.cc"
         "infra/platform/system_info.cc"
         "infra/network/endpoints/cloudzao_endpoints.c"
         "ui/common/drawing/display.cc"
@@ -451,16 +422,10 @@ idf_component_register(
         "infra/image/jpeg/jpeg_to_image.c"
         "infra/image/jpeg/jpeg_memory.cc"
 
-        "business/conversation/vision/camera_vision.cc"
 
         "boards/common/audio/audio_codec.cc"
         "infra/audio/audio_service.cc"
-        "infra/audio/audio_service_capture.cc"
 
-        "infra/audio/processors/pcm_audio_processor.cc"
-        ${PROTOCOL_SRCS}
-        ${A2UI_SRCS}
-        ${ASSISTANT_SCREEN_SRCS}
         ${BOOK_SCREEN_SRCS}
         ${CLOUD_SCREEN_SRCS}
         ${WALLPAPER_SCREEN_SRCS}
@@ -477,30 +442,22 @@ idf_component_register(
         ${BOARD_SRCS}
 
     EMBED_FILES
-        "${PROJECT_DIR}/main/assets/factory-test/factory_test_audio.ogg"
         ${BOARD_EMBED_FILES}
     INCLUDE_DIRS
         "${CMAKE_CURRENT_BINARY_DIR}/generated"
         "."
         "sysmgmt"
-        "business/conversation"
-        "business/conversation/yunxin"
-        "business/conversation/vision"
         "infra/network/http"
         "infra/network/endpoints"
         "infra/network/time"
         "infra/storage"
-        "infra/protocols/mcp"
         "boards/common/audio"
         "ui/common/drawing/adapter"
         "ui/common/drawing/rendering"
         "assets"
         "infra/audio"
-        "infra/audio/processors"
-        "infra/protocols"
         "business/reader"
         "ui"
-        "ui/common/drawing/a2ui"
         "ui/common/drawing/font/epd_font24"
         "ui/common/drawing/font"
         "infra/image/jpeg"
@@ -510,7 +467,6 @@ idf_component_register(
         "ui/apps/settings/settings_test"
         "ui/apps/settings/bluetooth"
         "ui/apps/settings/network"
-        "ui/apps/assistant"
         "ui/apps/book"
         "ui/apps/cloud"
         "ui/apps/wallpaper"
@@ -526,7 +482,7 @@ idf_component_register(
     PRIV_REQUIRES
         esp_driver_usb_serial_jtag
         bt minimp3 espressif__zlib espressif__freetype espressif__esp_new_jpeg
-        esp-wifi-connect esp-ml307 espressif__cjson noise_core secure_random muse_link muse_pair 78__esp-opus-encoder 78__esp-opus
+        esp-wifi-connect esp-ml307 espressif__cjson noise_core secure_random muse_link muse_pair
 )
 
 idf_component_get_property(_wifi_connect_lib esp-wifi-connect COMPONENT_LIB)

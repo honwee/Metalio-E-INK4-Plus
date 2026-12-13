@@ -6,20 +6,26 @@
 #include <vector>
 #include "infra/audio/audio_service.h"
 
+// Muse 对话（按住说话 / 播放回复）的用法：
+//   1. 在音频工作线程（TaskDomain::Audio 等，非 UI 线程，可能阻塞等待蓝牙音频芯片就绪）调用
+//      AudioRuntime::GetInstance().Acquire(AudioClient::Muse)，失败表示硬件未就绪或被占用。
+//   2. 录音：Service().StartCapture(on_pcm, max_ms)；on_pcm 在 audio_input 任务里拿到 16 kHz 单声道 PCM16，
+//      结束时收到一次 (nullptr, 0)。Service().StopCapture() 提前结束（会等结束回调交付完）。
+//   3. 播放：Service().PlayPcm(std::move(pcm), sample_rate)；Service().StopPlayback() 打断；IsPlaybackIdle() 查询。
+//      MP3 文件可直接用 business/local_audio 的 AppAudioPlay（与本服务互斥，不必 Acquire）。
+//   4. 用完 RequestRelease(AudioClient::Muse)（非阻塞）或 Release（阻塞）。
+//   来电时电话模块直接接管 codec，Muse 侧应在来电/通话期间先结束录放音。
 enum class AudioClient : uint32_t {
-    Assistant = 1,    // 对话语音
+    Muse = 1,         // Muse 语音（原百问对话的占位位，数值不变）
     FactoryTest = 2,  // 录音测试
     AgingTest = 4,    // 老化测试
-    AppPlayback = 16, // ELF 本地播放，由宿主工作任务持有
+    AppPlayback = 16, // 本地文件播放（来电铃声等），由播放工作任务持有
 };
 
 class AudioRuntime {
 public:
     /** @brief 获取共享音频资源的唯一所有者 */
     static AudioRuntime& GetInstance();
-
-    /** @brief 在启动阶段绑定语音队列通知，运行期间不得更换 */
-    void Configure(AudioServiceCallbacks callbacks);
 
     /** @brief 获取采集和播放接口；使用前须取得调用方占用 */
     AudioService& Service() {
@@ -84,7 +90,7 @@ private:
 
     void DropLocalPlayback(bool release_hardware);
 
-    AudioService service_;                      // 共享采集、播放和编解码服务
+    AudioService service_;                      // 共享采集与播放服务
     std::recursive_mutex mutex_;                // 串行化服务启动、占用和释放
     std::atomic<uint32_t> clients_{0};          // 调用方占用位，收尾前保留联网调用方标记
     std::atomic<void*> local_playback_owner_{nullptr};  // 受音频服务锁保护的本地播放归属

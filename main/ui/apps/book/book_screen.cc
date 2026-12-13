@@ -165,7 +165,7 @@ static lv_obj_t* CreateBookHome(bool continue_latest, const std::string& resume_
             break;
         }
     }
-    // factory=Create：进百问后返回阅读首页
+    // factory=Create：进Muse后返回阅读首页
     BookBindPageLifecycle(scr);
     RebuildBookLibrary();
     VkKey_AttachScreen(scr, kScreenLibrary, BookAiLongPressDesc(BookScreen::Create));

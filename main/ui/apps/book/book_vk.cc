@@ -3,13 +3,13 @@
 #include <optional>
 #include <esp_log.h>
 #include <lvgl.h>
-#include "business/conversation/conversation_presentation.h"
 #include "ui/apps/book/book_vk.h"
 #include "boards/common/storage/sd_access.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
 #include "ui/common/drawing/display_orient.h"
 #include "ui/common/drawing/font/ttf_convert.h"
-#include "ui/apps/assistant/assistant_screen.h"
+#include "ui/application_ui.h"
+#include "ui/common/runtime/haptic_feedback.h"
 #include "ui/apps/book/book_font_runtime.h"
 #include "ui/apps/book/book_geom.h"
 #include "ui/apps/book/book_nav.h"
@@ -94,7 +94,7 @@ bool BookScreen::OnBootClick() {
 }
 
 bool BookScreen::OnBootLongPress() {
-    RequestOpenAssistantFromBook();
+    RequestOpenMuseFromBook();
     return true;
 }
 
@@ -399,16 +399,17 @@ void BookScreen::OnResumeFromStandby() {
     PollStandbyWork();
 }
 
-void RequestOpenAssistantFromBook() {
+void RequestOpenMuseFromBook() {
     const char* screen = VkKey_ActiveScreen();
     if (screen != nullptr && std::strcmp(screen, kScreenRead) == 0) {
-        ESP_LOGI(TAG, "AI long (%s) -> release session, assistant", screen);
-        RequestOpenAssistantFromReader();
+        ESP_LOGI(TAG, "AI key (%s) -> release session, muse", screen);
+        RequestOpenMuseFromReader();
         return;
     }
     CancelListCoverFill();
-    ESP_LOGI(TAG, "AI long (%s) -> assistant", screen != nullptr ? screen : "?");
-    ConversationPresentation::RequestOpen();
+    ESP_LOGI(TAG, "AI key (%s) -> muse", screen != nullptr ? screen : "?");
+    HapticPulseIfEnabled();
+    UiOpenApp(UiAppId::Muse);
 }
 
 bool BookPageRepeatStep(int page_delta) {

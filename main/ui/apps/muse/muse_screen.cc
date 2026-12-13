@@ -1458,6 +1458,11 @@ bool MuseScreen::IsActive() {
     return s_ui.screen != nullptr;
 }
 
+void MuseScreen::OnTalkKey(bool pressed) {
+    // TODO(Muse 对话)：按下开始录音，抬起结束并上传。音频接口见 sysmgmt/audio/audio_runtime.h 的 Pcm* 系列。
+    ESP_LOGD(kTag, "talk key %s", pressed ? "down" : "up");
+}
+
 void MuseScreen::PrepareLeave() {
     if (s_ui.screen == nullptr) {
         return;

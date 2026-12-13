@@ -38,14 +38,8 @@ public:
         return startup_busy_.load(std::memory_order_acquire);
     }
 
-    /** @brief 查询对话会话是否已经建立 */
-    bool IsVoiceActive() const {
-        return voice_active_.load(std::memory_order_acquire);
-    }
-
 private:
     friend class Application;
-    friend class ConversationController;
     friend class FirmwareUpdate;
     friend bool SystemRequestReboot();
     SystemState() = default;
@@ -58,12 +52,8 @@ private:
     void SetStartupBusy(bool busy) {
         startup_busy_.store(busy, std::memory_order_release);
     }
-    void SetVoiceActive(bool active) {
-        voice_active_.store(active, std::memory_order_release);
-    }
     std::atomic<DeviceState> device_{kDeviceStateUnknown};   // 系统调度发布的运行状态
     std::atomic<SystemPhase> phase_{SystemPhase::Starting};  // 独立的整机生命周期
     std::atomic<bool> ready_{false};                         // 核心启动完成，不等待可选预热
     std::atomic<bool> startup_busy_{true};                   // 启动流程是否仍持有硬件访问责任
-    std::atomic<bool> voice_active_{false};                  // 对话会话存活状态
 };

@@ -102,7 +102,7 @@ static int CachedProgressX10(const char* book_abs_path) {
     return peek.progress_x10;
 }
 
-// 书库/详情/正文共用：仅 BOOT 长按进百问；盖板 prev/next 长按连翻（vk_home 长按不进百问）
+// 书库/详情/正文共用：仅 BOOT 长按进Muse；盖板 prev/next 长按连翻（vk_home 长按不进Muse）
 
 lv_coord_t Book_ContentWidth() {
     return LV_HOR_RES - kListPad * 2;

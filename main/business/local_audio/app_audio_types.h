@@ -23,7 +23,7 @@ typedef enum {
 } xz_app_audio_source_t;
 
 typedef enum {
-    XZ_APP_AUDIO_OGG_OPUS = 1, // Ogg 封装、单声道 Opus
+    XZ_APP_AUDIO_OGG_OPUS = 1, // 已停用（Opus 解码器已移除），数值保留；请求时返回不支持
     XZ_APP_AUDIO_WAV_PCM = 2, // RIFF/WAVE，16kHz 单声道 16 位 PCM
     XZ_APP_AUDIO_MP3 = 4 // MPEG Layer III，8—48kHz 单声道或立体声，输出转换为 16kHz 单声道
 } xz_app_audio_format_t;

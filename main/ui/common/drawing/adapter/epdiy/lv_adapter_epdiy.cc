@@ -23,8 +23,6 @@
 #include <font_awesome.h>
 #include "ui/common/runtime/haptic_feedback.h"
 #include "infra/tasks/task_create.h"
-#include "business/conversation/conversation_presentation.h"
-#include "business/conversation/activation_polling.h"
 #include "sysmgmt/system_state.h"
 #include "boards/common/input/input.h"
 #include "ui/common/runtime/input/input_dispatch.h"
@@ -883,13 +881,6 @@ bool LvAdapterEpdiy::TryGetResource(const char* name, const uint8_t** mem, size_
 }
 
 void LvAdapterEpdiy::SetStatus(const char* status) {
-    // 百问页：屏蔽聆听/说话文案（PTT 波形占顶栏）；Idle 须放行时钟（ApplyIdleStatusBar）
-    if (ConversationPresentation::IsActive()) {
-        const DeviceState state = SystemState::GetInstance().Device();
-        if (state == kDeviceStateListening || state == kDeviceStateSpeaking) {
-            return;
-        }
-    }
     DisplayLockGuard lock(this);
     if (!lock) {
         return;
@@ -941,24 +932,6 @@ bool LvAdapterEpdiy::ShowLowBatteryShutdownNotice(bool low_voltage) {
                          3000);
 }
 
-void LvAdapterEpdiy::SetChatMessage(const char* role, const char* content) {
-    if (!ConversationPresentation::IsActive()) {
-        return;
-    }
-    ConversationPresentation::AddMessage(role, content);
-}
-
-void LvAdapterEpdiy::SetEmotion(const char* emotion) {
-    if (!ConversationPresentation::IsActive()) {
-        return;
-    }
-    DisplayLockGuard lock(this);
-    if (!lock) {
-        return;
-    }
-    ConversationPresentation::SetEmotion(emotion);
-}
-
 void LvAdapterEpdiy::UpdateStatusBar(bool update_all) {
     // Background boot/network callbacks must not lazily initialize I2S while
     // standby owns and may power down the peripherals.
@@ -970,16 +943,8 @@ void LvAdapterEpdiy::UpdateStatusBar(bool update_all) {
     char time_str[16] = {};
     bool set_time = false;
     const char* wifi_busy = UiNetworkBusyText(board.GetNetworkStatus());
-    const bool assistant_page = ConversationPresentation::IsActive();
     const auto device_state = SystemState::GetInstance().Device();
-    // 百问联网/启动中：顶栏保留「连接中…」等，勿用时钟盖住
-    const bool assistant_net_hint =
-        assistant_page && (device_state == kDeviceStateConnecting || device_state == kDeviceStateStarting ||
-                           device_state == kDeviceStateWifiConfiguring || device_state == kDeviceStateActivating);
-    const bool want_clock =
-        wifi_busy == nullptr && AllowsIdleStatusClock() && !assistant_net_hint &&
-        (assistant_page || (!ActivationPolling::GetInstance().HasCode() &&
-                            !SystemState::GetInstance().IsVoiceActive() && device_state == kDeviceStateIdle));
+    const bool want_clock = wifi_busy == nullptr && AllowsIdleStatusClock() && device_state == kDeviceStateIdle;
     if (want_clock &&
         (update_all || last_status_update_time_ + std::chrono::seconds(10) < std::chrono::system_clock::now())) {
         time_t now = time(nullptr);
@@ -987,7 +952,7 @@ void LvAdapterEpdiy::UpdateStatusBar(bool update_all) {
         if (localtime_r(&now, &tm_info) != nullptr && tm_info.tm_year >= (2025 - 1900)) {
             strftime(time_str, sizeof(time_str), "%H:%M", &tm_info);
             set_time = true;
-        } else if (update_all || assistant_page) {
+        } else if (update_all) {
             // 无可信 RTC 时仍清掉「连接中…」，显示占位
             std::snprintf(time_str, sizeof(time_str), "%s", "--:--");
             set_time = true;

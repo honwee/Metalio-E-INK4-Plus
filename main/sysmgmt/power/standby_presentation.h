@@ -20,8 +20,8 @@ public:
     /** @brief 获取累计待机毫秒数，包含当前尚未结束的待机区间；须在界面上下文调用 */
     static uint64_t TotalDurationMs();
 
-    /** @brief 保存唤醒请求，assistant 指定恢复后是否进入百问；请求保留至硬件恢复完成。 */
-    static void RequestWake(bool assistant = false);
+    /** @brief 保存唤醒请求；请求保留至硬件恢复完成。 */
+    static void RequestWake();
 
     /** @brief 查询是否存在尚未消费的唤醒请求。 */
     static bool HasWakeRequest();
@@ -52,12 +52,6 @@ public:
 
     /** @brief 退出待机前恢复 EPD flush；未冻结则为空操作 */
     static void ExitEpdSleep();
-
-    /** @brief BOOT 短按：待机中忽略，不退出 Overlay */
-    static bool HandleBootClick();
-
-    /** @brief BOOT 长按：满时长后摘掉 Overlay 并打开百问 */
-    static bool HandleBootLongPress();
 };
 
 /** @brief 关机失败后恢复输入及首页，界面任务调用。 */

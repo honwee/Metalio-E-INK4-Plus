@@ -29,9 +29,7 @@
 #include "assets/lang_config.h"
 #include "ui/apps/settings/settings_tabs.h"
 #include "ui/apps/settings/settings_common.h"
-#include "ui/apps/settings/settings_conversation_tab.h"
 #include "ui/apps/settings/settings_frontlight_tab.h"
-#include "ui/apps/settings/settings_log_upload.h"
 #include "ui/apps/settings/settings_network_tab.h"
 #include "ui/apps/settings/network/network_screen.h"
 #include "ui/common/drawing/font/ui_fonts.h"
@@ -61,7 +59,7 @@ enum class SettingsTab : int {
     kIncomingCall = 17,  // 来电铃声与震动
     kPower = 4,
     kFrontlight = 5,
-    kConversation = 6,
+    // 6 原为对话设置（已随百问 AI 移除），数值保留不复用
     kBluetooth = 7,
     // 12 原为 BLE 翻页器（已移除），数值保留不复用
     kKeys = 13,   // 按键与手势
@@ -97,7 +95,6 @@ static constexpr SettingsTabEntry kTabs[] = {
 #endif
     {SettingsTab::kPower, &LangString_SETTINGS_TAB_POWER, SettingsPowerTab_Build, SettingsPowerTab_Reset},
     {SettingsTab::kFrontlight, &LangString_SETTINGS_TAB_FRONTLIGHT, SettingsFrontlightTab_Build, SettingsFrontlightTab_Reset},
-    {SettingsTab::kConversation, &LangString_SETTINGS_TAB_CONVERSATION, SettingsConversationTab_Build, SettingsConversationTab_Reset},
     {SettingsTab::kBluetooth, &LangString_SETTINGS_TAB_BLUETOOTH, BluetoothScreen::BuildInto, BluetoothScreen::ResetUi},
     {SettingsTab::kKeys, &s_keys_tab_name, SettingsKeysBuild, nullptr},
     {SettingsTab::kDateTime, &LangString_SETTINGS_TAB_DATETIME, SettingsDateTimeTab_Build, SettingsDateTimeTab_Reset},
@@ -266,9 +263,6 @@ static void ShowTab(int index) {
 
     const SettingsTab id = kTabs[index].id;
     BuildTab(id);
-    if (id == SettingsTab::kConversation) {
-        SettingsConversationTab_OnActivated();
-    }
     if (id == SettingsTab::kBluetooth) {
         BluetoothScreen::OnActivated();
     }
@@ -287,7 +281,6 @@ static const char* TabIcon(SettingsTab id) {
         case SettingsTab::kHaptic: return FONT_AWESOME_BELL;
         case SettingsTab::kIncomingCall: return FONT_AWESOME_PHONE;
         case SettingsTab::kKeys: return "";
-        case SettingsTab::kConversation: return FONT_AWESOME_COMMENT;
         case SettingsTab::kPower: return FONT_AWESOME_POWER_OFF;
         case SettingsTab::kLanguage: return FONT_AWESOME_GLOBE;
         case SettingsTab::kDateTime: return FONT_AWESOME_CLOCK;
@@ -453,7 +446,7 @@ static void ShowHome() {
 #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
              SettingsTab::kIncomingCall,
 #endif
-             SettingsTab::kKeys, SettingsTab::kConversation, SettingsTab::kPower, SettingsTab::kLanguage}) {
+             SettingsTab::kKeys, SettingsTab::kPower, SettingsTab::kLanguage}) {
         CreateHomeRow(preferences, id);
     }
     SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_SYSTEM);
@@ -473,7 +466,6 @@ static void OnScreenDeleted(lv_event_t* e) {
     if (lv_event_get_target(e) != s_settings_scr) {
         return;
     }
-    SettingsLogUpload_Teardown();
     TearDownActiveTab();
     s_ui = {};
     s_settings_scr = nullptr;
@@ -672,9 +664,7 @@ void SettingsScreen::SetTitle(const char* title) {
     }
 }
 
-void SettingsScreen_OnEnterStandby() {
-    SettingsLogUpload_Teardown();
-}
+void SettingsScreen_OnEnterStandby() {}
 
 void SettingsScreen_OnResumeFromStandby() {
     SettingsFrontlightTab_Refresh();

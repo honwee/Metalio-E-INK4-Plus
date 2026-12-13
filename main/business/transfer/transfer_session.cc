@@ -11,7 +11,6 @@
 #include "infra/tasks/task_create.h"
 #include "assets/lang_config.h"
 #include "assets/lang_screen.h"
-#include "business/conversation/activation_polling.h"
 #include "business/network/wifi_setup.h"
 #include "sysmgmt/power/policy/power_policy.h"
 
@@ -23,14 +22,11 @@ static TransferSessionMode s_mode = TransferSessionMode::Closed;
 static TaskHandle_t s_task = nullptr;
 static bool s_stop_pending = false;
 static bool s_power_held = false;
-static bool s_activation_paused = false;
 static TransferSessionSnapshot s_snapshot;
 
 static void SetSessionHolds(TransferSessionMode mode) {
     const bool power = mode == TransferSessionMode::Cloud || mode == TransferSessionMode::Hotspot ||
                        mode == TransferSessionMode::Wifi;
-    const bool activation = mode == TransferSessionMode::Hotspot || mode == TransferSessionMode::Wifi ||
-                            mode == TransferSessionMode::Usb;
     if (power != s_power_held) {
         s_power_held = power;
         if (power) {
@@ -39,14 +35,6 @@ static void SetSessionHolds(TransferSessionMode mode) {
         } else {
             PowerPolicy::GetInstance().Release(PowerNeed::UiKeepNet);
             PowerPolicy::GetInstance().Release(PowerNeed::StandbyInhibit);
-        }
-    }
-    if (activation != s_activation_paused) {
-        s_activation_paused = activation;
-        if (activation) {
-            ActivationPolling::GetInstance().Pause();
-        } else {
-            ActivationPolling::GetInstance().Resume();
         }
     }
 }

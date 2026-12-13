@@ -296,13 +296,13 @@ static void StartRecording() {
         KickAudioInitIfNeeded();
         return;
     }
-    if (as.IsVoiceCaptureRunning()) {
+    if (as.IsCapturing()) {
         ESP_LOGW(kTag, "audio processor busy, skip record");
         return;
     }
 
     EnterAudioTestingState();
-    as.ResetDecoder();
+    as.StopPlayback();
     as.EnableAudioTesting(true);
 
     s_record_start_us = esp_timer_get_time();
@@ -340,10 +340,10 @@ static void ForceStopWithoutPlayback() {
 
     auto& as = AudioRuntime::GetInstance().Service();
     if (s_state == SettingsTestAudioState::Recording) {
-        as.ResetDecoder();
         as.EnableAudioTesting(false);
+        as.StopPlayback();
     } else if (s_state == SettingsTestAudioState::Playing) {
-        as.ResetDecoder();
+        as.StopPlayback();
     }
     LeaveAudioTestingState();
     s_state = SettingsTestAudioState::Idle;
