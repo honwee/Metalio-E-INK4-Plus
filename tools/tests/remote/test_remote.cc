@@ -250,6 +250,30 @@ static void TestFrames() {
     const uint8_t index_past[] = {1, 0, 2, 0, 2, 0};
     CHECK(r.Feed(index_past, sizeof(index_past), m) == Reassembler::Result::Dropped);
 
+    // 网页蓝牙 MTU 23：20 字节帧（14 字节载荷）传一张 400×225 位图，约 800 帧
+    std::vector<uint8_t> image(4 + 50 * 225, 0x55);
+    image[0] = 0x90;  // w = 400
+    image[1] = 0x01;
+    image[2] = 225;   // h = 225
+    image[3] = 0;
+    auto tiny = Frames(kTypeNextImg, 42, image, 20);
+    CHECK(tiny.size() > 800);
+    Reassembler::Result tiny_last = Reassembler::Result::Partial;
+    for (const auto& f : tiny) {
+        CHECK(f.size() <= 20);
+        tiny_last = r.Feed(f.data(), f.size(), m);
+    }
+    CHECK(tiny_last == Reassembler::Result::Complete);
+    CHECK(m.payload == image);
+    Bitmap tiny_bmp;
+    CHECK(DecodeBitmap(m.payload.data(), m.payload.size(), 576, 324, tiny_bmp));
+    CHECK(tiny_bmp.width == 400 && tiny_bmp.height == 225);
+    // HELLO_ACK 在 MTU 23 下也按帧格式分片
+    const std::string ack = BuildHelloAck(256, 144, 576, 324, 23);
+    std::vector<uint8_t> ack_bytes(ack.begin(), ack.end());
+    auto ack_frames = Frames(kTypeHelloAck, 0, ack_bytes, 20);
+    CHECK(ack_frames.size() == (ack.size() + 13) / 14);
+
     // 超长：丢弃
     std::vector<uint8_t> big(kMaxMessageLen + 10, 0);
     auto huge = Frames(kTypeNextImg, 7, big, 253);

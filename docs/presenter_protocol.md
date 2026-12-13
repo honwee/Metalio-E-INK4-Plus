@@ -9,13 +9,23 @@ Metalio 墨水屏「遥控器」应用作为 BLE HID 外设连接 Mac（键盘 +
 
 ## 1. 连接与安全
 
-- 设备广播名「Metalio 遥控器」，外观 0x03C0（Generic HID），广播 HID 服务 UUID 0x1812。用的是由蓝牙 MAC 派生的
+- 设备广播名「Metalio 遥控器」（以「Metalio」开头），外观 0x03C0（Generic HID）；广播包里带 HID 服务 UUID 0x1812
+  与 Presenter 服务 UUID（128 位，见下），供网页蓝牙 `requestDevice` 按服务或名称前缀过滤；设备名在扫描响应里。用的是由蓝牙 MAC 派生的
   **静态随机地址**（每台设备固定），与 Muse 配对用的公共地址不同。
 - 第一次使用（或在设备上点「配对新设备」）时设备可被发现 3 分钟；在 Mac「系统设置 → 蓝牙」里连接即完成配对
   （Just Works，LE 安全连接，绑定）。之后设备只做「可连接、不可发现」的广播，Mac 会自动回连。
 - Presenter 服务的特征都**要求加密**（已绑定）才能读写。伴侣程序应通过 CoreBluetooth `retrieveConnectedPeripherals(withServices:)`
   找到已被系统连接的设备（HID 连接由 macOS 持有），再 `connect` 一次拿到 GATT 访问。
-- 设备的 ATT MTU 首选 256（帧最大 MTU-3 = 253 字节）。
+- 设备的 ATT MTU 首选 256（帧最大 MTU-3 = 253 字节）。浏览器（Web Bluetooth）可能停在默认 MTU 23：
+  收到 HELLO_ACK 前请用 ≤20 字节的帧（6 字节头 + 14 字节载荷），之后按 HELLO_ACK.mtu − 3 分片。
+  设备对分片大小没有下限要求（一张图拆成上千帧也能重组，单条消息上限 64 KB），回发的 HELLO_ACK / CMD
+  也按设备当前 MTU − 3 用同样帧格式分片发通知。
+- 加密只要求「已加密」，不要求 MITM 认证（HID 绑定本身就是 Just Works）：已绑定 Mac 上的 Chrome 复用系统已有
+  的加密链路，不会触发额外配对。Chrome 屏蔽 HID 服务 0x1812，网页只能访问 Presenter 服务，属正常。
+- 网页与伴侣程序同时在线：设备以**最后收到 HELLO 的来源**为准。注意设备同时只接受一条 BLE 连接，
+  同一台 Mac 上的网页与伴侣程序共用这条链路与同一个 RX 特征，设备无法区分写入来自哪一方；
+  两方若同时推同类消息，分片会互相打断（设备按「同类新 msg_id 丢弃旧的」处理）。所以网页已连接
+  （`web_linked`）时伴侣程序必须停止推送（规范 D 节）。
 
 ## 2. GATT
 

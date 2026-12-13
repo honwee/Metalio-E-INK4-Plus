@@ -542,6 +542,11 @@ static void StartAdvertising() {
     fields.uuids16 = kAdvUuids;
     fields.num_uuids16 = 1;
     fields.uuids16_is_complete = 0;
+    // 副屏服务 UUID 也放进广播（网页蓝牙 requestDevice 按它或「Metalio」名称前缀过滤）：
+    // 标志 3 + 外观 4 + 16 位 UUID 4 + 128 位 UUID 18 = 29 字节，不超过 31
+    fields.uuids128 = &kPresenterSvcUuid;
+    fields.num_uuids128 = 1;
+    fields.uuids128_is_complete = 0;
     int rc = ble_gap_adv_set_fields(&fields);
     if (rc == 0) {
         struct ble_hs_adv_fields rsp = {};
