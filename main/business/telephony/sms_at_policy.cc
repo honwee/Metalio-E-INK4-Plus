@@ -178,7 +178,6 @@ std::string RedactCgla(const std::string& line) {
     // +CGLA: <length>,"<response>"
     const size_t colon = line.find(':');
     const std::vector<std::string> parts = SplitComma(line.substr(colon + 1));
-    const size_t quote = parts.size() == 2 ? parts[1].find('"') : std::string::npos;
     std::string data;
     if (!parts.empty()) {
         // 兼容不带引号、只有一个字段或带空白/回车的写法：取最后一个字段，只保留十六进制字符
