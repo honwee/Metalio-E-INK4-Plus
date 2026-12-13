@@ -227,7 +227,7 @@ bool Nt26Board::StartOrRestartModem(int timeout_ms, bool resume) {
         network_wait_event_ = wait_eg;
 
         UartEthModem::Config config = {.uart_num = NT26_UART_PORT,
-                                       .baud_rate = 2000000,
+                                       .baud_rate = 3000000,
                                        .tx_pin = tx_pin_,
                                        .rx_pin = rx_pin_,
                                        .mrdy_pin = dtr_pin_,
@@ -585,7 +585,7 @@ esp_err_t Nt26Board::DisableRadioLocked() {
         return ESP_OK;
     }
     UartEthModem::Config config = {.uart_num = NT26_UART_PORT,
-                                   .baud_rate = 2000000,
+                                   .baud_rate = 3000000,
                                    .tx_pin = tx_pin_,
                                    .rx_pin = rx_pin_,
                                    .mrdy_pin = dtr_pin_,
