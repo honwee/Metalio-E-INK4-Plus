@@ -310,7 +310,10 @@ void HomePixel_FillAppsPage() {
                           kSlashApps[app]);
         auto* icon = lv_image_create(card);
         const int icon_edge = std::max<int>(1, std::min<int>(X(104), edge - X(16)));
-        Home_SetAppIcon(icon, kSlashApps[app], icon_edge, app < icon_count ? icons[app] : nullptr);
+        const char* pixel_icon = kSlashApps[app].builtin_id == UiAppId::Esim ? "A:ic_px_esim.spng"
+                                 : app < icon_count                         ? icons[app]
+                                                                            : nullptr;
+        Home_SetAppIcon(icon, kSlashApps[app], icon_edge, pixel_icon);
         lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
         lv_obj_set_style_image_recolor(icon, UiColorForeground(), 0);
         lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);

@@ -17,6 +17,7 @@
 #include "business/muse/muse_service.h"
 #include "business/telephony/phone_call.h"
 #include "business/telephony/sms_service.h"
+#include "business/esim/esim_service.h"
 #include "config.h"
 #include "sdkconfig.h"
 #include "business/weather/weather_cache.h"
@@ -182,6 +183,8 @@ bool Application::Start() try {
     // 短信：注册 +CMTI 等通知并启动短信任务，模组就绪后自行下发 CNMI 并收积压
     SmsServiceInit();
 #endif
+    // eSIM：上次切换配置后待确认联网时，启动回滚守护
+    EsimServiceInit();
     /* 有已存 WiFi：等保网时长；失败不 SoftAP。无 SSID 跳过联网，到设置→网络机上配网 */
     board.StartNetwork();
     BootStandbyCheckpoint();

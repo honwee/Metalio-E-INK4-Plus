@@ -110,6 +110,10 @@ static void Home_BuildApps() {
         kSlashApps.push_back(BuiltinApp(UiAppId::Phone));
     }
     #endif
+    if (UiGetAppInfo(UiAppId::Esim).name != nullptr) {
+        kApps.push_back(BuiltinApp(UiAppId::Esim));
+        kSlashApps.push_back(BuiltinApp(UiAppId::Esim));
+    }
     kTotalApps = static_cast<int>(kApps.size());
     kSlashAppCount = static_cast<int>(kSlashApps.size());
 }
