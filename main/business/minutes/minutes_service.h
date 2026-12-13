@@ -141,8 +141,14 @@ MinutesFetchState MinutesTranscriptState(const std::string& id, int page);
 bool MinutesIsFresh(const std::string& id);
 void MinutesMarkSeen(const std::string& id);
 
-/** @brief 取走一条待提示的新纪要标题（多条时返回「N 条新纪要」）；没有返回空串。 */
-std::string MinutesTakeNotice();
+struct MinutesNotice {
+    std::string id;      // 最新一条的 id；空 = 没有待提示的
+    std::string title;   // 最新一条的标题
+    int count = 0;       // 本次累计的新纪要条数
+};
+
+/** @brief 取走待提示的新纪要（只在应用前台时由界面取）。 */
+MinutesNotice MinutesTakeNotice();
 
 /** @brief 错误的中文短说明（界面与调试通道用）。 */
 const char* MinutesErrorText(MinutesError error);

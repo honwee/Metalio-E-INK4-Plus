@@ -11,6 +11,7 @@
 #include <new>
 #include <set>
 #include <string>
+#include <utility>
 #include <sys/stat.h>
 #include <cJSON.h>
 #include <esp_log.h>
@@ -80,7 +81,7 @@ static TranscriptKey s_transcript_state_key;
 static MinutesFetchState s_transcript_state;
 static uint32_t s_use_clock = 0;
 static std::set<std::string> s_fresh;      // 标「新」的 id
-static std::vector<std::string> s_notice;  // 待提示的新纪要标题
+static std::vector<std::pair<std::string, std::string>> s_notice;  // 待提示的新纪要（id、标题）
 static int64_t s_event_seq = -1;           // 事件序号基线；-1 = 还没取过
 // 待办请求
 static bool s_want_list = false;
@@ -689,7 +690,7 @@ static void DoEvents(const Config& config) {
                 continue;
             }
             s_fresh.insert(id);
-            s_notice.push_back(MinutesCleanText(JsonString(item, "title")));
+            s_notice.emplace_back(id, MinutesCleanText(JsonString(item, "title")));
             ++fresh;
         }
     }
@@ -964,19 +965,17 @@ void MinutesMarkSeen(const std::string& id) {
     s_fresh.erase(id);
 }
 
-std::string MinutesTakeNotice() {
+MinutesNotice MinutesTakeNotice() {
     std::lock_guard<std::mutex> lock(s_mutex);
+    MinutesNotice notice;
     if (s_notice.empty()) {
-        return "";
+        return notice;
     }
-    std::string text;
-    if (s_notice.size() == 1) {
-        text = "新纪要：" + (s_notice.front().empty() ? std::string("未命名听记") : s_notice.front());
-    } else {
-        text = std::to_string(s_notice.size()) + " 条新纪要已生成";
-    }
+    notice.id = s_notice.back().first;
+    notice.title = s_notice.back().second.empty() ? std::string("未命名听记") : s_notice.back().second;
+    notice.count = static_cast<int>(s_notice.size());
     s_notice.clear();
-    return text;
+    return notice;
 }
 
 const char* MinutesErrorText(MinutesError error) {

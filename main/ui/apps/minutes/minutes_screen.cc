@@ -1,8 +1,10 @@
 // 听记页面（千问听记 / QwenNote A1、A2 会议录音的客户端）：会议列表、纪要详情、逐字稿三个视图共用一个屏幕
-// （页面名 minutes）。数据全部来自 business/minutes（后台任务请求网关、内存缓存）；本文件只在 UI 任务里运行，
-// 读内存快照、排版、翻页。后台每完成一项请求经 ScreenLvAsync 通知本页，回来先核对页面代次，离页的迟到通知直接丢弃。
+// （页面名 minutes），另有前台时顶部浮出的新纪要提醒卡片。数据全部来自 business/minutes（后台任务请求网关、
+// 内存缓存）；本文件只在 UI 任务里运行，读内存快照、排版、翻页。后台每完成一项请求经 ScreenLvAsync 通知本页，
+// 回来先核对页面代次，离页的迟到通知直接丢弃。
 //
-// 版式沿用现有 Muse 页面（白底细线、刊头 + 底部页签、内置 30/25px 字号），以后整机换皮时统一改。
+// 版式按设计稿 design/minutes/minutes_ui.png（整机方向 C「柔和纸感」）：白底黑字、2px 圆角线框卡片、
+// 线条图标、大点击区；字号用内置 25/30，标题 30 粗体。
 #include "ui/apps/minutes/minutes_screen.h"
 
 #include <algorithm>
@@ -22,7 +24,7 @@
 #include "sysmgmt/power/standby_presentation.h"
 #include "ui/application_ui.h"
 #include "ui/apps/minutes/minutes_doc.h"
-#include "ui/apps/settings/settings_common.h"
+#include "ui/common/drawing/font/font_awesome.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/drawing/ui_scale.h"
 #include "ui/common/drawing/ui_theme.h"
@@ -35,34 +37,32 @@
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/widgets/screen_text.h"
 
+LV_FONT_DECLARE(font_awesome_30_1);
+
 static constexpr const char* kTag = "MinutesUi";
 static constexpr const char* kScreenId = "minutes";
-static constexpr lv_coord_t kPad = UiSx(18);
-static constexpr lv_coord_t kTitleH = UiSy(52);
-static constexpr lv_coord_t kFooterH = UiSy(60);
+static constexpr lv_coord_t kPad = UiSx(20);
+static constexpr lv_coord_t kStroke = 2;
+static constexpr lv_coord_t kCardRadius = UiSx(16);
+static constexpr lv_coord_t kPillRadius = UiSx(18);
+static constexpr lv_coord_t kButtonH = UiSy(76);
+static constexpr lv_coord_t kTouch = UiSx(72);       // 图标按钮的点按区边长
 static constexpr uint32_t kPollMs = 1000;
 static constexpr int64_t kEventsIntervalUs = 150LL * 1000 * 1000;  // 前台每 2.5 分钟看一次新纪要
-static constexpr int kFooterCells = 3;
+static constexpr int64_t kNoticeShowUs = 90LL * 1000 * 1000;       // 提醒卡片没人理时 90 秒后自己收起
 
 // 本文件私有的类型放匿名命名空间：别的页面也有同名的 struct Ui，LTO 下会触发 ODR 冲突
 namespace {
 
 enum class View : uint8_t { List, Detail, Transcript };
-enum class Filter : uint8_t { All, Todo, Processing };
-
-// 摘要文档的目录锚点（详情页底栏跳转用）
-enum Anchor : int { kAnchorSummary = 0, kAnchorPoints, kAnchorKeywords, kAnchorTodos };
 
 struct Ui {
     lv_obj_t* screen = nullptr;
-    lv_obj_t* title = nullptr;
-    lv_obj_t* action = nullptr;       // 标题行右侧「刷新」
-    lv_obj_t* content = nullptr;
-    lv_obj_t* summary = nullptr;      // 列表顶部的概况行（只改文字，不重建）
-    lv_obj_t* footer = nullptr;
-    lv_obj_t* footer_cells[kFooterCells] = {};
-    lv_coord_t content_top = 0;
-    lv_coord_t view_h = 0;
+    lv_obj_t* frame = nullptr;     // 状态栏以下的整块区域，切视图时清空重建
+    lv_obj_t* summary = nullptr;   // 列表刊头的「400 条 · 同步于 HH:MM」（只改文字，不重建）
+    lv_obj_t* notice = nullptr;    // 新纪要提醒卡片（屏幕的子对象，不随视图重建）
+    lv_obj_t* notice_sub = nullptr;
+    lv_coord_t top = 0;            // 状态栏高度
 };
 
 }  // namespace
@@ -76,7 +76,6 @@ static int64_t s_events_at_us = 0;
 
 static View s_view = View::List;
 // 列表
-static Filter s_filter = Filter::All;
 static std::string s_device;        // 设备筛选（空 = 全部）；接口给出设备列表时才出现
 static int s_list_page = 0;
 static int s_list_pages = 1;
@@ -89,7 +88,6 @@ static MinutesDetailPtr s_shown_detail;
 static MinutesFetchState s_shown_detail_state;
 static MinutesDoc s_doc;
 static int s_doc_page = 0;
-static bool s_doc_has_todos = false;
 // 逐字稿
 static int s_tr_page = 1;           // 网关页码（从 1 开始）
 static int s_tr_pages = 0;          // 网关总页数；0 = 还不知道
@@ -98,9 +96,13 @@ static bool s_tr_to_last = false;   // 往回翻到上一网关页时落在它�
 static MinutesTranscriptPtr s_shown_tr;
 static MinutesFetchState s_shown_tr_state;
 static MinutesDoc s_tr_doc;
+// 新纪要提醒
+static MinutesNotice s_notice;
+static int64_t s_notice_at_us = 0;
 
 static void ShowView(View view);
 static void OpenDetail(const std::string& id);
+static void RefreshCurrent();
 
 // ---- 小工具 -----------------------------------------------------------------------
 
@@ -110,12 +112,14 @@ static lv_obj_t* Box(lv_obj_t* parent, lv_coord_t w, lv_coord_t h) {
     lv_obj_set_size(obj, w, h);
     lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_GESTURE_BUBBLE);
     return obj;
 }
 
 static lv_obj_t* Label(lv_obj_t* parent, const char* text, const lv_font_t* font) {
     lv_obj_t* label = lv_label_create(parent);
     lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_color(label, UiColorForeground(), 0);
     lv_label_set_text(label, text);
     lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE);
     return label;
@@ -123,25 +127,97 @@ static lv_obj_t* Label(lv_obj_t* parent, const char* text, const lv_font_t* font
 
 // 单行、超长省略
 static lv_obj_t* LineLabel(lv_obj_t* parent, const std::string& text, const lv_font_t* font, lv_coord_t width) {
-    lv_obj_t* label = Label(parent, ScreenEllipsizeText(text, font, width).c_str(), font);
-    return label;
+    return Label(parent, ScreenEllipsizeText(text, font, width).c_str(), font);
 }
 
-// 小标签：「新」实心反色，「处理中」细框
-static lv_obj_t* Tag(lv_obj_t* parent, const char* text, bool filled) {
+// 2px 圆角线框
+static void StyleFrame(lv_obj_t* obj, lv_coord_t radius, lv_coord_t border = kStroke) {
+    lv_obj_set_style_bg_color(obj, UiColorBackground(), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(obj, UiColorForeground(), 0);
+    lv_obj_set_style_border_width(obj, border, 0);
+    lv_obj_set_style_radius(obj, radius, 0);
+}
+
+static void MakeClickable(lv_obj_t* obj, lv_event_cb_t callback, void* user_data = nullptr) {
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+    HapticAttachClick(obj);
+    lv_obj_add_event_cb(obj, callback, LV_EVENT_CLICKED, user_data);
+}
+
+// 圆角小标签：「处理中」「3 项待办」「A2」细框，「新」实心反色
+static lv_obj_t* Pill(lv_obj_t* parent, const char* text, bool filled, lv_coord_t radius = kPillRadius) {
     const lv_font_t* font = UiFont(UiFontRole::Caption);
-    lv_obj_t* tag = Box(parent, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_hor(tag, UiSx(8), 0);
-    lv_obj_set_style_pad_ver(tag, UiSy(1), 0);
-    lv_obj_set_style_radius(tag, UiSx(6), 0);
-    lv_obj_set_style_border_width(tag, filled ? 0 : 1, 0);
-    lv_obj_set_style_border_color(tag, UiColorForeground(), 0);
-    lv_obj_set_style_bg_color(tag, UiColorForeground(), 0);
-    lv_obj_set_style_bg_opa(tag, filled ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-    lv_obj_t* label = Label(tag, text, font);
-    lv_obj_set_style_text_color(label, filled ? UiColorBackground() : UiColorForeground(), 0);
-    lv_obj_update_layout(tag);
-    return tag;
+    lv_obj_t* pill = Box(parent, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_hor(pill, UiSx(14), 0);
+    lv_obj_set_style_pad_ver(pill, UiSy(2), 0);
+    StyleFrame(pill, radius);
+    if (filled) {
+        lv_obj_set_style_bg_color(pill, UiColorForeground(), 0);
+    }
+    lv_obj_t* label = Label(pill, text, font);
+    if (filled) {
+        lv_obj_set_style_text_color(label, UiColorBackground(), 0);
+    }
+    lv_obj_update_layout(pill);
+    return pill;
+}
+
+// 字体图标（Font Awesome 30px 线条版里有的：返回箭头、刷新、铃铛、左右尖括号）
+static lv_obj_t* Glyph(lv_obj_t* parent, const char* glyph) {
+    return Label(parent, glyph, &font_awesome_30_1);
+}
+
+// 大点击区的图标按钮
+static lv_obj_t* IconButton(lv_obj_t* parent, const char* glyph, lv_event_cb_t callback) {
+    lv_obj_t* button = Box(parent, kTouch, kTouch);
+    MakeClickable(button, callback);
+    lv_obj_center(Glyph(button, glyph));
+    return button;
+}
+
+// 圆角大按钮：可带左 / 右尖括号
+static lv_obj_t* PillButton(lv_obj_t* parent, const char* text, lv_coord_t w, lv_coord_t h, lv_event_cb_t callback,
+                            const char* left_glyph = nullptr, const char* right_glyph = nullptr) {
+    lv_obj_t* button = Box(parent, w, h);
+    StyleFrame(button, UiSx(20));
+    MakeClickable(button, callback);
+    lv_obj_t* row = Box(button, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, UiSx(12), 0);
+    if (left_glyph != nullptr) {
+        Glyph(row, left_glyph);
+    }
+    Label(row, text, UiFont(UiFontRole::TitleEmphasis));
+    if (right_glyph != nullptr) {
+        Glyph(row, right_glyph);
+    }
+    lv_obj_center(row);
+    return button;
+}
+
+static lv_obj_t* Rule(lv_obj_t* parent, lv_coord_t x, lv_coord_t y, lv_coord_t w) {
+    lv_obj_t* rule = Box(parent, w, 1);
+    lv_obj_set_pos(rule, x, y);
+    lv_obj_set_style_bg_color(rule, UiColorForeground(), 0);
+    lv_obj_set_style_bg_opa(rule, LV_OPA_COVER, 0);
+    return rule;
+}
+
+// 刊头的声波线条图标：几根圆头竖条
+static void DrawWave(lv_obj_t* parent, lv_coord_t x, lv_coord_t y, lv_coord_t h) {
+    static constexpr int kHeights[] = {30, 60, 100, 70, 40};  // 相对高度（%）
+    const lv_coord_t bar = UiSx(5);
+    const lv_coord_t step = UiSx(10);
+    for (size_t i = 0; i < sizeof(kHeights) / sizeof(kHeights[0]); ++i) {
+        const lv_coord_t bh = std::max<lv_coord_t>(bar, h * kHeights[i] / 100);
+        lv_obj_t* stick = Box(parent, bar, bh);
+        lv_obj_set_pos(stick, x + static_cast<lv_coord_t>(i) * step, y + (h - bh) / 2);
+        lv_obj_set_style_bg_color(stick, UiColorForeground(), 0);
+        lv_obj_set_style_bg_opa(stick, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(stick, LV_RADIUS_CIRCLE, 0);
+    }
 }
 
 static size_t Utf8Count(const std::string& text) {
@@ -187,6 +263,13 @@ static std::string FormatDay(int64_t epoch) {
     return text;
 }
 
+static std::string Join(const std::string& a, const std::string& b, const char* sep = " · ") {
+    if (a.empty()) {
+        return b;
+    }
+    return b.empty() ? a : a + sep + b;
+}
+
 // 前台持有「前台联网」需求，待机与离页时归还
 static void SyncPowerHolds() {
     const bool foreground = s_ui.screen != nullptr && !s_power_paused;
@@ -212,98 +295,70 @@ static void RequestView(View view) {
     }
 }
 
-// ---- 页面骨架 ---------------------------------------------------------------------
+// ---- 分页手势与说明 ---------------------------------------------------------------
 
-static void SetFooter(const char* const texts[kFooterCells], int selected, const bool enabled[kFooterCells]) {
-    for (int i = 0; i < kFooterCells; ++i) {
-        lv_obj_t* cell = s_ui.footer_cells[i];
-        if (cell == nullptr) {
-            continue;
-        }
-        const bool current = i == selected;
-        lv_obj_set_style_bg_color(cell, current ? UiColorForeground() : UiColorBackground(), 0);
-        lv_obj_set_style_bg_opa(cell, current ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_obj_t* label = lv_obj_get_child(cell, 0);
-        lv_label_set_text(label, texts[i]);
-        // 不可用的格子只是不响应点按（1 位屏上半透明文字会被二值化吃掉，不做变淡）
-        lv_obj_set_style_text_color(label, current ? UiColorBackground() : UiColorForeground(), 0);
-        lv_obj_set_flag(cell, LV_OBJ_FLAG_CLICKABLE, enabled[i]);
-    }
-}
-
-static void OnFooterClicked(lv_event_t* event);
-
-static void CreateFooter(lv_obj_t* screen) {
-    lv_obj_t* footer = Box(screen, LV_HOR_RES, kFooterH);
-    lv_obj_align(footer, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_border_side(footer, LV_BORDER_SIDE_TOP, 0);
-    lv_obj_set_style_border_width(footer, 1, 0);
-    lv_obj_set_style_border_color(footer, UiColorForeground(), 0);
-    const lv_coord_t cell_w = LV_HOR_RES / kFooterCells;
-    for (int i = 0; i < kFooterCells; ++i) {
-        lv_obj_t* cell = Box(footer, cell_w, kFooterH);
-        lv_obj_set_pos(cell, i * cell_w, 0);
-        lv_obj_add_flag(cell, LV_OBJ_FLAG_CLICKABLE);
-        HapticAttachClick(cell);
-        lv_obj_add_event_cb(cell, OnFooterClicked, LV_EVENT_CLICKED, reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
-        lv_obj_t* label = Label(cell, "", UiFont(UiFontRole::Body));
-        lv_obj_center(label);
-        s_ui.footer_cells[i] = cell;
-    }
-    s_ui.footer = footer;
-}
-
-// 内容区里的分页容器：接上下滑翻页手势
 static bool TurnByGesture(void*, int delta);
 
-static lv_obj_t* CreatePageBox() {
-    lv_obj_t* page = Box(s_ui.content, LV_HOR_RES, s_ui.view_h);
-    lv_obj_add_flag(page, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_clear_flag(page, LV_OBJ_FLAG_GESTURE_BUBBLE);
+// 正文区：接上下滑翻页手势
+static lv_obj_t* CreateBody(lv_coord_t y, lv_coord_t h) {
+    lv_obj_t* body = Box(s_ui.frame, LV_HOR_RES, h);
+    lv_obj_set_pos(body, 0, y);
+    lv_obj_add_flag(body, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(body, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_event_cb(
-        page, [](lv_event_t* event) { ScreenHandlePagedGesture(event, TurnByGesture, nullptr); }, LV_EVENT_GESTURE,
+        body, [](lv_event_t* event) { ScreenHandlePagedGesture(event, TurnByGesture, nullptr); }, LV_EVENT_GESTURE,
         nullptr);
-    return page;
+    return body;
 }
 
-// 内容区居中的一段说明（未配置、出错、加载中）
-static void BuildGuide(const std::string& text) {
-    lv_obj_t* page = CreatePageBox();
-    const lv_coord_t width = LV_HOR_RES - 4 * kPad;
-    MinutesDoc doc;
-    doc.Add(MinutesBlockKind::Notice, text);
-    doc.Layout(width, s_ui.view_h);
-    // 估算高度后垂直居中：一行约 40px，够用即可
-    lv_obj_t* holder = Box(page, width, LV_SIZE_CONTENT);
-    doc.Render(holder, 0, 0, 0);
-    lv_obj_update_layout(holder);
-    lv_obj_align(holder, LV_ALIGN_CENTER, 0, -UiSy(40));
+// 正文区居中的一张说明卡片（未配置、出错、加载中）；retry 为 true 时点卡片重试
+static void BuildGuide(lv_obj_t* body, const std::string& text, bool retry) {
+    const lv_coord_t width = LV_HOR_RES - 2 * kPad;
+    lv_obj_t* card = Box(body, width, LV_SIZE_CONTENT);
+    StyleFrame(card, kCardRadius);
+    lv_obj_set_style_pad_all(card, UiSx(28), 0);
+    lv_obj_t* label = Label(card, text.c_str(), UiFont(UiFontRole::Body));
+    lv_obj_set_width(label, width - 2 * UiSx(28));
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(label, UiSy(6), 0);
+    if (retry) {
+        MakeClickable(card, [](lv_event_t*) { RefreshCurrent(); });
+    }
+    lv_obj_update_layout(card);
+    lv_obj_align(card, LV_ALIGN_CENTER, 0, -UiSy(40));
+}
+
+static std::string ErrorGuide(MinutesError error) {
+    std::string text = MinutesErrorText(error);
+    return text + "\n\n点这里重试";
 }
 
 static std::string ConfigGuide(MinutesConfig config) {
     std::string text = config == MinutesConfig::Invalid ? "服务器配置格式不对" : "未配置服务器";
     text.append("\n\n请用 U 盘模式在存储卡放入文件：\nmetalio/e-ink/settings/gateway.txt\n\n第一行：网关地址\n"
-                "（如 https://metalio.example.com）\n第二行：设备令牌\n\n放好后点右上角「刷新」");
+                "（如 https://metalio.example.com）\n第二行：设备令牌\n\n放好后点这里重试");
     return text;
+}
+
+// 页码小字（多页时才显示）
+static void PageMark(lv_obj_t* parent, int page, int pages, lv_coord_t y) {
+    if (pages <= 1) {
+        return;
+    }
+    char text[24];
+    std::snprintf(text, sizeof(text), "%d / %d", page + 1, pages);
+    lv_obj_t* label = Label(parent, text, UiFont(UiFontRole::Caption));
+    lv_obj_update_layout(label);
+    lv_obj_set_pos(label, (LV_HOR_RES - lv_obj_get_width(label)) / 2, y);
 }
 
 // ---- 列表视图 ---------------------------------------------------------------------
 
-static lv_coord_t RowHeight() {
-    return UiSy(12) + UiFont(UiFontRole::Emphasis)->line_height + UiSy(4) + UiFont(UiFontRole::Caption)->line_height +
-           UiSy(12);
-}
-
-static bool RowVisible(const MinutesRow& row) {
-    switch (s_filter) {
-        case Filter::Todo:
-            return row.todo_n > 0;
-        case Filter::Processing:
-            return row.processing;
-        case Filter::All:
-        default:
-            return true;
-    }
+static lv_coord_t CardHeight() {
+    return UiSy(16) + UiFont(UiFontRole::TitleEmphasis)->line_height + UiSy(4) +
+           UiFont(UiFontRole::Caption)->line_height + UiSy(10) + UiFont(UiFontRole::Caption)->line_height + UiSy(4) +
+           UiSy(16);
 }
 
 static std::string SummaryText() {
@@ -312,20 +367,18 @@ static std::string SummaryText() {
     if (list) {
         if (list->total >= 0) {
             text = std::to_string(list->total) + " 条";
-        } else if (!list->note.empty()) {
-            text = list->note;
         } else {
-            text = std::to_string(list->rows.size()) + " 条";
+            text = std::to_string(list->rows.size()) + " 条";  // 接口还没有总条数：显示本次拿到的条数
         }
         const std::string synced = FormatClock(list->synced_at);
         if (!synced.empty()) {
-            text.append(" · 最后同步 ").append(synced);
+            text.append(" · 同步于 ").append(synced);
         }
     }
     if (s_shown_list_state.loading) {
-        text.append(text.empty() ? "" : " · ").append("刷新中…");
+        text = Join(text, "刷新中…");
     } else if (s_shown_list_state.error != MinutesError::None && list) {
-        text.append(" · 刷新失败：").append(MinutesErrorText(s_shown_list_state.error));
+        text = Join(text, std::string("刷新失败：") + MinutesErrorText(s_shown_list_state.error));
     }
     return text;
 }
@@ -334,23 +387,16 @@ static void UpdateSummary() {
     if (s_ui.summary == nullptr) {
         return;
     }
-    char page[24];
-    std::snprintf(page, sizeof(page), "%d/%d", s_list_page + 1, s_list_pages);
-    std::string text = SummaryText();
     const lv_font_t* font = UiFont(UiFontRole::Caption);
-    const lv_coord_t page_w = s_list_pages > 1 ? ScreenMeasureTextWidth(font, page) + UiSx(12) : 0;
-    text = ScreenEllipsizeText(text, font, LV_HOR_RES - 2 * kPad - page_w);
-    // 概况在左（子标签 0）、页码在右（子标签 1）
-    lv_label_set_text(lv_obj_get_child(s_ui.summary, 0), text.c_str());
-    lv_label_set_text(lv_obj_get_child(s_ui.summary, 1), s_list_pages > 1 ? page : "");
+    const lv_coord_t width = LV_HOR_RES - 2 * kPad - UiSx(70) - kTouch;
+    lv_label_set_text(s_ui.summary, ScreenEllipsizeText(SummaryText(), font, width).c_str());
 }
 
 static void OnRowClicked(lv_event_t* event) {
     const auto index = static_cast<size_t>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(event)));
-    if (!s_shown_list || index >= s_shown_list->rows.size()) {
-        return;
+    if (s_shown_list && index < s_shown_list->rows.size()) {
+        OpenDetail(s_shown_list->rows[index].id);
     }
-    OpenDetail(s_shown_list->rows[index].id);
 }
 
 static void OnDeviceClicked(lv_event_t*) {
@@ -372,146 +418,140 @@ static void OnDeviceClicked(lv_event_t*) {
     RequestView(View::List);
 }
 
-static void BuildRow(lv_obj_t* parent, const MinutesRow& row, size_t index, lv_coord_t y, lv_coord_t row_h) {
+// 一条会议：圆角卡片（粗体标题、时间 · 时长、状态 / 待办标签；设备标签只在 device 有值时出现）
+static void BuildCard(lv_obj_t* parent, const MinutesRow& row, size_t index, lv_coord_t y, lv_coord_t h) {
     const lv_coord_t width = LV_HOR_RES - 2 * kPad;
-    lv_obj_t* item = Box(parent, LV_HOR_RES, row_h);
-    lv_obj_set_pos(item, 0, y);
-    lv_obj_add_flag(item, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(item, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    HapticAttachClick(item);
-    lv_obj_add_event_cb(item, OnRowClicked, LV_EVENT_CLICKED, reinterpret_cast<void*>(static_cast<uintptr_t>(index)));
-    // 行底细线
-    lv_obj_t* rule = Box(item, width, 1);
-    lv_obj_set_pos(rule, kPad, row_h - 1);
-    lv_obj_set_style_bg_color(rule, UiColorForeground(), 0);
-    lv_obj_set_style_bg_opa(rule, LV_OPA_COVER, 0);
+    const lv_coord_t inner = width - 2 * UiSx(20);
+    lv_obj_t* card = Box(parent, width, h);
+    lv_obj_set_pos(card, kPad, y);
+    StyleFrame(card, kCardRadius);
+    MakeClickable(card, OnRowClicked, reinterpret_cast<void*>(static_cast<uintptr_t>(index)));
 
-    const lv_font_t* title_font = UiFont(UiFontRole::Emphasis);
+    const lv_font_t* title_font = UiFont(UiFontRole::TitleEmphasis);
     const lv_font_t* meta_font = UiFont(UiFontRole::Caption);
-    const lv_coord_t title_y = UiSy(12);
+    const lv_coord_t x = UiSx(20) - kStroke;
+    const lv_coord_t title_y = UiSy(16) - kStroke;
     const lv_coord_t meta_y = title_y + title_font->line_height + UiSy(4);
+    const lv_coord_t tag_y = meta_y + meta_font->line_height + UiSy(10);
 
-    lv_coord_t title_w = width;
+    lv_coord_t title_w = inner;
+    if (!row.device.empty()) {
+        lv_obj_t* device = Pill(card, row.device.c_str(), false, UiSx(8));
+        lv_obj_set_style_pad_hor(device, UiSx(8), 0);
+        lv_obj_update_layout(device);
+        lv_obj_set_pos(device, x + inner - lv_obj_get_width(device),
+                       title_y + (title_font->line_height - lv_obj_get_height(device)) / 2);
+        title_w -= lv_obj_get_width(device) + UiSx(12);
+    }
+    lv_obj_t* title = LineLabel(card, row.title.empty() ? "未命名听记" : row.title, title_font, title_w);
+    lv_obj_set_pos(title, x, title_y);
+
+    std::string meta = Join(row.when, row.dur);
+    lv_obj_t* meta_label = LineLabel(card, meta, meta_font, inner);
+    lv_obj_set_pos(meta_label, x, meta_y);
+
+    // 标签行：新 · 处理中 / N 项待办 / 已完成
+    lv_coord_t tag_x = x;
+    const auto place = [&](lv_obj_t* pill) {
+        lv_obj_set_pos(pill, tag_x, tag_y);
+        tag_x += lv_obj_get_width(pill) + UiSx(10);
+    };
     if (MinutesIsFresh(row.id)) {
-        lv_obj_t* tag = Tag(item, "新", true);
-        lv_obj_set_pos(tag, kPad + width - lv_obj_get_width(tag),
-                       title_y + (title_font->line_height - lv_obj_get_height(tag)) / 2);
-        title_w -= lv_obj_get_width(tag) + UiSx(10);
+        place(Pill(card, "新", true));
     }
-    lv_obj_t* title = LineLabel(item, row.title.empty() ? "未命名听记" : row.title, title_font, title_w);
-    lv_obj_set_pos(title, kPad, title_y);
-
-    std::string meta = row.when;
-    if (!row.dur.empty()) {
-        meta.append(meta.empty() ? "" : " · ").append(row.dur);
-    }
-    if (row.todo_n > 0) {
-        meta.append(meta.empty() ? "" : " · ").append("待办 ").append(std::to_string(row.todo_n));
-    }
-    if (!row.device.empty() && s_device.empty()) {
-        meta.append(meta.empty() ? "" : " · ").append(row.device);
-    }
-    lv_coord_t meta_w = width;
     if (row.processing) {
-        lv_obj_t* tag = Tag(item, row.state_text.empty() ? "处理中" : row.state_text.c_str(), false);
-        lv_obj_set_pos(tag, kPad + width - lv_obj_get_width(tag),
-                       meta_y + (meta_font->line_height - lv_obj_get_height(tag)) / 2);
-        meta_w -= lv_obj_get_width(tag) + UiSx(10);
+        place(Pill(card, row.state_text.empty() ? "处理中" : row.state_text.c_str(), false));
+    } else if (row.todo_n > 0) {
+        place(Pill(card, (std::to_string(row.todo_n) + " 项待办").c_str(), false));
+    } else {
+        place(Pill(card, "无待办", false));
     }
-    lv_obj_t* meta_label = LineLabel(item, meta, meta_font, meta_w);
-    lv_obj_set_pos(meta_label, kPad, meta_y);
+}
+
+static void OnRefreshClicked(lv_event_t*) {
+    RefreshCurrent();
+}
+
+static void BuildListHeader(lv_coord_t& y) {
+    const lv_font_t* title_font = UiFont(UiFontRole::TitleEmphasis);
+    const lv_font_t* caption = UiFont(UiFontRole::Caption);
+    const lv_coord_t head_h = UiSy(12) + title_font->line_height + caption->line_height + UiSy(12);
+    lv_obj_t* head = Box(s_ui.frame, LV_HOR_RES, head_h);
+    lv_obj_set_pos(head, 0, y);
+    DrawWave(head, kPad + UiSx(4), UiSy(12), title_font->line_height + caption->line_height);
+    const lv_coord_t text_x = kPad + UiSx(70);
+    lv_obj_t* title = Label(head, "听记", title_font);
+    lv_obj_set_pos(title, text_x, UiSy(12));
+    s_ui.summary = Label(head, "", caption);
+    lv_obj_set_pos(s_ui.summary, text_x, UiSy(12) + title_font->line_height);
+    lv_obj_t* refresh = IconButton(head, FONT_AWESOME_ARROWS_ROTATE, OnRefreshClicked);
+    lv_obj_align(refresh, LV_ALIGN_RIGHT_MID, -kPad + UiSx(14), 0);
+    UpdateSummary();
+    y += head_h;
 }
 
 static void BuildList() {
+    lv_coord_t y = s_ui.top;
+    BuildListHeader(y);
+    const lv_coord_t mark_h = UiFont(UiFontRole::Caption)->line_height + UiSy(12);
+    const lv_coord_t body_h = LV_VER_RES - y;
+    lv_obj_t* body = CreateBody(y, body_h);
+
     const MinutesConfig config = s_shown_config;
     if (config == MinutesConfig::Missing || config == MinutesConfig::Invalid) {
-        BuildGuide(ConfigGuide(config));
+        BuildGuide(body, ConfigGuide(config), true);
         return;
     }
     if (config == MinutesConfig::NoSd) {
-        BuildGuide("读不到存储卡\n\n听记的服务器配置放在存储卡上，\n插好存储卡后点右上角「刷新」");
+        BuildGuide(body, "读不到存储卡\n\n听记的服务器配置放在存储卡上，\n插好后点这里重试", true);
         return;
     }
     const MinutesListPtr& list = s_shown_list;
     if (!list) {
-        if (s_shown_list_state.error != MinutesError::None && !s_shown_list_state.loading) {
-            std::string text = MinutesErrorText(s_shown_list_state.error);
-            text.append("\n\n点右上角「刷新」重试");
-            BuildGuide(text);
-        } else {
-            BuildGuide("正在加载…");
-        }
+        const bool failed = s_shown_list_state.error != MinutesError::None && !s_shown_list_state.loading;
+        BuildGuide(body, failed ? ErrorGuide(s_shown_list_state.error) : "正在加载…", failed);
         return;
     }
-    lv_obj_t* page = CreatePageBox();
-    const lv_font_t* caption = UiFont(UiFontRole::Caption);
-    lv_coord_t y = UiSy(8);
-
-    // 概况行：左边条数与同步时间，右边页码
-    s_ui.summary = Box(page, LV_HOR_RES - 2 * kPad, caption->line_height);
-    lv_obj_set_pos(s_ui.summary, kPad, y);
-    lv_obj_t* summary_left = Label(s_ui.summary, "", caption);
-    lv_obj_align(summary_left, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t* summary_page = Label(s_ui.summary, "", caption);
-    lv_obj_align(summary_page, LV_ALIGN_RIGHT_MID, 0, 0);
-    y += caption->line_height + UiSy(6);
-
+    lv_coord_t top = UiSy(4);
     // 设备筛选：接口给出设备列表时才出现
     if (!list->devices.empty()) {
-        std::string text = "设备：" + (s_device.empty() ? std::string("全部") : s_device) + "  ›";
-        lv_obj_t* device = Label(page, text.c_str(), UiFont(UiFontRole::CaptionEmphasis));
-        lv_obj_set_pos(device, kPad, y);
-        lv_obj_add_flag(device, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t* device = Pill(body, ("设备：" + (s_device.empty() ? std::string("全部") : s_device)).c_str(), false);
+        lv_obj_set_pos(device, kPad, top);
+        MakeClickable(device, OnDeviceClicked);
         lv_obj_set_ext_click_area(device, UiSy(12));
-        HapticAttachClick(device);
-        lv_obj_add_event_cb(device, OnDeviceClicked, LV_EVENT_CLICKED, nullptr);
-        y += caption->line_height + UiSy(6);
+        top += lv_obj_get_height(device) + UiSy(12);
     }
-
-    // 服务器上的千问授权失效：列表仍显示缓存，顶部一条提示
+    // 服务器上的千问授权失效：仍显示缓存，顶部一条反色提示
     if (list->auth == MinutesAuth::NeedReauth || list->auth == MinutesAuth::NotConfigured) {
         const char* text = list->auth == MinutesAuth::NeedReauth ? "需要重新授权（在服务器上运行授权脚本）"
                                                                   : "服务器还没有授权千问听记（在服务器上运行授权脚本）";
-        lv_obj_t* banner = Box(page, LV_HOR_RES - 2 * kPad, LV_SIZE_CONTENT);
-        lv_obj_set_pos(banner, kPad, y);
+        lv_obj_t* banner = Box(body, LV_HOR_RES - 2 * kPad, LV_SIZE_CONTENT);
+        lv_obj_set_pos(banner, kPad, top);
+        StyleFrame(banner, kCardRadius);
         lv_obj_set_style_bg_color(banner, UiColorForeground(), 0);
-        lv_obj_set_style_bg_opa(banner, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(banner, UiSx(8), 0);
-        lv_obj_set_style_pad_all(banner, UiSx(10), 0);
+        lv_obj_set_style_pad_all(banner, UiSx(14), 0);
         lv_obj_t* label = Label(banner, text, UiFont(UiFontRole::CaptionEmphasis));
-        lv_obj_set_width(label, LV_HOR_RES - 2 * kPad - 2 * UiSx(10));
+        lv_obj_set_width(label, LV_HOR_RES - 2 * kPad - 2 * UiSx(14));
         lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
         lv_obj_set_style_text_color(label, UiColorBackground(), 0);
         lv_obj_update_layout(banner);
-        y += lv_obj_get_height(banner) + UiSy(6);
+        top += lv_obj_get_height(banner) + UiSy(12);
     }
-
-    lv_obj_t* top_rule = Box(page, LV_HOR_RES - 2 * kPad, 1);
-    lv_obj_set_pos(top_rule, kPad, y);
-    lv_obj_set_style_bg_color(top_rule, UiColorForeground(), 0);
-    lv_obj_set_style_bg_opa(top_rule, LV_OPA_COVER, 0);
-    y += 1;
-
-    std::vector<size_t> visible;
-    for (size_t i = 0; i < list->rows.size(); ++i) {
-        if (RowVisible(list->rows[i])) {
-            visible.push_back(i);
-        }
-    }
-    const lv_coord_t row_h = RowHeight();
-    const int per_page = std::max<int>(1, static_cast<int>((s_ui.view_h - y) / row_h));
-    s_list_pages = std::max<int>(1, (static_cast<int>(visible.size()) + per_page - 1) / per_page);
+    const lv_coord_t card_h = CardHeight();
+    const lv_coord_t gap = UiSy(14);
+    const int per_page = std::max<int>(1, static_cast<int>((body_h - top - mark_h + gap) / (card_h + gap)));
+    const int count = static_cast<int>(list->rows.size());
+    s_list_pages = std::max(1, (count + per_page - 1) / per_page);
     s_list_page = std::clamp(s_list_page, 0, s_list_pages - 1);
-    if (visible.empty()) {
-        lv_obj_t* empty = Label(page, s_filter == Filter::All ? "还没有听记" : "没有符合条件的听记", UiFont());
-        lv_obj_align(empty, LV_ALIGN_CENTER, 0, 0);
+    if (count == 0) {
+        BuildGuide(body, "还没有听记", false);
+        return;
     }
-    const size_t first = static_cast<size_t>(s_list_page * per_page);
-    for (size_t i = first; i < visible.size() && i < first + per_page; ++i) {
-        BuildRow(page, list->rows[visible[i]], visible[i], y, row_h);
-        y += row_h;
+    for (int i = s_list_page * per_page; i < count && i < (s_list_page + 1) * per_page; ++i) {
+        BuildCard(body, list->rows[static_cast<size_t>(i)], static_cast<size_t>(i), top, card_h);
+        top += card_h + gap;
     }
-    UpdateSummary();
+    PageMark(body, s_list_page, s_list_pages, body_h - mark_h + UiSy(2));
 }
 
 // ---- 详情视图 ---------------------------------------------------------------------
@@ -528,7 +568,7 @@ static bool IsSentenceEnd(const std::string& text) {
 }
 
 // 摘要段落：「· 」开头为列表项；短且不以标点结尾的当小标题；网关遗留的「图片」占位与重复的「主题/时间/参与人」行跳过
-static void AddParagraph(MinutesDoc& doc, const std::string& paragraph, int anchor) {
+static void AddParagraph(MinutesDoc& doc, const std::string& paragraph) {
     if (paragraph == "图片" || ((StartsWith(paragraph, "主题:") || StartsWith(paragraph, "主题：")) &&
                                 paragraph.find("时间") != std::string::npos)) {
         return;
@@ -538,121 +578,150 @@ static void AddParagraph(MinutesDoc& doc, const std::string& paragraph, int anch
         if (StartsWith(paragraph, prefix)) {
             const std::string text = paragraph.substr(std::strlen(prefix));
             if (!text.empty()) {
-                doc.Add(MinutesBlockKind::Bullet, text, anchor);
+                doc.Add(MinutesBlockKind::Bullet, text);
             }
             return;
         }
     }
-    if (Utf8Count(paragraph) <= 18 && !IsSentenceEnd(paragraph)) {
-        doc.Add(MinutesBlockKind::Heading, paragraph, anchor);
-    } else {
-        doc.Add(MinutesBlockKind::Text, paragraph, anchor);
-    }
+    doc.Add(Utf8Count(paragraph) <= 18 && !IsSentenceEnd(paragraph) ? MinutesBlockKind::Heading
+                                                                     : MinutesBlockKind::Text,
+            paragraph);
 }
 
+// 摘要、要点、关键词、待办各一张卡片
 static void BuildDetailDoc(const MinutesDetail& detail) {
     s_doc.Clear();
-    const MinutesRow& row = detail.row;
-    s_doc.Add(MinutesBlockKind::Title, row.title.empty() ? "未命名听记" : row.title);
-    std::string meta = row.when;
-    if (!row.dur.empty()) {
-        meta.append(meta.empty() ? "" : " · ").append(row.dur);
-    }
-    if (!row.state_text.empty()) {
-        meta.append(meta.empty() ? "" : " · ").append(row.state_text);
-    }
-    if (!row.device.empty()) {
-        meta.append(" · ").append(row.device);
-    }
-    if (!meta.empty()) {
-        s_doc.Add(MinutesBlockKind::Meta, meta);
-    }
-    if (!detail.speakers.empty()) {
-        std::string speakers = "发言人：";
-        for (size_t i = 0; i < detail.speakers.size(); ++i) {
-            speakers.append(i == 0 ? "" : "、").append(detail.speakers[i]);
-        }
-        s_doc.Add(MinutesBlockKind::Meta, speakers);
-    }
+    int card = 0;
     if (detail.auth == MinutesAuth::NeedReauth) {
-        s_doc.Add(MinutesBlockKind::Meta, "（需要重新授权：在服务器上运行授权脚本；以下为已同步的内容）");
+        s_doc.Add(MinutesBlockKind::Meta, "需要重新授权（在服务器上运行授权脚本）；以下为已同步的内容");
     }
-
-    s_doc.Add(MinutesBlockKind::Section, "摘要", kAnchorSummary);
+    s_doc.SetCard(card++);
+    s_doc.AddSection("摘要", MinutesIcon::Summary);
     if (detail.paragraphs.empty()) {
-        s_doc.Add(MinutesBlockKind::Text, row.processing ? "纪要生成中，完成后会提醒。" : "这条听记没有摘要。");
+        s_doc.Add(MinutesBlockKind::Text, detail.row.processing ? "纪要生成中，完成后会提醒。" : "这条听记没有摘要。");
     }
     for (const auto& paragraph : detail.paragraphs) {
-        AddParagraph(s_doc, paragraph, -1);
+        AddParagraph(s_doc, paragraph);
     }
     if (!detail.points.empty()) {
-        s_doc.Add(MinutesBlockKind::Section, "要点", kAnchorPoints);
+        s_doc.SetCard(card++);
+        s_doc.AddSection("要点", MinutesIcon::Points);
         for (const auto& point : detail.points) {
             s_doc.Add(MinutesBlockKind::Bullet, point);
         }
     }
     if (!detail.keywords.empty()) {
-        s_doc.Add(MinutesBlockKind::Section, "关键词", kAnchorKeywords);
+        s_doc.SetCard(card++);
+        s_doc.AddSection("关键词", MinutesIcon::Keywords);
         std::string words;
         for (size_t i = 0; i < detail.keywords.size(); ++i) {
             words.append(i == 0 ? "" : "、").append(detail.keywords[i]);
         }
         s_doc.Add(MinutesBlockKind::Text, words);
     }
-    s_doc_has_todos = !detail.todos.empty();
-    if (s_doc_has_todos) {
-        s_doc.Add(MinutesBlockKind::Section, "行动项（" + std::to_string(detail.todos.size()) + "）", kAnchorTodos);
+    if (!detail.todos.empty()) {
+        s_doc.SetCard(card++);
+        s_doc.AddSection("待办", MinutesIcon::Todo);
         for (const auto& todo : detail.todos) {
             std::string sub;
             if (!todo.owner.empty()) {
-                sub.append("负责人 ").append(todo.owner);
+                sub = "负责人：" + todo.owner;
             }
             if (todo.due > 0) {
-                sub.append(sub.empty() ? "" : " · ").append("截止 ").append(FormatDay(todo.due));
+                sub = Join(sub, FormatDay(todo.due), "    ");
             }
             if (todo.done) {
-                sub.append(sub.empty() ? "" : " · ").append("已完成");
+                sub = Join(sub, "已完成", "    ");
             }
             s_doc.AddTodo(todo.text, sub, todo.done);
         }
     }
+    s_doc.SetCard(-1);
 }
 
-static lv_coord_t DocHeight() {
-    // 底部留一行给页码
-    return s_ui.view_h - UiSy(12) - UiFont(UiFontRole::Caption)->line_height - UiSy(10);
+static void OnBackClicked(lv_event_t*);
+
+// 返回箭头 + 居中标题；返回标题区底部 y
+static lv_coord_t BuildTitleBar(const std::string& title) {
+    const lv_font_t* font = UiFont(UiFontRole::TitleEmphasis);
+    const lv_coord_t bar_h = UiSy(76);
+    lv_obj_t* bar = Box(s_ui.frame, LV_HOR_RES, bar_h);
+    lv_obj_set_pos(bar, 0, s_ui.top);
+    lv_obj_t* back = IconButton(bar, FONT_AWESOME_ARROW_LEFT, OnBackClicked);
+    lv_obj_align(back, LV_ALIGN_LEFT_MID, kPad - UiSx(16), 0);
+    lv_obj_t* label = LineLabel(bar, title, font, LV_HOR_RES - 2 * (kPad + kTouch));
+    lv_obj_align(label, LV_ALIGN_CENTER, 0, 0);
+    return s_ui.top + bar_h;
 }
 
-static void RenderDoc(const MinutesDoc& doc, int page, const std::string& page_text) {
-    lv_obj_t* box = CreatePageBox();
-    doc.Render(box, page, kPad, UiSy(12));
-    if (!page_text.empty()) {
-        lv_obj_t* label = Label(box, page_text.c_str(), UiFont(UiFontRole::Caption));
-        lv_obj_align(label, LV_ALIGN_BOTTOM_RIGHT, -kPad, -UiSy(6));
+static lv_coord_t DetailHeader() {
+    const MinutesRow* row = s_shown_detail ? &s_shown_detail->row : nullptr;
+    if (row == nullptr && s_shown_list) {
+        // 详情还没到：先用列表里的标题与时间
+        for (const auto& r : s_shown_list->rows) {
+            if (r.id == s_detail_id) {
+                row = &r;
+                break;
+            }
+        }
     }
+    lv_coord_t y = BuildTitleBar(row && !row->title.empty() ? row->title : "纪要");
+    if (row == nullptr) {
+        return y;
+    }
+    const lv_font_t* caption = UiFont(UiFontRole::Caption);
+    const lv_coord_t width = LV_HOR_RES - 2 * kPad;
+    std::string meta = Join(row->when, row->dur);
+    if (row->processing) {
+        meta = Join(meta, row->state_text.empty() ? "处理中" : row->state_text);
+    }
+    if (!row->device.empty()) {
+        meta = Join(meta, row->device);
+    }
+    std::vector<std::string> lines = {meta};
+    if (s_shown_detail && !s_shown_detail->speakers.empty()) {
+        std::string speakers;
+        for (const auto& name : s_shown_detail->speakers) {
+            speakers = Join(speakers, name);
+        }
+        lines.push_back(speakers);
+    }
+    y -= UiSy(10);
+    for (const auto& text : lines) {
+        if (text.empty()) {
+            continue;
+        }
+        lv_obj_t* label = LineLabel(s_ui.frame, text, caption, width);
+        lv_obj_update_layout(label);
+        lv_obj_set_pos(label, (LV_HOR_RES - lv_obj_get_width(label)) / 2, y);
+        y += caption->line_height + UiSy(2);
+    }
+    return y + UiSy(10);
 }
+
+static void OnTranscriptClicked(lv_event_t*);
 
 static void BuildDetail() {
+    const lv_coord_t y = DetailHeader();
+    // 底部大按钮「查看逐字稿」
+    const lv_coord_t button_y = LV_VER_RES - kButtonH - UiSy(16);
+    lv_obj_t* button = PillButton(s_ui.frame, "查看逐字稿", LV_HOR_RES - 2 * kPad, kButtonH, OnTranscriptClicked);
+    lv_obj_set_pos(button, kPad, button_y);
+    const lv_coord_t mark_h = UiFont(UiFontRole::Caption)->line_height + UiSy(8);
+    lv_obj_t* body = CreateBody(y, button_y - y - UiSy(8));
     if (!s_shown_detail) {
-        if (s_shown_detail_state.error != MinutesError::None && !s_shown_detail_state.loading) {
-            std::string text = MinutesErrorText(s_shown_detail_state.error);
-            text.append("\n\n点右上角「刷新」重试");
-            BuildGuide(text);
-        } else {
-            BuildGuide("正在加载纪要…");
-        }
+        const bool failed = s_shown_detail_state.error != MinutesError::None && !s_shown_detail_state.loading;
+        BuildGuide(body, failed ? ErrorGuide(s_shown_detail_state.error) : "正在加载纪要…", failed);
         return;
     }
     if (s_doc.Empty()) {
         BuildDetailDoc(*s_shown_detail);
     }
-    s_doc.Layout(LV_HOR_RES - 2 * kPad, DocHeight());
+    const lv_coord_t doc_h = button_y - y - UiSy(8) - mark_h;
+    s_doc.Layout(LV_HOR_RES - 2 * kPad, doc_h);
     s_doc_page = std::clamp(s_doc_page, 0, s_doc.PageCount() - 1);
-    char page[24] = "";
-    if (s_doc.PageCount() > 1) {
-        std::snprintf(page, sizeof(page), "%d / %d", s_doc_page + 1, s_doc.PageCount());
-    }
-    RenderDoc(s_doc, s_doc_page, page);
+    s_doc.Render(body, s_doc_page, kPad, 0);
+    PageMark(body, s_doc_page, s_doc.PageCount(), doc_h + UiSy(2));
 }
 
 // ---- 逐字稿视图 -------------------------------------------------------------------
@@ -660,80 +729,155 @@ static void BuildDetail() {
 static void BuildTranscriptDoc(const MinutesTranscript& transcript) {
     s_tr_doc.Clear();
     if (transcript.items.empty()) {
-        s_tr_doc.Add(MinutesBlockKind::Notice, "这一页没有内容");
+        s_tr_doc.Add(MinutesBlockKind::Notice, "没有逐字稿内容");
         return;
     }
     for (const auto& item : transcript.items) {
-        std::string head = item.speaker.empty() ? "发言人" : item.speaker;
-        if (!item.ts.empty()) {
-            head.append(" · ").append(item.ts);
-        }
-        s_tr_doc.Add(MinutesBlockKind::Heading, head);
+        s_tr_doc.Add(MinutesBlockKind::Heading, Join(item.speaker.empty() ? "发言人" : item.speaker, item.ts));
         s_tr_doc.Add(MinutesBlockKind::Text, item.text);
     }
 }
 
+static bool PageBy(int delta);
+
 static void BuildTranscript() {
+    char title[48];
+    if (s_tr_pages > 0) {
+        std::snprintf(title, sizeof(title), "逐字稿 · 第 %d / %d 页", s_tr_page, s_tr_pages);
+    } else {
+        std::snprintf(title, sizeof(title), "逐字稿 · 第 %d 页", s_tr_page);
+    }
+    lv_coord_t y = BuildTitleBar(title);
+    Rule(s_ui.frame, kPad, y, LV_HOR_RES - 2 * kPad);
+    y += UiSy(14);
+    // 底部「‹ 上一页」「下一页 ›」
+    const lv_coord_t button_y = LV_VER_RES - kButtonH - UiSy(16);
+    const lv_coord_t button_w = (LV_HOR_RES - 2 * kPad) * 2 / 5;
+    lv_obj_t* prev = PillButton(s_ui.frame, "上一页", button_w, kButtonH, [](lv_event_t*) { PageBy(-1); },
+                                FONT_AWESOME_ANGLE_LEFT);
+    lv_obj_set_pos(prev, kPad, button_y);
+    lv_obj_t* next = PillButton(s_ui.frame, "下一页", button_w, kButtonH, [](lv_event_t*) { PageBy(1); }, nullptr,
+                                FONT_AWESOME_ANGLE_RIGHT);
+    lv_obj_set_pos(next, LV_HOR_RES - kPad - button_w, button_y);
+    lv_obj_t* body = CreateBody(y, button_y - y - UiSy(12));
     if (!s_shown_tr) {
-        if (s_shown_tr_state.error != MinutesError::None && !s_shown_tr_state.loading) {
-            std::string text = MinutesErrorText(s_shown_tr_state.error);
-            text.append("\n\n点右上角「刷新」重试");
-            BuildGuide(text);
-        } else {
-            BuildGuide("正在加载逐字稿…");
-        }
+        const bool failed = s_shown_tr_state.error != MinutesError::None && !s_shown_tr_state.loading;
+        BuildGuide(body, failed ? ErrorGuide(s_shown_tr_state.error) : "正在加载逐字稿…", failed);
         return;
     }
     if (s_tr_doc.Empty()) {
         BuildTranscriptDoc(*s_shown_tr);
     }
-    s_tr_doc.Layout(LV_HOR_RES - 2 * kPad, DocHeight());
+    s_tr_doc.Layout(LV_HOR_RES - 2 * kPad, button_y - y - UiSy(12));
     if (s_tr_to_last) {
         s_tr_sub = s_tr_doc.PageCount() - 1;
         s_tr_to_last = false;
     }
     s_tr_sub = std::clamp(s_tr_sub, 0, s_tr_doc.PageCount() - 1);
-    std::string page;
+    s_tr_doc.Render(body, s_tr_sub, kPad, 0);
+    // 网关的一页在屏上分几屏时，两个按钮中间标出第几屏
     if (s_tr_doc.PageCount() > 1) {
-        page = std::to_string(s_tr_sub + 1) + " / " + std::to_string(s_tr_doc.PageCount());
+        char text[16];
+        std::snprintf(text, sizeof(text), "%d/%d", s_tr_sub + 1, s_tr_doc.PageCount());
+        lv_obj_t* mark = Label(s_ui.frame, text, UiFont(UiFontRole::Caption));
+        lv_obj_update_layout(mark);
+        lv_obj_set_pos(mark, (LV_HOR_RES - lv_obj_get_width(mark)) / 2,
+                       button_y + (kButtonH - lv_obj_get_height(mark)) / 2);
     }
-    RenderDoc(s_tr_doc, s_tr_sub, page);
+}
+
+// ---- 新纪要提醒 -------------------------------------------------------------------
+
+static void HideNotice() {
+    if (s_ui.notice != nullptr) {
+        lv_obj_delete(s_ui.notice);
+    }
+    s_ui.notice = nullptr;
+    s_ui.notice_sub = nullptr;
+    s_notice = {};
+}
+
+// 「会议名 · N 项待办」；待办数取列表里的（事件不带待办数，列表刷新后会补上）
+static std::string NoticeSubtitle() {
+    int todo_n = 0;
+    if (s_shown_list) {
+        for (const auto& row : s_shown_list->rows) {
+            if (row.id == s_notice.id) {
+                todo_n = row.todo_n;
+                break;
+            }
+        }
+    }
+    std::string text = s_notice.title;
+    if (todo_n > 0) {
+        text = Join(text, std::to_string(todo_n) + " 项待办");
+    }
+    if (s_notice.count > 1) {
+        text = "共 " + std::to_string(s_notice.count) + " 条 · 最新：" + text;
+    }
+    return text;
+}
+
+static void ShowNotice(const MinutesNotice& notice) {
+    HideNotice();
+    s_notice = notice;
+    s_notice_at_us = esp_timer_get_time();
+    const lv_coord_t width = LV_HOR_RES - 2 * kPad;
+    const lv_coord_t pad = UiSx(22);
+    lv_obj_t* card = Box(s_ui.screen, width, LV_SIZE_CONTENT);
+    lv_obj_set_pos(card, kPad, s_ui.top + UiSy(8));
+    StyleFrame(card, UiSx(20), 3);
+    lv_obj_set_style_pad_all(card, pad, 0);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);  // 挡住下面的卡片，免得点穿
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    const lv_coord_t text_x = UiSx(64);
+    lv_obj_t* bell = Glyph(card, FONT_AWESOME_BELL);
+    lv_obj_set_pos(bell, UiSx(4), UiSy(6));
+    lv_obj_t* title = Label(card, "新纪要已生成", UiFont(UiFontRole::TitleEmphasis));
+    lv_obj_set_pos(title, text_x, 0);
+    const lv_font_t* caption = UiFont(UiFontRole::Caption);
+    s_ui.notice_sub = LineLabel(card, NoticeSubtitle(), caption, width - 2 * pad - text_x);
+    const lv_coord_t sub_y = UiFont(UiFontRole::TitleEmphasis)->line_height + UiSy(2);
+    lv_obj_set_pos(s_ui.notice_sub, text_x, sub_y);
+    const lv_coord_t button_y = sub_y + caption->line_height + UiSy(16);
+    const lv_coord_t button_w = (width - 2 * pad - UiSx(16)) / 2;
+    lv_obj_t* view = PillButton(card, "查看", button_w, UiSy(64), [](lv_event_t*) {
+        // 在按钮自己的事件里不能删卡片：推迟一拍再收起并打开
+        ScreenLvAsync([](void*) {
+            const std::string id = s_notice.id;
+            HideNotice();
+            if (s_ui.screen != nullptr && !id.empty()) {
+                OpenDetail(id);
+            }
+        });
+    });
+    lv_obj_set_style_border_width(view, 3, 0);
+    lv_obj_set_pos(view, 0, button_y);
+    lv_obj_t* later = PillButton(card, "稍后", button_w, UiSy(64), [](lv_event_t*) {
+        // 在按钮自己的事件里不能删卡片：推迟一拍
+        ScreenLvAsync([](void*) { HideNotice(); });
+    });
+    lv_obj_set_pos(later, button_w + UiSx(16), button_y);
+}
+
+static void SyncNoticeSubtitle() {
+    if (s_ui.notice_sub == nullptr) {
+        return;
+    }
+    const lv_coord_t width = LV_HOR_RES - 2 * kPad - 2 * UiSx(22) - UiSx(64);
+    lv_label_set_text(s_ui.notice_sub,
+                      ScreenEllipsizeText(NoticeSubtitle(), UiFont(UiFontRole::Caption), width).c_str());
 }
 
 // ---- 视图切换 ---------------------------------------------------------------------
-
-static void SyncFooter() {
-    if (s_view == View::List) {
-        const char* texts[kFooterCells] = {"全部", "有待办", "处理中"};
-        const bool enabled[kFooterCells] = {true, true, true};
-        SetFooter(texts, static_cast<int>(s_filter), enabled);
-    } else if (s_view == View::Detail) {
-        const char* texts[kFooterCells] = {"摘要", "行动项", "查看逐字稿"};
-        const bool enabled[kFooterCells] = {s_shown_detail != nullptr, s_doc_has_todos && s_shown_detail != nullptr,
-                                            true};
-        SetFooter(texts, -1, enabled);
-    } else {
-        char middle[40];
-        if (s_tr_pages > 0) {
-            std::snprintf(middle, sizeof(middle), "第 %d / %d 页", s_tr_page, s_tr_pages);
-        } else {
-            std::snprintf(middle, sizeof(middle), "第 %d 页", s_tr_page);
-        }
-        const char* texts[kFooterCells] = {"上一页", middle, "下一页"};
-        const bool enabled[kFooterCells] = {true, false, true};
-        SetFooter(texts, -1, enabled);
-    }
-}
 
 static void ShowView(View view) try {
     if (s_ui.screen == nullptr) {
         return;
     }
     s_view = view;
-    lv_obj_clean(s_ui.content);
+    lv_obj_clean(s_ui.frame);
     s_ui.summary = nullptr;
-    static const char* const kTitles[] = {"听记", "纪要", "逐字稿"};
-    lv_label_set_text(s_ui.title, kTitles[static_cast<int>(view)]);
     switch (view) {
         case View::List:
             BuildList();
@@ -745,34 +889,29 @@ static void ShowView(View view) try {
             BuildTranscript();
             break;
     }
-    SyncFooter();
 } catch (const std::bad_alloc&) {
     ESP_LOGE(kTag, "operation=update_ui result=no_memory");
     ScreenShowToast(LangString_COMMON_MEMORY_RETRY);
 }
 
-// 从缓存取最新快照；有变化时重建当前视图（只有加载状态变了的列表只改概况行，少刷一次墨水屏）
-static void Refresh(bool force) {
+// 从缓存取最新快照；有变化时重建当前视图（只有加载状态变了的列表只改刊头小字，少刷一次墨水屏）
+static void Refresh() {
     if (s_ui.screen == nullptr) {
         return;
     }
-    const std::string notice = MinutesTakeNotice();
-    if (!notice.empty()) {
-        ScreenShowToast(notice.c_str());
-    }
     const MinutesConfig config = MinutesGetConfig();
-    bool rebuild = force || config != s_shown_config;
+    bool rebuild = config != s_shown_config;
     s_shown_config = config;
+    // 列表快照各视图都要（详情刊头、提醒的待办数）
+    const MinutesListPtr list = MinutesGetList();
+    const bool list_changed = list != s_shown_list;
+    s_shown_list = list;
     if (s_view == View::List) {
-        const MinutesListPtr list = MinutesGetList();
         const MinutesFetchState state = MinutesListState();
         const bool state_changed = state.loading != s_shown_list_state.loading || state.error != s_shown_list_state.error;
-        if (list != s_shown_list) {
-            rebuild = true;
-        } else if (state_changed && (!list || s_ui.summary == nullptr)) {
+        if (list_changed || (state_changed && !list)) {
             rebuild = true;  // 没有列表时显示的是加载 / 出错说明
         }
-        s_shown_list = list;
         s_shown_list_state = state;
         if (!rebuild && state_changed) {
             UpdateSummary();
@@ -807,6 +946,13 @@ static void Refresh(bool force) {
     if (rebuild) {
         ShowView(s_view);
     }
+    // 新纪要提醒：只在应用前台（本页）时取走并显示
+    const MinutesNotice notice = MinutesTakeNotice();
+    if (!notice.id.empty()) {
+        ShowNotice(notice);
+    } else if (list_changed) {
+        SyncNoticeSubtitle();
+    }
 }
 
 // 后台任务完成一项请求：投递到 UI 任务，带上当时的页面代次
@@ -817,7 +963,7 @@ static void OnServiceChanged() {
             if (!s_page.IsCurrent(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(context)))) {
                 return;  // 已离页：迟到的通知丢弃（数据留在缓存里，下次进来直接用）
             }
-            Refresh(false);
+            Refresh();
         },
         reinterpret_cast<void*>(gen));
 }
@@ -826,16 +972,19 @@ static void OpenTranscript(int page, bool to_last) {
     s_tr_page = std::max(1, page);
     s_tr_sub = 0;
     s_tr_to_last = to_last;
-    s_shown_tr.reset();
     s_tr_doc.Clear();
     MinutesRequestTranscript(s_detail_id, s_tr_page);
-    s_view = View::Transcript;
     s_shown_tr = MinutesGetTranscript(s_detail_id, s_tr_page);
     s_shown_tr_state = MinutesTranscriptState(s_detail_id, s_tr_page);
     if (s_shown_tr) {
         s_tr_pages = s_shown_tr->pages;
     }
     RequestView(View::Transcript);
+}
+
+static void OnTranscriptClicked(lv_event_t*) {
+    s_tr_pages = 0;
+    OpenTranscript(1, false);
 }
 
 static void OpenDetail(const std::string& id) {
@@ -861,7 +1010,7 @@ static void RefreshCurrent() {
             MinutesRequestTranscript(s_detail_id, s_tr_page);
             break;
     }
-    Refresh(false);
+    Refresh();
 }
 
 // ---- 翻页与返回 -------------------------------------------------------------------
@@ -897,7 +1046,7 @@ static bool PageBy(int delta) {
                 }
             }
             // 跨网关页：自动请求上一页 / 下一页
-            if (delta > 0 && (s_tr_pages == 0 || s_tr_page < s_tr_pages) && s_shown_tr) {
+            if (delta > 0 && s_shown_tr && s_tr_page < s_tr_pages) {
                 OpenTranscript(s_tr_page + 1, false);
                 return true;
             }
@@ -917,7 +1066,6 @@ static bool GoBack() {
         return true;
     }
     if (s_view == View::Detail) {
-        s_shown_list.reset();  // 回列表时按缓存重建（期间可能有新数据）
         s_shown_list = MinutesGetList();
         s_shown_list_state = MinutesListState();
         RequestView(View::List);
@@ -934,25 +1082,6 @@ static bool TurnByGesture(void*, int delta) {
     return PageBy(delta);
 }
 
-static void OnFooterClicked(lv_event_t* event) {
-    const int index = static_cast<int>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(event)));
-    if (s_view == View::List) {
-        s_filter = static_cast<Filter>(index);
-        s_list_page = 0;
-        RequestView(View::List);
-    } else if (s_view == View::Detail) {
-        if (index == 2) {
-            OpenTranscript(1, false);
-            return;
-        }
-        const int page = s_doc.AnchorPage(index == 0 ? kAnchorSummary : kAnchorTodos);
-        s_doc_page = index == 0 ? 0 : std::max(0, page);
-        RequestView(View::Detail);
-    } else if (index != 1) {
-        PageBy(index == 0 ? -1 : 1);
-    }
-}
-
 static void OnBackClicked(lv_event_t*) {
     if (!GoBack()) {
         ScreenNavigateBack();
@@ -961,6 +1090,10 @@ static void OnBackClicked(lv_event_t*) {
 
 static bool OnVkKey(const char* key) {
     if (std::strcmp(key, "vk_home") == 0) {
+        if (s_ui.notice != nullptr) {
+            HideNotice();  // 返回键先收起提醒
+            return true;
+        }
         return GoBack();
     }
     const bool prev = std::strcmp(key, "vk_prev") == 0;
@@ -994,11 +1127,15 @@ static void Poll() {
     }
     const std::string open = MinutesTakeOpenRequest();
     if (!open.empty()) {
+        HideNotice();
         OpenDetail(open);
         return;
     }
-    // 前台轮询新纪要（后台提醒是下一阶段）；配置没好时不轮询
     const int64_t now = esp_timer_get_time();
+    if (s_ui.notice != nullptr && now - s_notice_at_us >= kNoticeShowUs) {
+        HideNotice();
+    }
+    // 前台轮询新纪要（后台提醒是下一阶段）；配置没好时不轮询
     if (s_shown_config == MinutesConfig::Ok && now - s_events_at_us >= kEventsIntervalUs) {
         s_events_at_us = now;
         MinutesRequestEvents();
@@ -1019,6 +1156,7 @@ static void OnPower(UiPagePowerEvent event) {
 static void OnLeave() {
     MinutesSetListener(nullptr);
     s_ui = {};
+    s_notice = {};
     s_shown_list.reset();
     s_shown_detail.reset();
     s_shown_tr.reset();
@@ -1029,6 +1167,7 @@ static void OnLeave() {
 
 lv_obj_t* MinutesScreen::Create() {
     s_ui = {};
+    s_notice = {};
     s_view = View::List;
     s_list_page = 0;
     s_shown_list.reset();
@@ -1049,30 +1188,11 @@ lv_obj_t* MinutesScreen::Create() {
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
     const EpdStatusBar status_bar = ScreenCreateStatusBar(scr);
-
-    // 刊头：返回 · 标题 ……… 刷新
-    lv_obj_t* title_row = Box(scr, LV_HOR_RES, kTitleH);
-    lv_obj_set_pos(title_row, 0, status_bar.height);
-    lv_obj_set_style_border_side(title_row, LV_BORDER_SIDE_BOTTOM, 0);
-    lv_obj_set_style_border_width(title_row, 1, 0);
-    lv_obj_set_style_border_color(title_row, UiColorForeground(), 0);
-    lv_obj_t* back = SettingsCreateBackButton(title_row, OnBackClicked);
-    lv_obj_align(back, LV_ALIGN_LEFT_MID, UiSx(6), 0);
-    s_ui.title = Label(title_row, "听记", UiFont(UiFontRole::TitleEmphasis));
-    lv_obj_align_to(s_ui.title, back, LV_ALIGN_OUT_RIGHT_MID, UiSx(8), 0);
-    s_ui.action = Label(title_row, "刷新", UiFont(UiFontRole::Body));
-    lv_obj_align(s_ui.action, LV_ALIGN_RIGHT_MID, -kPad, 0);
-    lv_obj_add_flag(s_ui.action, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_ext_click_area(s_ui.action, UiSy(14));
-    HapticAttachClick(s_ui.action);
-    lv_obj_add_event_cb(
-        s_ui.action, [](lv_event_t*) { RefreshCurrent(); }, LV_EVENT_CLICKED, nullptr);
-
-    s_ui.content_top = status_bar.height + kTitleH;
-    s_ui.view_h = LV_VER_RES - s_ui.content_top - kFooterH;
-    s_ui.content = Box(scr, LV_HOR_RES, s_ui.view_h);
-    lv_obj_set_pos(s_ui.content, 0, s_ui.content_top);
-    CreateFooter(scr);
+    s_ui.top = status_bar.height;
+    // 视图区铺满整屏（各视图自己从状态栏下方开始排），切视图时整块清空
+    s_ui.frame = Box(scr, LV_HOR_RES, LV_VER_RES);
+    lv_obj_set_pos(s_ui.frame, 0, 0);
+    lv_obj_move_to_index(s_ui.frame, 0);  // 压在状态栏下面，不挡它
 
     VkKeyScreenDesc keys{MinutesScreen::Create, OnVkKey};
     keys.on_page_key = OnPageKey;
