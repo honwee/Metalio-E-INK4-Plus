@@ -12,6 +12,7 @@ enum class UiAppId : uint8_t {
     Muse = 8, // Muse 推送收件箱
     Minutes = 9, // 听记（千问听记会议录音）
     Esim = 10, // eSIM 配置（与设置→蜂窝网络→eSIM 配置同一页面）；9 留给 muse-lite 的听记
+    Remote = 11, // Mac 遥控器与演讲者副屏（BLE HID）
 };
 
 struct UiAppInfo {

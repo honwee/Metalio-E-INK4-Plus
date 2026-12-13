@@ -30,6 +30,7 @@
 #include "ui/apps/standby/standby_screen.h"
 #include "ui/apps/minutes/minutes_screen.h"
 #include "ui/apps/muse/muse_screen.h"
+#include "ui/apps/remote/remote_screen.h"
 #include "ui/common/widgets/muse_desk.h"
 #include "ui/apps/telephony/phone_screen.h"
 #include "ui/apps/wallpaper/wallpaper_screen.h"
@@ -44,6 +45,7 @@
 #include "business/telephony/sms_service.h"
 #include "assets/lang_sms.h"
 #include "assets/lang_esim.h"
+#include "assets/lang_remote.h"
 #include "ui/common/widgets/screen_common.h"
 
 static constexpr const char* TAG = "ApplicationUi";
@@ -62,6 +64,7 @@ static const UiApplicationEntry kApplications[] = {
     {UiAppId::Cloud, "A:ic_app_home_cloud.spng", &LangString_HOME_APP_CLOUD, CloudScreen::Create},
     {UiAppId::Settings, "A:ic_app_home_setting.spng", &LangString_HOME_APP_SETTINGS, SettingsScreen::Create},
     {UiAppId::Minutes, "A:ic_app_home_minutes.spng", &LangString_HOME_APP_MINUTES, MinutesScreen::Create},
+    {UiAppId::Remote, "A:ic_app_home_remote.spng", &LangString_HOME_APP_REMOTE, RemoteScreen::Create},
     #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     {UiAppId::Phone, "A:ic_app_home_phone.spng", &LangString_HOME_APP_PHONE, PhoneScreen::Create},
     #endif

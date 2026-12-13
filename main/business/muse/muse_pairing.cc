@@ -18,6 +18,7 @@
 #include "boards/common/board/board.h"
 #include "business/muse/muse_service.h"
 #include "business/muse/muse_store.h"
+#include "business/remote/remote_service.h"
 #include "infra/tasks/task_create.h"
 #include "muse_pair.h"
 #include "sysmgmt/power/policy/power_policy.h"
@@ -273,9 +274,14 @@ static void PairTask(void*) {
         config.host = {HostIsOnline, HostNetworkName, HostCommit, HostErase, HostIsSetUp, HostSdkToken, nullptr};
         config.on_event = OnPairEvent;
         const bool skip = !have_token || s_cancel.load();  // 缺 token 或已被取消：不启动蓝牙
-        const muse_pair_err_t started = skip ? MUSE_PAIR_ERR_BUSY : muse_pair_start(&config);
+        // NimBLE 同时只能有一个使用者：先让「Mac 遥控器」断开并释放协议栈（它没开时立即返回），
+        // 配对结束后再恢复（见下方 RemoteServiceResumeAfterMuse）
+        const bool ble_free = skip || RemoteServiceSuspendForMuse(5000);
+        const muse_pair_err_t started =
+            skip ? MUSE_PAIR_ERR_BUSY : !ble_free ? MUSE_PAIR_ERR_BLE : muse_pair_start(&config);
         if (started != MUSE_PAIR_OK) {
             if (!skip) {
+                RemoteServiceResumeAfterMuse();
                 ESP_LOGE(kTag, "operation=start result=%d", static_cast<int>(started));
                 final_phase = MusePairPhase::Failed;
                 final_error = started == MUSE_PAIR_ERR_NO_MEM ? MusePairError::NoMemory : MusePairError::Bluetooth;
@@ -315,6 +321,7 @@ static void PairTask(void*) {
                 ESP_LOGW(kTag, "operation=stop result=retry attempt=%d", attempt);
                 vTaskDelay(pdMS_TO_TICKS(500));
             }
+            RemoteServiceResumeAfterMuse();
             if (s_provisioned) {
                 final_phase = MusePairPhase::Succeeded;
                 final_error = MusePairError::None;

@@ -70,6 +70,11 @@ CONFIG_BT_NIMBLE_LL_CFG_FEAT_LE_CODED_PHY=y
 # 约 3.5 KB、分十几次连续写入（Android 可能不等应答），设备的应答也按 253 字节一块发通知。
 # 每种缓冲 3 块只够小报文，调到 8 块；NimBLE 的内存在外部 RAM（上面的 EXTERNAL），
 # 只在协议栈运行期间占用，约多 3.5 KB。
+# 「Mac 遥控器」（BLE HID 外设，business/remote）：与 Mac 的绑定（LTK/IRK）及其 CCCD 订阅要存进 NVS，
+# Mac 重启 / 睡醒后才能免配对回连。每台 Mac 约 5 个 CCCD（键盘、指针、消费类、副屏 TX、服务变更），
+# 最多 3 台绑定；CCCD 表满时 NimBLE 会删最旧的绑定腾位置，所以调到 16。
+CONFIG_BT_NIMBLE_NVS_PERSIST=y
+CONFIG_BT_NIMBLE_MAX_CCCDS=16
 CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=8
 CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=8
 CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT=8

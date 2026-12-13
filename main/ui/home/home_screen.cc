@@ -90,7 +90,7 @@ void Home_SetAppIcon(lv_obj_t* image, const AppEntry& entry, int edge, const cha
 static void Home_BuildApps() {
     kApps.clear();
     kSlashApps.clear();
-    // 首页顺序：Muse、阅读、电话 / eSIM、听记、设置（无蜂窝硬件时没有电话）
+    // 首页顺序：Muse、阅读、电话 / eSIM、听记、遥控器、设置（无蜂窝硬件时没有电话）
     auto add = [](UiAppId id) {
         if (UiGetAppInfo(id).name != nullptr) {
             kApps.push_back(BuiltinApp(id));
@@ -104,6 +104,7 @@ static void Home_BuildApps() {
     #endif
     add(UiAppId::Esim);
     add(UiAppId::Minutes);
+    add(UiAppId::Remote);
     add(UiAppId::Settings);
     kTotalApps = static_cast<int>(kApps.size());
     kSlashAppCount = static_cast<int>(kSlashApps.size());
