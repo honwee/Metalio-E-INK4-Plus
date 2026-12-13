@@ -1,6 +1,6 @@
 /*
  * 最小 WebSocket 客户端编解码（RFC 6455）：升级请求、帧头、掩码、增量解帧。
- * 纯逻辑，不做 I/O。
+ * 纯逻辑，不做 I/O。放在公开头文件目录，供 main/business/vowifi（远程 SIM 执行器）复用编解码。
  *
  * 升级请求的构造与状态码判定移植自 muse-gadget-sdk（Apache-2.0）
  * esp32/main/noise_upgrade.h；其余为独立实现。SPDX-License-Identifier: Apache-2.0

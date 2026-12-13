@@ -1,24 +1,21 @@
 #pragma once
-// 经模组 AT 命令（AT+CCHO / AT+CGLA / AT+CCHC）访问 UICC 逻辑通道的 APDU 通道。
-// 纯 C++：AT 发送由 AtPort 注入（设备上接 Nt26Board，单测接模拟卡）。
+// 经模组 AT 命令（AT+CCHO / AT+CGLA / AT+CCHC）访问 UICC 逻辑通道的 APDU 通道（ES10 用：自动续取 61xx、按 6Cxx 重发）。
+// 纯 C++：AT 发送由 AtPort 注入（设备上接 uicc::ModemAtPort，单测接模拟卡）。
 // 只关闭自己打开的逻辑通道；日志由调用方负责，本层不输出 APDU 内容。
 
 #include <cstdint>
 #include <string>
 #include "business/esim/esim_codec.h"
+#include "business/uicc/uicc_apdu.h"
 
 namespace esim {
 
-class AtPort {
-public:
-    virtual ~AtPort() = default;
-    /**
-     * @brief 发送一条 AT 命令并收集到 OK/ERROR 为止
-     * @param response 原始应答文本（含 +CGLA 等中间行）
-     * @return 以 OK 结束返回 true；ERROR/+CME ERROR/超时/模组不可用返回 false
-     */
-    virtual bool Exec(const std::string& command, std::string& response, uint32_t timeout_ms) = 0;
-};
+// AT 层与解析函数在 business/uicc/uicc_apdu.h（与 VoWiFi 远程 SIM 执行器共用）
+using uicc::AtPort;
+using uicc::ClaWithChannel;
+using uicc::ParseCcho;
+using uicc::ParseCgla;
+using uicc::ParseCmeError;
 
 enum class ApduError : uint8_t {
     None,
@@ -28,18 +25,6 @@ enum class ApduError : uint8_t {
     TooLong,        // 命令超出短 APDU 上限
     Status,         // 卡返回非 9000 状态字
 };
-
-/** @brief 从 AT 应答中取 +CME ERROR 的数字码；没有返回 -1 */
-int ParseCmeError(const std::string& response);
-
-/** @brief 解析 AT+CCHO 应答（"+CCHO: <n>" 或单独一行数字），失败返回 -1 */
-int ParseCcho(const std::string& response);
-
-/** @brief 解析 "+CGLA: <len>,\"<hex>\""（引号可省略）为字节，含状态字 */
-bool ParseCgla(const std::string& response, Bytes& out);
-
-/** @brief 按 ISO 7816-4 把逻辑通道号写进 CLA（0–3 基本格式，4–19 扩展格式） */
-uint8_t ClaWithChannel(uint8_t cla, int channel);
 
 class ApduChannel {
 public:

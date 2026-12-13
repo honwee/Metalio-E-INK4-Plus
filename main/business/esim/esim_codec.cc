@@ -126,48 +126,6 @@ Bytes TlvWrap(uint32_t tag, const Bytes& value) {
 
 // ---------- 小工具 ----------
 
-std::string HexEncode(const uint8_t* data, size_t size) {
-    static const char kDigits[] = "0123456789ABCDEF";
-    std::string out;
-    out.reserve(size * 2);
-    for (size_t i = 0; i < size; ++i) {
-        out.push_back(kDigits[data[i] >> 4]);
-        out.push_back(kDigits[data[i] & 0x0F]);
-    }
-    return out;
-}
-
-static int HexValue(char c) {
-    if (c >= '0' && c <= '9') {
-        return c - '0';
-    }
-    if (c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
-    }
-    return -1;
-}
-
-bool HexDecode(const std::string& hex, Bytes& out) {
-    if (hex.size() % 2 != 0) {
-        return false;
-    }
-    Bytes result;
-    result.reserve(hex.size() / 2);
-    for (size_t i = 0; i < hex.size(); i += 2) {
-        const int hi = HexValue(hex[i]);
-        const int lo = HexValue(hex[i + 1]);
-        if (hi < 0 || lo < 0) {
-            return false;
-        }
-        result.push_back(static_cast<uint8_t>((hi << 4) | lo));
-    }
-    out.swap(result);
-    return true;
-}
-
 std::string IccidFromBcd(const uint8_t* data, size_t size) {
     std::string out;
     out.reserve(size * 2);

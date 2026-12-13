@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "business/uicc/uicc_apdu.h"
 
 namespace esim {
 
@@ -48,12 +49,9 @@ Bytes TlvWrap(uint32_t tag, const Bytes& value);
 
 // ---------- 小工具 ----------
 
-/** @brief 字节转大写十六进制 */
-std::string HexEncode(const uint8_t* data, size_t size);
-inline std::string HexEncode(const Bytes& data) { return HexEncode(data.data(), data.size()); }
-
-/** @brief 十六进制转字节，长度为奇数或含非十六进制字符返回 false */
-bool HexDecode(const std::string& hex, Bytes& out);
+// 十六进制编解码与 VoWiFi 共用，定义在 business/uicc/uicc_apdu.h
+using uicc::HexDecode;
+using uicc::HexEncode;
 
 /** @brief ICCID 的 BCD（每字节低半字节在前，F 填充）转数字串 */
 std::string IccidFromBcd(const uint8_t* data, size_t size);

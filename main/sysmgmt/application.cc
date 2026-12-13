@@ -13,6 +13,7 @@
 #include "sysmgmt/storage/user_config.h"
 #include "boards/common/storage/SdCardManager.hpp"
 #include "boards/common/storage/sd_log_writer.h"
+#include "business/vowifi/vowifi_service.h"
 #include "business/diagnostics/aging_test.h"
 #include "business/muse/muse_service.h"
 #include "business/telephony/phone_call.h"
@@ -182,6 +183,8 @@ bool Application::Start() try {
     PhoneCallInit();
     // 短信：注册 +CMTI 等通知并启动短信任务，模组就绪后自行下发 CNMI 并收积压
     SmsServiceInit();
+    // VoWiFi 远程 SIM 执行器：常驻任务，4G 联网且 SD 上有 vowifi.txt 时才连接中继
+    VowifiServiceInit();
 #endif
     // eSIM：上次切换配置后待确认联网时，启动回滚守护
     EsimServiceInit();

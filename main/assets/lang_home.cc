@@ -590,6 +590,56 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(ESIM_FAIL_CARD_FMT, "卡片拒绝了操作（%s）", "The card refused (%s)") \
     X(ESIM_FAIL_NO_PREVIOUS, "没有可以切回的原配置", "No previous profile to switch back to") \
     X(ESIM_FAIL_RADIO, "网络重启失败，请稍后重试", "Couldn't restart the radio. Try again later.") \
+    X(VOWIFI_TITLE, "VoWiFi", "VoWiFi") \
+    X(VOWIFI_PHONE_FMT, "VoWiFi：%s", "VoWiFi: %s") \
+    X(VOWIFI_ST_CONNECTED, "已连接中继", "Relay connected") \
+    X(VOWIFI_ST_AUTHING, "鉴权中…", "Authenticating…") \
+    X(VOWIFI_ST_REGISTERED, "已注册", "Registered") \
+    X(VOWIFI_ST_OFFLINE, "未连接", "Not connected") \
+    X(VOWIFI_ST_OFF, "已关闭", "Off") \
+    X(VOWIFI_ST_NO_CONFIG, "未配置", "Not set up") \
+    X(VOWIFI_ST_CONNECTING, "连接中…", "Connecting…") \
+    X(VOWIFI_ST_NEED_4G, "未连接（需 4G 模式）", "Not connected (needs 4G)") \
+    X(VOWIFI_ST_WAIT_NET, "未连接（等待 4G 联网）", "Not connected (waiting for 4G)") \
+    X(VOWIFI_ST_STANDBY, "未连接（待机）", "Not connected (standby)") \
+    X(VOWIFI_ROW_RELAY, "中继连接", "Relay connection") \
+    X(VOWIFI_ROW_SINCE, "连接时间", "Connected since") \
+    X(VOWIFI_ROW_SERVER, "服务器 VoWiFi", "Server VoWiFi") \
+    X(VOWIFI_SERVER_REGISTERED, "已注册", "Registered") \
+    X(VOWIFI_SERVER_EXPIRING, "注册即将过期", "Registration expiring") \
+    X(VOWIFI_SERVER_EXPIRED, "注册已过期", "Registration expired") \
+    X(VOWIFI_SERVER_UNREGISTERED, "未注册", "Not registered") \
+    X(VOWIFI_SERVER_STARTING, "正在启动", "Starting") \
+    X(VOWIFI_SERVER_STOPPED, "未启动", "Not started") \
+    X(VOWIFI_SERVER_UNAVAILABLE, "服务器未运行", "Server not running") \
+    X(VOWIFI_SERVER_UNKNOWN, "未知（连上中继后显示）", "Unknown (shown once connected)") \
+    X(VOWIFI_ROW_LAST_END, "上次断开", "Last disconnect") \
+    X(VOWIFI_END_AUTH, "令牌不被接受", "Token rejected") \
+    X(VOWIFI_END_PROOF, "中继身份校验失败，已拒绝", "Relay failed verification") \
+    X(VOWIFI_END_UPGRADE, "中继拒绝连接", "Relay refused connection") \
+    X(VOWIFI_END_NET, "网络错误", "Network error") \
+    X(VOWIFI_END_TIMEOUT, "心跳超时", "Heartbeat timeout") \
+    X(VOWIFI_END_CLOSED, "中继断开", "Closed by relay") \
+    X(VOWIFI_END_STOPPED, "本机断开", "Disconnected locally") \
+    X(VOWIFI_ROW_LAST_AUTH, "最近一次鉴权", "Last authentication") \
+    X(VOWIFI_AUTH_NONE, "暂无", "None yet") \
+    X(VOWIFI_AUTH_SUCCESS, "成功", "Success") \
+    X(VOWIFI_AUTH_SYNC, "需重新同步（卡已给出同步参数）", "Resync requested by card") \
+    X(VOWIFI_AUTH_MAC, "挑战校验失败（9862）", "Challenge rejected (9862)") \
+    X(VOWIFI_AUTH_CARD_FMT, "卡拒绝（%04X）", "Card refused (%04X)") \
+    X(VOWIFI_AUTH_FAILED, "未完成", "Not completed") \
+    X(VOWIFI_AUTH_MS_FMT, "%u 毫秒", "%u ms") \
+    X(VOWIFI_ROW_AUTH_COUNT, "累计鉴权（本次开机）", "Authentications (since boot)") \
+    X(VOWIFI_TOGGLE, "远程 SIM 鉴权", "Remote SIM authentication") \
+    X(VOWIFI_RECONNECT, "立即重连", "Reconnect now") \
+    X(VOWIFI_RECONNECTING, "正在重连…", "Reconnecting…") \
+    X(VOWIFI_INTRO, "VoWiFi 协议栈运行在服务器上，本机只负责 SIM 鉴权；本机离线或待机时号码可能掉线。", "The VoWiFi stack runs on the server; this device only answers SIM authentication. The number may drop while this device is offline or in standby.") \
+    X(VOWIFI_STANDBY_KEEP, "「待机时保持信号」已开启：待机中保持与中继的连接。", "Keep signal in standby is on: the relay connection stays up in standby.") \
+    X(VOWIFI_STANDBY_DROP, "「待机时保持信号」未开启：待机即断开，唤醒后重连；期间服务器无法鉴权，注册可能失效。可在「设置 › 电源」中打开。", "Keep signal in standby is off: the relay connection drops in standby and reconnects on wake. Registration may lapse meanwhile. Turn it on in Settings › Power.") \
+    X(VOWIFI_NO_CONFIG_HINT, "请用 U 盘模式在存储卡放入文件：\nmetalio/e-ink/settings/vowifi.txt\n第一行：设备 ID\n第二行：设备令牌", "Use USB drive mode to put this file on the card:\nmetalio/e-ink/settings/vowifi.txt\nLine 1: device ID\nLine 2: device token") \
+    X(VOWIFI_BAD_CONFIG, "vowifi.txt 格式不对：第一行设备 ID，第二行十六进制令牌。", "vowifi.txt is invalid: line 1 device ID, line 2 hex token.") \
+    X(VOWIFI_NO_SD, "读不到存储卡。", "Can't read the memory card.") \
+    X(VOWIFI_NEED_4G_HINT, "SIM 卡在 4G 模组里：需切到 4G 模式并开启 4G。", "The SIM is in the 4G module: switch to 4G mode and turn 4G on.") \
     X(SETTINGS_TAB_INCOMING, "来电", "Incoming call") \
     X(SETTINGS_INCOMING_ALERT, "来电提醒", "Incoming call alerts") \
     X(SETTINGS_INCOMING_RINGTONE, "来电铃声", "Ringtone") \

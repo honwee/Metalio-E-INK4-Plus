@@ -10,5 +10,5 @@ if [ "$(uname)" = "Darwin" ] && ! echo '#include <string>' | ${CXX:-c++} -std=c+
     EXTRA="-nostdinc++ -isystem $(xcrun --show-sdk-path)/usr/include/c++/v1"
 fi
 ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -I"$ROOT/main" $EXTRA \
-    "$ROOT/tools/tests/esim/test_esim.cc" "$SRC/esim_codec.cc" "$SRC/esim_apdu.cc" "$SRC/esim_euicc.cc" -o "$OUT"
+    "$ROOT/tools/tests/esim/test_esim.cc" "$SRC/esim_codec.cc" "$SRC/esim_apdu.cc" "$SRC/esim_euicc.cc" "$ROOT/main/business/uicc/uicc_apdu.cc" -o "$OUT"
 "$OUT"

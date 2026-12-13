@@ -18,6 +18,7 @@
 #include "ui/apps/settings/settings_common.h"
 #include "ui/apps/settings/settings_network_signal.h"
 #include "ui/apps/settings/esim/esim_screen.h"
+#include "ui/apps/settings/vowifi/vowifi_screen.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/runtime/modal.h"
@@ -311,6 +312,7 @@ static void BuildSimSection(lv_obj_t* page) {
     s_ui.sim_ext_btn = SettingsCreateListRow(sim_list, LangString_SETTINGS_NET_SIM_EXT, "", OnSimExtClicked, 0, false);
     s_ui.sim_int_btn = SettingsCreateListRow(sim_list, LangString_SETTINGS_NET_SIM_INT, "", OnSimIntClicked, 0, false);
     EsimSettingsAppendEntry(sim_list);
+    VowifiSettingsAppendEntry(sim_list);
 }
 
 // ---- 本机号码 --------------------------------------------------------------------------

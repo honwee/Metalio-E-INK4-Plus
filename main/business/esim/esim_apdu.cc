@@ -1,161 +1,41 @@
 #include "business/esim/esim_apdu.h"
 
 #include <algorithm>
-#include <cctype>
-#include <cstdio>
-#include <cstdlib>
 
 namespace esim {
 
 static constexpr size_t kMaxResponseBytes = 16 * 1024;  // 续取总量上限，防止异常卡无限 61xx
 static constexpr int kMaxGetResponse = 96;
 
-int ParseCmeError(const std::string& response) {
-    const size_t pos = response.find("+CME ERROR:");
-    if (pos == std::string::npos) {
-        return -1;
-    }
-    size_t p = pos + 11;
-    while (p < response.size() && response[p] == ' ') {
-        ++p;
-    }
-    if (p >= response.size() || !std::isdigit(static_cast<unsigned char>(response[p]))) {
-        return -1;
-    }
-    return std::atoi(response.c_str() + p);
-}
-
-int ParseCcho(const std::string& response) {
-    size_t pos = response.find("+CCHO:");
-    if (pos != std::string::npos) {
-        pos += 6;
-        while (pos < response.size() && response[pos] == ' ') {
-            ++pos;
-        }
-        if (pos < response.size() && std::isdigit(static_cast<unsigned char>(response[pos]))) {
-            return std::atoi(response.c_str() + pos);
-        }
-        return -1;
-    }
-    // 部分模组只回一行数字（3GPP 27.007 允许省略前缀）
-    size_t start = 0;
-    while (start < response.size()) {
-        size_t end = response.find('\n', start);
-        if (end == std::string::npos) {
-            end = response.size();
-        }
-        std::string line = response.substr(start, end - start);
-        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
-            line.pop_back();
-        }
-        size_t lead = 0;
-        while (lead < line.size() && line[lead] == ' ') {
-            ++lead;
-        }
-        line.erase(0, lead);
-        if (!line.empty() && line.size() <= 3) {
-            bool digits = true;
-            for (char c : line) {
-                digits = digits && std::isdigit(static_cast<unsigned char>(c));
-            }
-            if (digits) {
-                return std::atoi(line.c_str());
-            }
-        }
-        start = end + 1;
-    }
-    return -1;
-}
-
-bool ParseCgla(const std::string& response, Bytes& out) {
-    size_t p = response.find("+CGLA:");
-    if (p == std::string::npos) {
-        return false;
-    }
-    p += 6;
-    while (p < response.size() && response[p] == ' ') {
-        ++p;
-    }
-    size_t digits = 0;
-    while (p < response.size() && std::isdigit(static_cast<unsigned char>(response[p]))) {
-        ++p;
-        ++digits;
-    }
-    if (digits == 0) {
-        return false;
-    }
-    while (p < response.size() && response[p] == ' ') {
-        ++p;
-    }
-    if (p >= response.size() || response[p] != ',') {
-        return false;
-    }
-    ++p;
-    while (p < response.size() && response[p] == ' ') {
-        ++p;
-    }
-    if (p < response.size() && response[p] == '"') {
-        ++p;
-    }
-    const size_t start = p;
-    while (p < response.size() && std::isxdigit(static_cast<unsigned char>(response[p]))) {
-        ++p;
-    }
-    Bytes bytes;
-    if (!HexDecode(response.substr(start, p - start), bytes) || bytes.size() < 2) {
-        return false;
-    }
-    out.swap(bytes);
-    return true;
-}
-
-uint8_t ClaWithChannel(uint8_t cla, int channel) {
-    if (channel < 0) {
-        return cla;
-    }
-    if (channel < 4) {
-        return static_cast<uint8_t>((cla & 0x9C) | channel);
-    }
-    if (channel < 20) {
-        return static_cast<uint8_t>((cla & 0xB0) | 0x40 | (channel - 4));
-    }
-    return cla;
-}
-
 bool ApduChannel::Open(const Bytes& aid) {
     Close();
     error_ = ApduError::None;
     cme_ = -1;
     sw_ = 0;
-    if (aid.empty() || aid.size() > 16) {
-        error_ = ApduError::TooLong;
-        return false;
+    int channel = -1;
+    switch (uicc::OpenLogicalChannel(port_, aid, kOpenTimeoutMs, channel, cme_)) {
+        case uicc::AtResult::Ok:
+            channel_ = channel;
+            return true;
+        case uicc::AtResult::AtFailed:
+            error_ = ApduError::AtFailed;
+            return false;
+        case uicc::AtResult::BadArgument:
+            error_ = ApduError::TooLong;
+            return false;
+        default:
+            error_ = ApduError::BadResponse;
+            return false;
     }
-    std::string response;
-    const std::string command = "AT+CCHO=\"" + HexEncode(aid) + "\"";
-    if (!port_.Exec(command, response, kOpenTimeoutMs)) {
-        error_ = ApduError::AtFailed;
-        cme_ = ParseCmeError(response);
-        return false;
-    }
-    const int channel = ParseCcho(response);
-    if (channel < 1 || channel > 19) {
-        error_ = ApduError::BadResponse;
-        return false;
-    }
-    channel_ = channel;
-    return true;
 }
 
 bool ApduChannel::Close() {
     if (channel_ < 0) {
         return true;
     }
-    char command[24];
-    std::snprintf(command, sizeof(command), "AT+CCHC=%d", channel_);
+    const int channel = channel_;
     channel_ = -1;  // 无论成败都不再重复关闭，避免误关其他模块后来打开的同号通道
-    std::string response;
-    return port_.Exec(command, response, 5000);
+    return uicc::CloseLogicalChannel(port_, channel, 5000);
 }
 
 bool ApduChannel::Send(const Bytes& apdu, Bytes& raw) {
@@ -163,27 +43,19 @@ bool ApduChannel::Send(const Bytes& apdu, Bytes& raw) {
         error_ = ApduError::NotOpen;
         return false;
     }
-    if (apdu.size() < 4 || apdu.size() > 261) {
-        error_ = ApduError::TooLong;
-        return false;
+    switch (uicc::TransmitLogical(port_, channel_, apdu, kApduTimeoutMs, raw, cme_)) {
+        case uicc::AtResult::Ok:
+            return true;
+        case uicc::AtResult::AtFailed:
+            error_ = ApduError::AtFailed;
+            return false;
+        case uicc::AtResult::BadArgument:
+            error_ = ApduError::TooLong;
+            return false;
+        default:
+            error_ = ApduError::BadResponse;
+            return false;
     }
-    const std::string hex = HexEncode(apdu);
-    std::string command;
-    command.reserve(hex.size() + 24);
-    char head[32];
-    std::snprintf(head, sizeof(head), "AT+CGLA=%d,%u,\"", channel_, static_cast<unsigned>(hex.size()));
-    command.append(head).append(hex).append("\"");
-    std::string response;
-    if (!port_.Exec(command, response, kApduTimeoutMs)) {
-        error_ = ApduError::AtFailed;
-        cme_ = ParseCmeError(response);
-        return false;
-    }
-    if (!ParseCgla(response, raw)) {
-        error_ = ApduError::BadResponse;
-        return false;
-    }
-    return true;
 }
 
 bool ApduChannel::Transmit(const Bytes& apdu, Bytes& data, uint16_t& sw) {

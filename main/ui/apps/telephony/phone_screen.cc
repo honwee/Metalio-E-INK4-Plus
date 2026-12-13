@@ -12,6 +12,7 @@
 #include "business/telephony/sms_store.h"
 #include "assets/lang_sms.h"
 #include "ui/apps/settings/settings_common.h"
+#include "ui/apps/settings/vowifi/vowifi_screen.h"
 #include "ui/apps/telephony/phone_screen.h"
 #include "ui/apps/telephony/phone_views.h"
 #include "ui/common/drawing/font/font_awesome.h"
@@ -35,6 +36,7 @@ static constexpr lv_coord_t kTabBarH = UiSy(64);
 static constexpr lv_coord_t kTabInset = UiSx(8);
 static constexpr lv_coord_t kRadius = UiSx(10);
 static constexpr uint32_t kPollMs = 200;
+static constexpr lv_coord_t kVowifiRowH = UiSy(40);
 
 // 前四项对应底部分栏顺序；AddContact / EditContact 为通讯录的子页，SmsThread / SmsCompose 为短信的子页，
 // 子页隐藏分栏；Incoming 为整屏通话页
@@ -62,6 +64,8 @@ struct PhoneShellUi {
     lv_coord_t content_w = 0;       // 内容区宽度
     lv_coord_t content_h = 0;       // 状态栏以下的整屏高度
     lv_coord_t tab_bar_h = 0;       // 底部分栏实际高度
+    lv_obj_t* vowifi_row = nullptr;   // 分栏页顶部的 VoWiFi 状态行（点进管理页）
+    lv_obj_t* vowifi_label = nullptr;
 };
 
 static PhoneShellUi s_ui;
@@ -181,7 +185,15 @@ static void ShowTab(PhoneTab tab) try {
     // 分栏页无标题行，内容紧贴状态栏；联系人表单与短信子页显示带返回键的标题行并隐藏底部分栏
     const bool sub_page = IsSubPage(tab);
     const bool full_page = tab == PhoneTab::Incoming;
-    const lv_coord_t top = sub_page ? kTitleH : 0;
+    const bool show_vowifi = !sub_page && !full_page && s_ui.vowifi_row != nullptr;
+    const lv_coord_t top = sub_page ? kTitleH : (show_vowifi ? kVowifiRowH : 0);
+    if (s_ui.vowifi_row != nullptr) {
+        if (show_vowifi) {
+            lv_obj_remove_flag(s_ui.vowifi_row, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_ui.vowifi_row, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
     const lv_coord_t height = s_ui.content_h - top - (sub_page || full_page ? 0 : s_ui.tab_bar_h);
     lv_obj_set_pos(s_ui.content, 0, s_ui.content_top + top);
     lv_obj_set_height(s_ui.content, height);
@@ -320,6 +332,47 @@ static void CreateTabBar(lv_obj_t* scr) {
     s_ui.tab_bar = bar;
 }
 
+// 分栏页顶部一行：VoWiFi 远程 SIM 状态，点进管理页；只在文字变化时重绘
+static void RefreshVowifiRow() {
+    if (s_ui.vowifi_label == nullptr || lv_obj_has_flag(s_ui.vowifi_row, LV_OBJ_FLAG_HIDDEN)) {
+        return;
+    }
+    const std::string text = VowifiPhoneStatusText();
+    if (text != lv_label_get_text(s_ui.vowifi_label)) {
+        lv_label_set_text(s_ui.vowifi_label, text.c_str());
+    }
+}
+
+static void CreateVowifiRow(lv_obj_t* scr) {
+    if (!VowifiUiAvailable()) {
+        return;
+    }
+    lv_obj_t* row = lv_obj_create(scr);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, LV_HOR_RES, kVowifiRowH);
+    lv_obj_set_pos(row, 0, s_ui.content_top);
+    lv_obj_set_style_pad_hor(row, kPad, 0);
+    lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_border_color(row, UiColorForeground(), 0);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    HapticAttachClick(row);
+    lv_obj_add_event_cb(row, [](lv_event_t*) { ScreenNavigateTo(VowifiScreen::Create); }, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t* label = lv_label_create(row);
+    lv_label_set_text(label, "");
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(label, LV_HOR_RES - 2 * kPad - UiSx(24));
+    lv_obj_set_style_text_font(label, UiFont(UiFontRole::Caption), 0);
+    lv_obj_align(label, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t* arrow = lv_label_create(row);
+    lv_label_set_text(arrow, FONT_AWESOME_ANGLE_RIGHT);
+    lv_obj_set_style_text_font(arrow, UiFont(UiFontRole::Caption), 0);
+    lv_obj_align(arrow, LV_ALIGN_RIGHT_MID, 0, 0);
+    s_ui.vowifi_row = row;
+    s_ui.vowifi_label = label;
+}
+
 // 页面生命周期与按键
 static void PollViews() try {
     if (s_ui.screen == nullptr || s_returning) {
@@ -382,6 +435,7 @@ static void PollViews() try {
             }
         }
     }
+    RefreshVowifiRow();
     if (SmsStoreUnreadTotal() != s_seen_unread && !lv_obj_has_flag(s_ui.tab_bar, LV_OBJ_FLAG_HIDDEN)) {
         RefreshTabBar();
     }
@@ -977,12 +1031,14 @@ lv_obj_t* PhoneScreen::Create() {
     lv_obj_clear_flag(s_ui.content, LV_OBJ_FLAG_SCROLLABLE);
 
     CreateTabBar(scr);
+    CreateVowifiRow(scr);
     DialpadViewClearNumber();
     s_tab_before_call = PhoneTab::Dialpad;
     s_returning = false;
     const PhoneCallSnapshot snap = PhoneCallGetSnapshot();
     s_opened_for_call = snap.incoming && IsFullscreenCall(snap);
     ShowTab(IsFullscreenCall(snap) ? PhoneTab::Incoming : PhoneTab::Dialpad);
+    RefreshVowifiRow();
 
     VkKeyScreenDesc keys{PhoneScreen::Create, OnVkKey};
     keys.on_page_key = OnPageKey;

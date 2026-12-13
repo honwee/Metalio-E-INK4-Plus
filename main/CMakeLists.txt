@@ -280,6 +280,7 @@ file(GLOB SETTINGS_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/settings_test/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/esim/*.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/vowifi/*.cc"
 )
 
 file(GLOB BLUETOOTH_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
@@ -340,6 +341,8 @@ file(GLOB FEATURE_SERVICE_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/business/local_audio/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/network/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/esim/*.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/business/uicc/*.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/business/vowifi/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/ime/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/muse/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/minutes/*.cc"

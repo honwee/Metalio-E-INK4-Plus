@@ -16,6 +16,7 @@
 #include "boards/common/board/nt26_board.h"
 #include "business/network/network_settings.h"
 #include "business/telephony/phone_call.h"
+#include "business/uicc/uicc_modem_port.h"
 #include "infra/storage/settings.h"
 #include "infra/tasks/task_create.h"
 #include "sysmgmt/power/policy/power_policy.h"
@@ -36,30 +37,11 @@ static std::atomic<void (*)()> s_rollback_listener{nullptr};
 // ---------- 模组访问 ----------
 
 static Nt26Board* SimBoard() {
-    auto& board = Board::GetInstance();
-    auto* dual = dynamic_cast<DualNetworkBoard*>(&board);
-    return dynamic_cast<Nt26Board*>(dual ? &dual->GetCurrentBoard() : &board);
+    return uicc::CurrentCellularBoard();
 }
 
-// 把 Nt26Board 的 AT 收集接口适配给 ES10 层；中间行（+CCHO/+CGLA）随应答一起收集
-class Nt26AtPort : public esim::AtPort {
-public:
-    explicit Nt26AtPort(Nt26Board& board) : board_(board) {}
-    bool Exec(const std::string& command, std::string& response, uint32_t timeout_ms) override {
-        response.clear();
-        last_ = board_.SendAtCommandCollectUntil(command, response, timeout_ms, "OK\r\n", true);
-        if (last_ == ESP_ERR_INVALID_STATE) {
-            modem_gone_ = true;
-        }
-        return last_ == ESP_OK;
-    }
-    bool modem_gone() const { return modem_gone_; }
-
-private:
-    Nt26Board& board_;
-    esp_err_t last_ = ESP_OK;
-    bool modem_gone_ = false;
-};
+// 中间行（+CCHO/+CGLA）随应答一起收集；与 VoWiFi 执行器共用同一适配
+using Nt26AtPort = uicc::ModemAtPort;
 
 static void SleepMs(uint32_t ms) {
     vTaskDelay(pdMS_TO_TICKS(ms));
