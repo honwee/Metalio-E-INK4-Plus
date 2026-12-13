@@ -19,6 +19,5 @@ Maintain interface text in `main/assets/lang_home.cc`: `LANG_STRING_LIST` owns t
 
 ## Manual regeneration
 
-`generate_pixel_theme_font.py` builds pixel-theme numeric subsets from bundled Latin Modern Math and imports the adjacent `compress_lvgl_font.py`. Font sources/licenses remain in `tools/ttf-fonts/LatinModernMath/`; resource lookup is relative to `tools/`. Inspect `--help`, generated content and attribution when changing the generator.
 
 See [UI documentation](../../main/ui/README.md) for callers and memory constraints and [partitions](../../partitions/README.md) for Flash resources. Reading font conversion, font packaging and A2I1 conversion have their own [tool entries](../README.md).

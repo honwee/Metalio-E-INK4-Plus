@@ -214,7 +214,6 @@ void UiInitializeApplications() {
 
 void UiLoadApplicationPreferences() {
     // 板级挂载与 JSON 导入已完成；须在显示和触摸线程创建前预读 Flash。
-    HomeScreen::LoadCardStyle();
     UiFontRestore();
     BookReaderPrefsEnsureLoaded();
     BookTapZonesEnsureLoaded();

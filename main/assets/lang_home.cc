@@ -13,7 +13,6 @@
 #include "assets/lang_haptic.h"
 #include "assets/lang_log.h"
 #include "assets/lang_network.h"
-#include "assets/lang_pixel.h"
 #include "assets/lang_reader.h"
 #include "assets/lang_screen.h"
 #include "assets/lang_wallpaper.h"
@@ -616,7 +615,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
       "Battery voltage critically low. Shutting down.")                                                                                                                                    \
     X(COMMON_UNKNOWN, "未知", "Unknown")                                                                                                                                                   \
     X(POWERED_OFF, "已关机", "Powered off")                                                                                                                                                \
-    X(SETTINGS_TAB_THEME, "主题", "Theme")                                                                                                                                                 \
     X(SETTINGS_TAB_LANGUAGE, "语言", "Language")                                                                                                                                           \
     X(SETTINGS_TAB_HAPTIC, "震动", "Haptic")                                                                                                                                               \
     X(SETTINGS_CHARGING_CURRENT, "充电电流", "Charge current")                                                                                                                             \
@@ -713,11 +711,6 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(QUICK_FULL_REFRESH, "全刷", "Full") \
     X(QUICK_THEME_DAY, "白天", "Day") \
     X(QUICK_THEME_NIGHT, "黑夜", "Night") \
-    X(SETTINGS_THEME_TITLE, "首页样式", "Home style")                                                                                                                                      \
-    X(SETTINGS_THEME_PIXEL, "像素视界", "Pixel Vision")                                                                                                                                    \
-    X(HOME_PIXEL_DAY_NOTE, "诸事皆宜", "A good day")                                                                                                                                       \
-    X(HOME_PIXEL_READ, "阅读", "Read")                                                                                                                                                     \
-    X(SETTINGS_THEME_WHITE, "纯白背景", "White background")                                                                                                                                               \
     X(SETTINGS_LANG_TITLE, "系统语言", "System language")                                                                                                                                         \
     X(SETTINGS_LANG_ZH_CN, "简体中文", "简体中文")                                                                                                                                         \
     X(SETTINGS_LANG_EN_US, "English", "English")                                                                                                                                           \
@@ -1185,10 +1178,25 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_NETWORK_INFORMATION, "网络信息", "Network information") \
     X(SETTINGS_D_MIN, "%d 分钟", "%d min") \
     X(SETTINGS_ENGLISH, "简体中文", "English") \
-    X(SETTINGS_CONNECTIONS, "连接", "Connections") \
-    X(SETTINGS_DISPLAY, "显示", "Display") \
-    X(SETTINGS_PREFERENCES, "使用偏好", "Preferences") \
-    X(SETTINGS_SYSTEM, "系统", "System") \
+    X(HOME_C_DATE_FMT, "%d月%d日", "%d/%d") \
+    X(HOME_WEEK_SUN, "星期日", "Sunday") \
+    X(HOME_WEEK_MON, "星期一", "Monday") \
+    X(HOME_WEEK_TUE, "星期二", "Tuesday") \
+    X(HOME_WEEK_WED, "星期三", "Wednesday") \
+    X(HOME_WEEK_THU, "星期四", "Thursday") \
+    X(HOME_WEEK_FRI, "星期五", "Friday") \
+    X(HOME_WEEK_SAT, "星期六", "Saturday") \
+    X(HOME_MUSE_UNREAD_FMT, "Muse · %u 条未读", "Muse · %u unread") \
+    X(HOME_MUSE_EMPTY, "暂无新消息", "No new messages") \
+    X(SETTINGS_GROUP_NETWORK, "网络与蜂窝", "Network & cellular") \
+    X(SETTINGS_GROUP_DISPLAY, "显示与前光", "Display & light") \
+    X(SETTINGS_GROUP_POWER, "待机与电源", "Standby & power") \
+    X(SETTINGS_GROUP_KEYS, "按键", "Keys") \
+    X(SETTINGS_GROUP_GENERAL, "通用", "General") \
+    X(SETTINGS_GROUP_STORAGE, "存储", "Storage") \
+    X(SETTINGS_DEVICE_INFO, "本机信息", "Device info") \
+    X(PHONE_SEG_CONTACTS, "联系人", "Contacts") \
+    X(PHONE_DIAL_BUTTON, "拨号", "Dial") \
     X(SETTINGS_KEYS_GESTURES, "按键与手势", "Keys & gestures") \
     X(SETTINGS_SCREEN, "屏幕", "Screen") \
     X(SETTINGS_PREPARING_NETWORK, "正在准备网络…", "Preparing network...") \

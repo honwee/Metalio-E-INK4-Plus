@@ -14,6 +14,7 @@
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/runtime/input/screen_gesture.h"
 #include "ui/common/widgets/screen_common.h"
+#include "ui/common/widgets/ui_c_style.h"
 
 static constexpr lv_coord_t kPad = UiSx(14);
 static constexpr lv_coord_t kAvatar = UiSx(40);
@@ -246,13 +247,13 @@ static void CreateSearchBar(lv_obj_t* parent, lv_coord_t width) {
     lv_obj_t* bar = lv_obj_create(parent);
     s_ui.bar = bar;
     lv_obj_remove_style_all(bar);
-    lv_obj_set_size(bar, width - 2 * kPad, kPhoneListBarH);
-    lv_obj_set_pos(bar, kPad, kPhoneListBarTop);
+    lv_obj_set_size(bar, width - 2 * kUiCMargin, kPhoneListBarH);
+    lv_obj_set_pos(bar, kUiCMargin, kPhoneListBarTop);
     lv_obj_set_style_bg_color(bar, UiColorBackground(), 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(bar, UiColorForeground(), 0);
     lv_obj_set_style_border_width(bar, kBarBorder, 0);
-    lv_obj_set_style_radius(bar, UiSx(10), 0);
+    lv_obj_set_style_radius(bar, kUiCRadius, 0);
     lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_clear_flag(bar, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
@@ -298,12 +299,7 @@ void ContactsViewCreate(const PhoneViewArea& area) {
     CreateSearchBar(area.root, area.width);
 
     const lv_coord_t list_top = kPhoneListBarTop + kPhoneListBarH + kPhoneListBarGap;
-    s_ui.list_w = area.width;
-    s_ui.list = lv_obj_create(area.root);
-    lv_obj_remove_style_all(s_ui.list);
-    lv_obj_set_size(s_ui.list, area.width, area.height - list_top);
-    lv_obj_set_pos(s_ui.list, 0, list_top);
-    ScreenConfigurePagedViewport(s_ui.list, false, PhoneListGesture);
+    s_ui.list = PhoneCreateListCard(area.root, list_top, area.width, area.height - list_top - UiSy(10), &s_ui.list_w);
 
     s_seen_version = PhoneContactsVersion();
     Rebuild();

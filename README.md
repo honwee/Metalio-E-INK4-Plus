@@ -537,7 +537,7 @@ APP push writes books, fonts and wallpapers to SD in fixed-size chunks without a
 | **Wi-Fi** | Automatic discovery, saved and other networks, connection details and signal strength |
 | **Bluetooth** | Audio modes, device information, sender devices and HID key tests |
 | **Page turner** | Auto-connect, current device and device management |
-| **Theme** | White background / Dotted gray / Black border / Slash grid / Pixel Vision |
+| **Display mode** | Day / Night (under Display & light) |
 | **System font** | Opens at the current font; preview and apply TTF/OTF files from `fonts_ttf`. Uses built-in text while restoring the font after standby; a failed startup or standby restore shows a dialog with the default font in use |
 | **Frontlight** | Frontlight mode and brightness |
 | **Screen** | Refresh modes and VCOM calibration; black-depth options appear without valid calibration; the [VCOM factory tool](tools/vcom/README.md) supports programming, verified readback and cloud sync |
@@ -785,9 +785,9 @@ Plus is **S31 + parallel 4.7" + FT6336 + frontlight**. The 397 board is **S3 + S
 
 ### WorkBuddy
 
-The home screen shows six apps per page. Page two contains WorkBuddy; use the page keys to switch. The bottom dots only indicate the page and do not respond to taps; the active dot is larger. Page keys wrap between the first and last pages; holding a key cycles one page at a time. Page changes wipe the display to white before drawing the target page. The upper information area stays visible in each theme. Pressing Home on page two returns to the first home page; leaving WorkBuddy returns to the app page it was opened from. Pixel View labels the app buddy and uses the same icon display size as the other apps; other themes label it workbuddy.
+The home screen follows design direction C (warm white, thin outlines): a large bold clock with the date, halftone hills on the right, a weather / temperature range | lunar line, a Muse card (unread count and latest push or brief title; tap to open Muse), a three-column grid of rounded outline app cards (Muse, Reading, Phone, eSIM, Minutes, Remote, Settings; Phone only with cellular hardware) and a halftone horizon with a sprout. All apps fit on one page; page keys do nothing on Home. The clock redraws only its own label once a minute.
 
-Pixel Vision loads the latest book's saved progress asynchronously on demand, without scanning or warming the library. Recent-reading filenames stay on one line, with middle ellipsis for long names and the extension retained. Today counts tasks scheduled for the current date; Done and Pending count all cached tasks, including undated tasks, matching the task app. Without cached data, counts show `--`. Before the device clock is set, only Today shows `--`.
+Only the design-C home style remains; the former White and Pixel Vision styles and their selector were removed, and previously saved style values are ignored. Day/Night mode lives in Settings → Display & light → Display mode.
 
 WorkBuddy supports QR binding to the desktop local assistant, rebinding, hold-to-talk commands, automatic reply polling and message synchronization. User and assistant messages use separate plain-text bubbles, with screen pagination and ten-page repeats when a page key is held. History evicts older messages according to actual PSRAM allocation. Standby stops recording and polling; wake restores the connection without resending accepted commands.
 

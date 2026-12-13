@@ -14,6 +14,7 @@ constexpr lv_coord_t kPhoneListBarH = UiSy(40); // 搜索栏与通话筛选按�
 constexpr lv_coord_t kPhoneListBarGap = UiSy(12); // 顶部工具栏与列表间距
 constexpr lv_coord_t kPhoneListRowH = UiSy(76); // 联系人与通话记录统一行高
 constexpr lv_coord_t kPhoneListTitleTop = UiSy(10); // 列表姓名上边距
+constexpr lv_coord_t kPhoneFabSpace = UiSy(62); // 列表下方给右下角描边按钮留的高度
 
 struct PhoneViewArea {
     lv_obj_t* root = nullptr;  // 内容区，切页时清空
@@ -113,6 +114,22 @@ void PhoneCreateListTitle(lv_obj_t* row, const char* text, lv_coord_t x, lv_coor
 lv_obj_t* PhoneCreateListCallButton(lv_obj_t* row, lv_coord_t x, lv_coord_t y, lv_coord_t size,
                                    lv_event_cb_t callback, void* data);
 
+/**
+ * @brief 创建 C 风格圆角大卡并在卡内放分页列表视口（行之间用分隔线），卡片左右留页面边距。
+ * @param y/height 卡片在 root 内的位置与高度
+ * @param inner_width 输出：列表视口宽度，行宽用它
+ * @return 列表视口（已配置分页手势）
+ */
+lv_obj_t* PhoneCreateListCard(lv_obj_t* root, lv_coord_t y, lv_coord_t width, lv_coord_t height,
+                              lv_coord_t* inner_width);
+
+/**
+ * @brief 在 root 右下角创建描边操作按钮（「写短信」「拨号」等）。
+ * @param icon_path 线性图标资源；为空且 grid 为 true 时画九宫格
+ */
+lv_obj_t* PhoneCreateCornerButton(lv_obj_t* root, const char* icon_path, bool grid, const char* text,
+                                  lv_event_cb_t callback);
+
 /** @brief 创建列表分隔线。 */
 void PhoneCreateListDivider(lv_obj_t* parent, lv_coord_t x, lv_coord_t y, lv_coord_t width);
 
@@ -131,6 +148,9 @@ void PhoneShellShowContacts();
 
 /** @brief 直接拨号并打开整屏通话页（不经拨号键盘）；推迟到下一轮 UI 执行，可在列表按钮事件里调用。 */
 void PhoneShellDial(const std::string& number);
+
+/** @brief 打开拨号键盘子页（通话分段右下「拨号」）；推迟到下一轮 UI 执行。 */
+void PhoneShellShowDialpad();
 
 /** @brief 回到短信会话列表分栏；推迟到下一轮 UI 执行。 */
 void PhoneShellShowSmsList();

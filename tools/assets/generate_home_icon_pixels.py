@@ -33,7 +33,7 @@ def emit_a1(lines, symbol, pixels, width, height, static=True):
                  '.reserved=nullptr, .reserved_2=nullptr };')
 
 
-def generate(asset_dir, output, override_dir=None, pixel_dir=None):
+def generate(asset_dir, output, override_dir=None):
     lines = ['// 由 tools/assets/generate_home_icon_pixels.py 生成；A1 蒙版保留原尺寸及透明留白。',
              '#include <cstring>', '#include "home_icon_source.h"']
     paths = {path.name: path for path in Path(asset_dir).glob('ic_app_home_*.png')}
@@ -42,8 +42,6 @@ def generate(asset_dir, output, override_dir=None, pixel_dir=None):
         paths[calendar.name] = calendar
     if override_dir:
         paths.update({path.name: path for path in Path(override_dir).glob('ic_app_home_*.png')})
-    if pixel_dir:
-        paths.update({path.name: path for path in Path(pixel_dir).glob('ic_px_*.png')})
     entries = []
     for path in sorted(paths.values(), key=lambda path: path.name):
         with Image.open(path) as source:
@@ -74,6 +72,5 @@ if __name__ == '__main__':
     parser.add_argument('--assets', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--override-dir')
-    parser.add_argument('--pixel-dir')
     args = parser.parse_args()
-    generate(args.assets, args.output, args.override_dir, args.pixel_dir)
+    generate(args.assets, args.output, args.override_dir)

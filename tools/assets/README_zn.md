@@ -19,6 +19,5 @@
 
 ## 手工再生成
 
-`generate_pixel_theme_font.py` 从仓库的 Latin Modern Math 字体生成像素主题数字子集，复用同目录 `compress_lvgl_font.py`。字体源与许可保留在 `tools/ttf-fonts/LatinModernMath/`；脚本内资源定位以 `tools/` 为基准。修改生成器后通过 `--help` 确认输出参数，并检查生成内容及授权说明。
 
 调用关系和显示内存约束见[UI 模块](../../main/ui/README_zn.md)；资源 Flash 布局见[分区说明](../../partitions/README_zn.md)。阅读字体转换、字库打包、A2I1 文件转换分别见[工具索引](../README_zn.md)。

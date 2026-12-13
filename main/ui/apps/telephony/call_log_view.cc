@@ -17,6 +17,7 @@
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/runtime/input/screen_gesture.h"
 #include "ui/common/widgets/screen_common.h"
+#include "ui/common/widgets/ui_c_style.h"
 #include "ui/common/widgets/weather_view.h"
 
 static constexpr lv_coord_t kPad = UiSx(14);
@@ -239,17 +240,14 @@ void CallLogViewCreate(const PhoneViewArea& area) {
     CallLogRequestLoad();
     PhoneContactsRequestLoad();
 
-    s_ui.filters[0] = CreateFilter(area.root, LangString_CLOUD_TAB_ALL, false, kPad);
-    s_ui.filters[1] = CreateFilter(area.root, LangString_PHONE_FILTER_MISSED, true, kPad + kFilterW + UiSx(8));
-    s_ui.list_w = area.width;
-    const lv_coord_t line_y = kPhoneListBarTop + kPhoneListBarH + kPhoneListBarGap - 1;
-    PhoneCreateListDivider(area.root, kPad, line_y, s_ui.list_w - 2 * kPad);
-    const lv_coord_t list_top = line_y + 1;
-    s_ui.list = lv_obj_create(area.root);
-    lv_obj_remove_style_all(s_ui.list);
-    lv_obj_set_size(s_ui.list, area.width, area.height - list_top);
-    lv_obj_set_pos(s_ui.list, 0, list_top);
-    ScreenConfigurePagedViewport(s_ui.list, false, PhoneListGesture);
+    s_ui.filters[0] = CreateFilter(area.root, LangString_CLOUD_TAB_ALL, false, kUiCMargin);
+    s_ui.filters[1] = CreateFilter(area.root, LangString_PHONE_FILTER_MISSED, true, kUiCMargin + kFilterW + UiSx(8));
+    // 筛选按钮下方为圆角大卡列表；右下角「拨号」描边按钮进入拨号键盘
+    const lv_coord_t list_top = kPhoneListBarTop + kPhoneListBarH + kPhoneListBarGap;
+    s_ui.list = PhoneCreateListCard(area.root, list_top, area.width, area.height - list_top - kPhoneFabSpace,
+                                    &s_ui.list_w);
+    PhoneCreateCornerButton(area.root, nullptr, true, LangString_PHONE_DIAL_BUTTON,
+                            [](lv_event_t*) { PhoneShellShowDialpad(); });
 
     s_seen_log = CallLogVersion();
     s_seen_contacts = PhoneContactsVersion();

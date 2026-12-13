@@ -32,6 +32,9 @@ bool WeatherView_Copy(WeatherUiView* out) {
     out->valid = true;
     out->has_temp = snap.has_temp;
     out->temp = snap.temp;
+    out->has_range = snap.has_range;
+    out->temp_min = snap.temp_min;
+    out->temp_max = snap.temp_max;
     strlcpy(out->text, WeatherView_LocalizedPhenomText(snap), sizeof(out->text));
     strlcpy(out->icon_code, snap.icon_code, sizeof(out->icon_code));
     strlcpy(out->lunar, snap.lunar, sizeof(out->lunar));

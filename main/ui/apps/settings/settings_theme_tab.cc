@@ -1,25 +1,12 @@
 #include "assets/lang_config.h"
-#include "assets/lang_pixel.h"
 #include "ui/apps/settings/settings_tabs.h"
 #include "ui/apps/settings/settings_common.h"
-#include "ui/home/home_screen.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/widgets/screen_frontlight.h"
 #include "ui/common/widgets/screen_common.h"
 
-struct SettingsThemeOption {
-    int style;                      // 卡片样式枚举
-    const char* const* title;         // 语言资源槽，切换语言后按需读取
-};
-
-static constexpr SettingsThemeOption kThemeOptions[] = {
-    {HomeScreen::kCardStyleWhite, &LangString_SETTINGS_THEME_WHITE},
-    {HomeScreen::kCardStylePixel, &LangString_SETTINGS_THEME_PIXEL},
-};
-static constexpr int kThemeOptionCount = sizeof(kThemeOptions) / sizeof(kThemeOptions[0]);
-
+// 深浅色模式（设置 → 显示与前光 → 显示模式）；首页样式只有设计方向 C 一种，不再提供选择
 struct SettingsThemeUi {
-    lv_obj_t* rows[kThemeOptionCount] = {};  // 样式选项行
     lv_obj_t* modes[2] = {};  // 白天与黑夜模式选项
 };
 
@@ -29,12 +16,6 @@ static void RefreshThemeOptions() {
     for (int i = 0; i < 2; ++i) {
         if (s_ui.modes[i]) {
             SettingsSetListRowCurrent(s_ui.modes[i], UiThemeIsDark() == (i != 0));
-        }
-    }
-    const int style = HomeScreen::LoadCardStyle();
-    for (int i = 0; i < kThemeOptionCount; ++i) {
-        if (s_ui.rows[i] != nullptr) {
-            SettingsSetListRowCurrent(s_ui.rows[i], kThemeOptions[i].style == style);
         }
     }
 }
@@ -49,15 +30,6 @@ static void OnModeClicked(lv_event_t* event) {
     }
 }
 
-static void OnThemeOptionClicked(lv_event_t* e) {
-    const int style = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
-    if (HomeScreen::LoadCardStyle() == style) {
-        return;
-    }
-    HomeScreen::SaveCardStyle(style);
-    RefreshThemeOptions();
-}
-
 void SettingsThemeTab_Build(lv_obj_t* page) {
     s_ui = {};
     ScreenFrontlightSetChangedCallback(RefreshThemeOptions);
@@ -66,15 +38,6 @@ void SettingsThemeTab_Build(lv_obj_t* page) {
     auto* mode_group = SettingsCreateListGroup(modes);
     s_ui.modes[0] = SettingsCreateListRow(mode_group, LangString_SETTINGS_THEME_DAY, "", OnModeClicked, 0, false);
     s_ui.modes[1] = SettingsCreateListRow(mode_group, LangString_SETTINGS_THEME_NIGHT, "", OnModeClicked, 1, false);
-
-    auto* section = SettingsCreateSection(page, LangString_SETTINGS_THEME_TITLE);
-
-    auto* group = SettingsCreateListGroup(section);
-    for (int i = 0; i < kThemeOptionCount; ++i) {
-        s_ui.rows[i] = SettingsCreateListRow(group, *kThemeOptions[i].title, "", OnThemeOptionClicked,
-                                              static_cast<intptr_t>(kThemeOptions[i].style), false);
-    }
-
     RefreshThemeOptions();
 }
 

@@ -4,16 +4,13 @@
 file(GLOB _home_icon_pngs CONFIGURE_DEPENDS "${BOARD_ASSET_DIR}/ic_app_home_*.png"
     "${BOARD_ASSET_DIR}/ic_s_standby_calendar.png")
 file(GLOB _home_icon_overrides CONFIGURE_DEPENDS "${PROJECT_DIR}/main/assets/embedded/ic_app_home_*.png")
-set(_pixel_icon_dir "${BOARD_PIXEL_DIR}")
-file(GLOB _pixel_icon_pngs CONFIGURE_DEPENDS "${_pixel_icon_dir}/ic_px_*.png")
 set(_home_icon_pixels "${CMAKE_CURRENT_BINARY_DIR}/home_icon_pixels.cc")
 add_custom_command(OUTPUT "${_home_icon_pixels}"
     COMMAND ${PYTHON} "${CMAKE_CURRENT_SOURCE_DIR}/../tools/assets/generate_home_icon_pixels.py"
         --assets "${BOARD_ASSET_DIR}" --output "${_home_icon_pixels}"
         --override-dir "${PROJECT_DIR}/main/assets/embedded"
-        --pixel-dir "${_pixel_icon_dir}"
-    DEPENDS ${_home_icon_pngs} ${_home_icon_overrides} ${_pixel_icon_pngs} "${CMAKE_CURRENT_SOURCE_DIR}/../tools/assets/generate_home_icon_pixels.py"
-        "${BOARD_ASSET_DIR}" "${PROJECT_DIR}/main/assets/embedded" "${_pixel_icon_dir}"
+    DEPENDS ${_home_icon_pngs} ${_home_icon_overrides} "${CMAKE_CURRENT_SOURCE_DIR}/../tools/assets/generate_home_icon_pixels.py"
+        "${BOARD_ASSET_DIR}" "${PROJECT_DIR}/main/assets/embedded"
     VERBATIM)
 target_sources(${COMPONENT_LIB} PRIVATE "${_home_icon_pixels}" "${CMAKE_CURRENT_SOURCE_DIR}/ui/common/drawing/rendering/home_icon_decoder.cc")
 

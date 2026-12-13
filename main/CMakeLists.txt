@@ -150,7 +150,6 @@ if(_board_ssd1677)
             configure_file("${_source}" "${BOARD_ASSET_DIR}/${_name}" COPYONLY)
         endforeach()
     endif()
-    set(BOARD_PIXEL_DIR "${BOARD_ASSET_DIR}")
     set(BOARD_I1_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/boards/common/display/ssd1677/epd_i1_glyph_thin.h")
 
 else()
@@ -242,7 +241,6 @@ else()
         esp_driver_dma
     )
     set(BOARD_ASSET_DIR "${PROJECT_DIR}/main/assets/device")
-    set(BOARD_PIXEL_DIR "${PROJECT_DIR}/main/assets/embedded/pixel")
 endif()
 if(NOT IDF_TARGET STREQUAL BOARD_TARGET)
     message(FATAL_ERROR "Selected board requires ${BOARD_TARGET}; got ${IDF_TARGET}")
@@ -272,7 +270,6 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
 endif()
 file(GLOB HOME_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/home/*.cc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ui/home/pixel/*.cc"
 )
 
 # Settings sources include manual log upload and its UI.
@@ -409,7 +406,7 @@ idf_component_register(
         "ui/common/drawing/font/ttf_face.cc"
         "ui/common/drawing/font/ttf_runtime.cc"
         "ui/common/drawing/font/muse_fonts.cc"
-        "ui/common/drawing/font/font_misans_regular_160_2.c"
+        "ui/common/drawing/font/font_misans_bold_clock.c"
         "ui/common/drawing/font/font_awesome_30_1.c"
         "infra/image/image_decode.cc"
         "infra/image/image_process.cc"

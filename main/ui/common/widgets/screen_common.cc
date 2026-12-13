@@ -100,7 +100,10 @@ static const lv_image_dsc_t* DotBackdropImg() {
 static void ScreenStatusFitText(lv_event_t* event) {
     auto* right_icons = static_cast<lv_obj_t*>(lv_event_get_target(event));
     auto* overlay = static_cast<lv_obj_t*>(lv_event_get_user_data(event));
-    const int reserve = std::max<int>(kStatusIconSlotW, lv_obj_get_width(right_icons)) + kStatusPadH + UiSx(4);
+    // 左侧信号与品牌名、右侧电量组取较宽者，中央时间按两侧对称留白居中
+    lv_obj_t* left = lv_obj_get_child(lv_obj_get_parent(right_icons), 1);
+    const int side = std::max<int>(lv_obj_get_width(right_icons), left ? lv_obj_get_width(left) : 0);
+    const int reserve = std::max<int>(kStatusIconSlotW, side) + kStatusPadH + UiSx(4);
     const int width = std::max<int>(1, lv_obj_get_width(lv_obj_get_parent(right_icons)) - reserve * 2);
     for (uint32_t i = 0; i < lv_obj_get_child_count(overlay); ++i) {
         lv_obj_set_width(lv_obj_get_child(overlay, i), width);
@@ -191,9 +194,14 @@ EpdStatusBar ScreenCreateStatusBar(lv_obj_t* scr) {
     lv_obj_clear_flag(rule, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(rule, LV_OBJ_FLAG_SCROLLABLE);
 
+    // 左侧：信号格 + 品牌名（设计方向 C），整组点按打开网络设置
     lv_obj_t* net_hit = lv_obj_create(out.bar);
     lv_obj_remove_style_all(net_hit);
-    lv_obj_set_size(net_hit, kStatusIconSlotW, status_line_h);
+    lv_obj_set_size(net_hit, LV_SIZE_CONTENT, status_line_h);
+    lv_obj_set_style_min_width(net_hit, kStatusIconSlotW, 0);
+    lv_obj_set_flex_flow(net_hit, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(net_hit, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(net_hit, kStatusIconGap, 0);
     lv_obj_set_ext_click_area(net_hit, std::max<int>(0, (kStatusNetHitMinH - status_line_h + 1) / 2));
     lv_obj_set_style_bg_opa(net_hit, LV_OPA_TRANSP, 0);
     lv_obj_set_style_pad_all(net_hit, 0, 0);
@@ -206,8 +214,13 @@ EpdStatusBar ScreenCreateStatusBar(lv_obj_t* scr) {
     lv_label_set_text(out.network_label, FONT_AWESOME_WIFI);
     lv_obj_set_style_text_font(out.network_label, &font_awesome_30_1, 0);
     lv_obj_set_style_text_color(out.network_label, UiColorForeground(), 0);
-    lv_obj_center(out.network_label);
     lv_obj_clear_flag(out.network_label, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t* brand = lv_label_create(net_hit);
+    lv_label_set_text(brand, "Metalio");
+    lv_obj_set_style_text_font(brand, ui_font, 0);
+    lv_obj_set_style_text_color(brand, UiColorForeground(), 0);
+    lv_obj_clear_flag(brand, LV_OBJ_FLAG_CLICKABLE);
 
     lv_obj_t* right_icons = lv_obj_create(out.bar);
     lv_obj_remove_style_all(right_icons);
@@ -285,7 +298,7 @@ EpdStatusBar ScreenCreateStatusBar(lv_obj_t* scr) {
     if (has_digit) {
         const int digit_top = ui_font->line_height - ui_font->base_line - digit.ofs_y - digit.box_h;
         const int offset = (status_line_h - digit.box_h - kStatusRuleH) / 2 - digit_top;
-        for (auto* label : {out.battery_pct_label, out.notification_label, out.status_label}) {
+        for (auto* label : {out.battery_pct_label, out.notification_label, out.status_label, brand}) {
             lv_obj_set_style_translate_y(label, offset, 0);
         }
     }

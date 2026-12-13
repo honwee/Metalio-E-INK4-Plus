@@ -7,6 +7,9 @@ struct WeatherUiView {
     bool valid = false; // 天气快照是否有效
     bool has_temp = false; // 是否包含温度
     int temp = 0; // 摄氏温度
+    bool has_range = false; // 是否包含当日最低/最高
+    int temp_min = 0; // 当日最低（摄氏）
+    int temp_max = 0; // 当日最高（摄氏）
     char text[32] = {}; // 当前语言的天气文案
     char icon_code[8] = {}; // 天气图标编码
     char lunar[24] = {}; // 农历日期

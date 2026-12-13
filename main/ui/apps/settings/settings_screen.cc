@@ -13,12 +13,11 @@
 #include "boards/common/storage/sd_log_writer.h"
 #include "business/bluetooth/bluetooth_control.h"
 #include "business/network/network_settings.h"
-#include "ui/home/home_screen.h"
 #include "infra/storage/sd_paths.h"
 #include "assets/lang_screen.h"
 #include "assets/lang_bluetooth.h"
 #include "assets/lang_cellular.h"
-#include "assets/lang_pixel.h"
+#include "assets/lang_esim.h"
 #include "ui/apps/settings/settings_font_tab.h"
 #include "ui/apps/settings/settings_datetime_tab.h"
 #include "ui/apps/settings/settings_incoming_tab.h"
@@ -38,6 +37,7 @@
 #include "ui/apps/settings/bluetooth/bluetooth_screen.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/widgets/screen_text.h"
+#include "ui/common/widgets/ui_c_style.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/runtime/screen_common_nav.h"
@@ -89,7 +89,7 @@ static constexpr SettingsTabEntry kTabs[] = {
     {SettingsTab::kFont, &s_font_tab_name, SettingsFontTab_Build, SettingsFontTab_Reset},
     {SettingsTab::kScreen, &s_screen_tab_name, SettingsDisplayTab_Build, SettingsFrontlightTab_Reset},
     {SettingsTab::kCellular, &LangString_CELLULAR_NETWORK, SettingsNetworkTab_BuildCellular, SettingsNetworkTab_Reset},
-    {SettingsTab::kTheme, &LangString_SETTINGS_TAB_THEME, SettingsThemeTab_Build, SettingsThemeTab_Reset},
+    {SettingsTab::kTheme, &LangString_SETTINGS_THEME_MODE, SettingsThemeTab_Build, SettingsThemeTab_Reset},
     {SettingsTab::kLanguage, &LangString_SETTINGS_TAB_LANGUAGE, SettingsLanguageTab_Build, SettingsLanguageTab_Reset},
     {SettingsTab::kHaptic, &LangString_SETTINGS_TAB_HAPTIC, SettingsHapticTab_Build, SettingsHapticTab_Reset},
 #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
@@ -102,10 +102,64 @@ static constexpr SettingsTabEntry kTabs[] = {
     {SettingsTab::kKeys, &s_keys_tab_name, SettingsKeysBuild, nullptr},
     {SettingsTab::kDateTime, &LangString_SETTINGS_TAB_DATETIME, SettingsDateTimeTab_Build, SettingsDateTimeTab_Reset},
     {SettingsTab::kLog, &LangString_SETTINGS_TAB_LOG, SettingsLogTab_Build, SettingsLogTab_Reset},
-    {SettingsTab::kAbout, &LangString_SETTINGS_TAB_ABOUT, SettingsAboutTab_Build, SettingsAboutTab_Reset},
+    {SettingsTab::kAbout, &LangString_SETTINGS_DEVICE_INFO, SettingsAboutTab_Build, SettingsAboutTab_Reset},
 };
 static constexpr int kTabCount = sizeof(kTabs) / sizeof(kTabs[0]);
 static_assert(kTabs[kTabCount - 1].id == SettingsTab::kAbout, "about tab must be last");
+
+// 设置首页分组（设计方向 C）：首页为单列卡片，点进分组页再进具体功能页；
+// 分组内只有一个可用入口时，卡片直接打开该入口（功能页或独立应用）。
+enum class SettingsGroup : int {
+    kNetwork,  // 网络与蜂窝：Wi-Fi、蓝牙、蜂窝网络（含本机号码、VoWiFi、个人热点、SIM 选择）
+    kEsim,     // eSIM：直接打开 eSIM 应用
+    kDisplay,  // 显示与前光：显示模式（深浅色）、系统字体、前光、屏幕刷新、壁纸
+    kPower,    // 待机与电源：电源页（含待机保持信号、待机简报、自动关机、充电电流）
+    kWeather,  // 天气
+    kKeys,     // 按键：按键与手势
+    kGeneral,  // 通用（新增）：语言、日期与时间、触感、来电
+    kStorage,  // 存储：文件传输（U 盘）
+    kAbout,    // 关于：本机信息、日志
+    kCount,
+};
+
+struct SettingsGroupEntry {
+    bool is_app;     // true 为独立应用入口
+    SettingsTab tab; // 功能页
+    UiAppId app;     // 应用
+};
+
+struct SettingsGroupDef {
+    const char* const* name;  // 语言资源槽
+    const char* icon;         // 线性图标资源
+    SettingsGroupEntry entries[5];
+    int count;
+};
+
+static constexpr SettingsGroupEntry Tab(SettingsTab tab) {
+    return {false, tab, UiAppId::None};
+}
+static constexpr SettingsGroupEntry App(UiAppId app) {
+    return {true, SettingsTab::kHome, app};
+}
+
+static const SettingsGroupDef kGroups[] = {
+    {&LangString_SETTINGS_GROUP_NETWORK, "A:ic_app_home_set_net.spng",
+     {Tab(SettingsTab::kWifi), Tab(SettingsTab::kBluetooth), Tab(SettingsTab::kCellular)}, 3},
+    {&LangString_HOME_APP_ESIM, "A:ic_app_home_set_esim.spng", {App(UiAppId::Esim)}, 1},
+    {&LangString_SETTINGS_GROUP_DISPLAY, "A:ic_app_home_set_display.spng",
+     {Tab(SettingsTab::kTheme), Tab(SettingsTab::kFont), Tab(SettingsTab::kFrontlight), Tab(SettingsTab::kScreen),
+      App(UiAppId::Wallpaper)}, 5},
+    {&LangString_SETTINGS_GROUP_POWER, "A:ic_app_home_set_power.spng", {Tab(SettingsTab::kPower)}, 1},
+    {&LangString_SETTINGS_TAB_WEATHER, "A:ic_app_home_set_weather.spng", {Tab(SettingsTab::kWeather)}, 1},
+    {&LangString_SETTINGS_GROUP_KEYS, "A:ic_app_home_set_keys.spng", {Tab(SettingsTab::kKeys)}, 1},
+    {&LangString_SETTINGS_GROUP_GENERAL, "A:ic_app_home_set_general.spng",
+     {Tab(SettingsTab::kLanguage), Tab(SettingsTab::kDateTime), Tab(SettingsTab::kHaptic),
+      Tab(SettingsTab::kIncomingCall)}, 4},
+    {&LangString_SETTINGS_GROUP_STORAGE, "A:ic_app_home_set_storage.spng", {App(UiAppId::Cloud)}, 1},
+    {&LangString_SETTINGS_TAB_ABOUT, "A:ic_app_home_set_about.spng",
+     {Tab(SettingsTab::kAbout), Tab(SettingsTab::kLog)}, 2},
+};
+static_assert(sizeof(kGroups) / sizeof(kGroups[0]) == static_cast<size_t>(SettingsGroup::kCount));
 
 struct SettingsShellUi {
     lv_obj_t* wifi_controls = nullptr;  // 仅在 Wi-Fi 列表显示的开关与连接方式
@@ -115,13 +169,15 @@ struct SettingsShellUi {
     lv_obj_t* back = nullptr;  // 子页返回按钮
     lv_coord_t home_offset = 0;  // 返回设置首页时恢复的位置
     lv_obj_t* content_page = nullptr;  // 首页和独立功能页共用的内容容器
-    int active_tab = -1;  // -1 为设置首页，其余为功能表索引
+    int active_tab = -1;  // -1 为设置首页或分组页，其余为功能表索引
+    int active_group = -1;  // 当前分组页；-1 为设置首页
     bool content_built = false;  // 当前功能已构建，离开时须清理
 };
 
 static SettingsShellUi s_ui;
 static UiPageLifecycle s_page_lifecycle;
 static SettingsTab s_pending_tab = SettingsTab::kHome;
+static int s_pending_group = -1;  // 重建页面时恢复的分组页
 static lv_obj_t* s_settings_scr = nullptr;
 
 static void RefreshWifiPanel() {
@@ -177,6 +233,44 @@ static int TabIndexOf(SettingsTab id) {
         }
     }
     return 0;
+}
+
+static bool TabSupported(SettingsTab id) {
+    if (id == SettingsTab::kCellular && !NetworkSettingsSupportsCellular()) {
+        return false;
+    }
+    if (id == SettingsTab::kFrontlight && !BOARD_HAS_FRONTLIGHT) {
+        return false;
+    }
+    for (const auto& tab : kTabs) {
+        if (tab.id == id) {
+            return true;
+        }
+    }
+    return false;  // 例如无蜂窝语音时没有「来电」
+}
+
+static bool EntryVisible(const SettingsGroupEntry& entry) {
+    return entry.is_app ? UiGetAppInfo(entry.app).name != nullptr : TabSupported(entry.tab);
+}
+
+static int GroupVisibleCount(int group) {
+    int visible = 0;
+    for (int i = 0; i < kGroups[group].count; ++i) {
+        visible += EntryVisible(kGroups[group].entries[i]) ? 1 : 0;
+    }
+    return visible;
+}
+
+static int GroupOfTab(SettingsTab id) {
+    for (int g = 0; g < static_cast<int>(SettingsGroup::kCount); ++g) {
+        for (int i = 0; i < kGroups[g].count; ++i) {
+            if (!kGroups[g].entries[i].is_app && kGroups[g].entries[i].tab == id) {
+                return g;
+            }
+        }
+    }
+    return -1;
 }
 
 static ScreenFactory FactoryForTab(SettingsTab id) {
@@ -254,10 +348,12 @@ static void ShowTab(int index) {
 
     TearDownActiveTab();
     s_ui.active_tab = index;
+    s_ui.active_group = GroupOfTab(kTabs[index].id);
     lv_obj_set_style_pad_row(s_ui.content_page, kSettingsSectionGap, 0);
 
     lv_obj_clear_flag(s_ui.back, LV_OBJ_FLAG_HIDDEN);
-    SettingsScreen::SetTitle(*kTabs[index].name);
+    const bool single = s_ui.active_group >= 0 && GroupVisibleCount(s_ui.active_group) == 1;
+    SettingsScreen::SetTitle(single ? *kGroups[s_ui.active_group].name : *kTabs[index].name);
     lv_obj_scroll_to_y(s_ui.content_page, 0, LV_ANIM_OFF);
 
     const SettingsTab id = kTabs[index].id;
@@ -328,7 +424,6 @@ static void DrawGestureIcon(lv_event_t* event) {
 }
 
 static void OnHomeRowClicked(lv_event_t* event) {
-    s_ui.home_offset = lv_obj_get_scroll_y(s_ui.content_page);
     const int index = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
     lv_obj_clean(s_ui.content_page);
     ShowTab(index);
@@ -364,12 +459,10 @@ static void CreateHomeRow(lv_obj_t* parent, SettingsTab id) {
             std::snprintf(summary, sizeof(summary), "%s", text);
             break;
         }
-        case SettingsTab::kTheme: {
-            const bool pixel = HomeScreen::LoadCardStyle() == HomeScreen::kCardStylePixel;
+        case SettingsTab::kTheme:
             std::snprintf(summary, sizeof(summary), "%s",
-                          pixel ? LangString_SETTINGS_THEME_PIXEL : LangString_SETTINGS_THEME_WHITE);
+                          UiThemeIsDark() ? LangString_SETTINGS_THEME_NIGHT : LangString_SETTINGS_THEME_DAY);
             break;
-        }
         case SettingsTab::kFont:
             std::snprintf(summary, sizeof(summary), "%s", UiFontFile()[0] ? UiFontFile() : LangString_SETTINGS_FONT_DEFAULT_FONT);
             break;
@@ -426,7 +519,6 @@ static void CreateHomeRow(lv_obj_t* parent, SettingsTab id) {
 // 首页移走的应用（壁纸、文件传输）在设置首页里作为入口行，点进去打开原应用页面
 static void OnAppRowClicked(lv_event_t* event) {
     const auto id = static_cast<UiAppId>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
-    s_ui.home_offset = lv_obj_get_scroll_y(s_ui.content_page);
     lv_async_call([](void* data) { UiOpenApp(static_cast<UiAppId>(reinterpret_cast<intptr_t>(data))); },
                   reinterpret_cast<void*>(static_cast<intptr_t>(id)));
 }
@@ -445,46 +537,93 @@ static void CreateAppRow(lv_obj_t* parent, UiAppId id, const char* icon_text) {
     lv_obj_move_to_index(icon, 0);
 }
 
+static void OpenGroup(int group);
+static lv_obj_t* CreateInternal();
+static int s_return_group = -1;  // 从分组页打开独立应用后，返回时回到该分组页
+
+static lv_obj_t* CreateGroupReturn() {
+    s_pending_tab = SettingsTab::kHome;
+    s_pending_group = s_return_group;
+    return CreateInternal();
+}
+
+static void OnGroupCardClicked(lv_event_t* event) {
+    s_ui.home_offset = lv_obj_get_scroll_y(s_ui.content_page);
+    OpenGroup(static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event))));
+}
+
+// 设置首页：单列卡片（左线性图标、名称、右箭头）
 static void ShowHome() {
     TearDownActiveTab();
     lv_obj_clean(s_ui.content_page);
     s_ui.active_tab = -1;
-    lv_obj_set_style_pad_row(s_ui.content_page, UiSy(8), 0);
+    s_ui.active_group = -1;
+    lv_obj_set_style_pad_row(s_ui.content_page, kUiCGap, 0);
     SettingsScreen::SetTitle(LangString_HOME_APP_SETTINGS);
-    lv_obj_add_flag(s_ui.back, LV_OBJ_FLAG_HIDDEN);
-    SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_CONNECTIONS);
-    auto* connections = SettingsCreateListGroup(s_ui.content_page);
-    for (auto id : {SettingsTab::kWifi, SettingsTab::kBluetooth, SettingsTab::kCellular}) {
-        CreateHomeRow(connections, id);
-    }
-    SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_DISPLAY);
-    auto* display = SettingsCreateListGroup(s_ui.content_page);
-    for (auto id : {SettingsTab::kTheme, SettingsTab::kFont, SettingsTab::kFrontlight, SettingsTab::kScreen}) {
-        CreateHomeRow(display, id);
-    }
-    CreateAppRow(display, UiAppId::Wallpaper, FONT_AWESOME_IMAGE);
-    SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_PREFERENCES);
-    auto* preferences = SettingsCreateListGroup(s_ui.content_page);
-    for (auto id : {
-             SettingsTab::kHaptic,
-#if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
-             SettingsTab::kIncomingCall,
-#endif
-             SettingsTab::kKeys, SettingsTab::kPower, SettingsTab::kWeather, SettingsTab::kLanguage}) {
-        CreateHomeRow(preferences, id);
-    }
-    SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_SYSTEM);
-    auto* system = SettingsCreateListGroup(s_ui.content_page);
-    CreateAppRow(system, UiAppId::Cloud, FONT_AWESOME_CLOUD_ARROW_UP);
-    for (auto id : {SettingsTab::kDateTime, SettingsTab::kLog, SettingsTab::kAbout}) {
-        CreateHomeRow(system, id);
-    }
-    for (auto* group : {connections, display, preferences, system}) {
-        lv_obj_set_style_border_width(lv_obj_get_child(group, -1), 0, 0);
+    lv_obj_clear_flag(s_ui.back, LV_OBJ_FLAG_HIDDEN);
+    for (int g = 0; g < static_cast<int>(SettingsGroup::kCount); ++g) {
+        if (GroupVisibleCount(g) == 0) {
+            continue;
+        }
+        UiCCreateNavCard(s_ui.content_page, kGroups[g].icon, *kGroups[g].name, nullptr, lv_pct(100), UiSy(58),
+                         OnGroupCardClicked, reinterpret_cast<void*>(static_cast<intptr_t>(g)));
     }
     lv_obj_update_layout(s_ui.content_page);
     lv_obj_scroll_to_y(s_ui.content_page, s_ui.home_offset, LV_ANIM_OFF);
     VkKey_SetScreenFactory(kScreenId, SettingsScreen::Create);
+}
+
+// 分组页：圆角大卡内的列表行（沿用原设置首页的行：图标、名称、当前状态、右箭头）
+static void ShowGroup(int group) {
+    TearDownActiveTab();
+    lv_obj_clean(s_ui.content_page);
+    s_ui.active_tab = -1;
+    s_ui.active_group = group;
+    lv_obj_set_style_pad_row(s_ui.content_page, UiSy(8), 0);
+    SettingsScreen::SetTitle(*kGroups[group].name);
+    lv_obj_clear_flag(s_ui.back, LV_OBJ_FLAG_HIDDEN);
+    auto* list = SettingsCreateListGroup(s_ui.content_page);
+    for (int i = 0; i < kGroups[group].count; ++i) {
+        const auto& entry = kGroups[group].entries[i];
+        if (!EntryVisible(entry)) {
+            continue;
+        }
+        if (entry.is_app) {
+            CreateAppRow(list, entry.app, entry.app == UiAppId::Wallpaper ? FONT_AWESOME_IMAGE : FONT_AWESOME_CLOUD_ARROW_UP);
+        } else {
+            CreateHomeRow(list, entry.tab);
+        }
+    }
+    if (lv_obj_get_child_count(list) > 0) {
+        lv_obj_set_style_border_width(lv_obj_get_child(list, -1), 0, 0);
+    }
+    lv_obj_scroll_to_y(s_ui.content_page, 0, LV_ANIM_OFF);
+    s_return_group = group;
+    VkKey_SetScreenFactory(kScreenId, CreateGroupReturn);
+}
+
+static void OpenGroup(int group) {
+    if (group < 0 || group >= static_cast<int>(SettingsGroup::kCount)) {
+        return;
+    }
+    if (GroupVisibleCount(group) != 1) {
+        ShowGroup(group);
+        return;
+    }
+    for (int i = 0; i < kGroups[group].count; ++i) {
+        const auto& entry = kGroups[group].entries[i];
+        if (!EntryVisible(entry)) {
+            continue;
+        }
+        if (entry.is_app) {
+            lv_async_call([](void* data) { UiOpenApp(static_cast<UiAppId>(reinterpret_cast<intptr_t>(data))); },
+                          reinterpret_cast<void*>(static_cast<intptr_t>(entry.app)));
+        } else {
+            lv_obj_clean(s_ui.content_page);
+            ShowTab(TabIndexOf(entry.tab));
+        }
+        return;
+    }
 }
 
 static void OnScreenDeleted(lv_event_t* e) {
@@ -521,6 +660,15 @@ static bool HandleSettingsBack() {
             return true;
         }
 #endif
+        const int group = GroupOfTab(kTabs[s_ui.active_tab].id);
+        if (group >= 0 && GroupVisibleCount(group) > 1) {
+            ShowGroup(group);
+        } else {
+            ShowHome();
+        }
+        return true;
+    }
+    if (s_ui.active_group >= 0) {
         ShowHome();
         return true;
     }
@@ -605,7 +753,9 @@ static lv_obj_t* CreateInternal() {
     s_ui.back = SettingsCreateBackButton(header, nullptr);
     lv_obj_align(s_ui.back, LV_ALIGN_LEFT_MID, UiSx(6), 0);
     lv_obj_add_event_cb(s_ui.back, [](lv_event_t*) {
-        HandleSettingsBack();
+        if (!HandleSettingsBack()) {
+            ScreenNavigateBack();  // 设置首页的返回键回到上一页
+        }
     }, LV_EVENT_CLICKED, nullptr);
 
     auto* content = lv_obj_create(scr);
@@ -622,7 +772,9 @@ static lv_obj_t* CreateInternal() {
     s_ui.content_page = content;
 
     const SettingsTab open_tab = s_pending_tab;
+    const int open_group = s_pending_group;
     s_pending_tab = SettingsTab::kHome;
+    s_pending_group = -1;
 
     ScreenSetIsHome(false);
     VkKeyScreenDesc keys{FactoryForTab(open_tab)};
@@ -630,7 +782,9 @@ static lv_obj_t* CreateInternal() {
     keys.on_page_key = OnSettingsPageKey;
     keys.on_key_long_press = OnSettingsLongKey;
     VkKey_AttachScreen(scr, kScreenId, keys);
-    if (open_tab == SettingsTab::kHome) {
+    if (open_tab == SettingsTab::kHome && open_group >= 0) {
+        ShowGroup(open_group);
+    } else if (open_tab == SettingsTab::kHome) {
         ShowHome();
     } else {
         ShowTab(TabIndexOf(open_tab));
@@ -682,6 +836,7 @@ lv_obj_t* SettingsScreen::CreateKeys() {
 void SettingsScreen::ReloadAppearance() {
     ScreenNavigateReplace([] {
         s_pending_tab = s_ui.active_tab < 0 ? SettingsTab::kHome : kTabs[s_ui.active_tab].id;
+        s_pending_group = s_ui.active_tab < 0 ? s_ui.active_group : -1;
         TearDownActiveTab();
         return CreateInternal();
     });

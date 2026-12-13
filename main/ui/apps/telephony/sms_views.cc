@@ -23,6 +23,7 @@
 #include "ui/common/runtime/input/screen_gesture.h"
 #include "ui/common/widgets/ime/zh_CN/screen_pinyin_input.h"
 #include "ui/common/widgets/screen_common.h"
+#include "ui/common/widgets/ui_c_style.h"
 #include "ui/common/widgets/weather_view.h"
 
 // 短信三页：会话列表（电话页第四个分栏）、会话详情（气泡，收到在左、发出在右）、写短信。
@@ -32,7 +33,6 @@ static constexpr const char* kLogTag = "SmsUi";
 static constexpr lv_coord_t kPad = UiSx(14);
 static constexpr lv_coord_t kAvatar = UiSx(40);
 static constexpr lv_coord_t kRadius = UiSx(10);
-static constexpr lv_coord_t kNewButtonW = UiSx(132);
 static constexpr lv_coord_t kFieldH = UiSy(40);
 static constexpr lv_coord_t kSendH = UiSy(46);
 static constexpr lv_coord_t kBorder = 2;
@@ -75,25 +75,6 @@ static void FormatTime(int64_t epoch, char* out, size_t size, bool with_clock = 
             std::snprintf(out + used, size - used, " %s", clock);
         }
     }
-}
-
-static lv_obj_t* CreatePill(lv_obj_t* parent, const char* text, bool filled) {
-    lv_obj_t* pill = lv_obj_create(parent);
-    lv_obj_remove_style_all(pill);
-    lv_obj_set_size(pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_color(pill, UiColorForeground(), 0);
-    lv_obj_set_style_bg_opa(pill, filled ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_color(pill, UiColorForeground(), 0);
-    lv_obj_set_style_border_width(pill, filled ? 0 : kBorder, 0);
-    lv_obj_set_style_radius(pill, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_pad_hor(pill, UiSx(8), 0);
-    lv_obj_set_style_pad_ver(pill, UiSy(1), 0);
-    lv_obj_clear_flag(pill, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
-    lv_obj_t* label = lv_label_create(pill);
-    lv_label_set_text(label, text);
-    lv_obj_set_style_text_font(label, UiFont(UiFontRole::CaptionEmphasis), 0);
-    lv_obj_set_style_text_color(label, filled ? UiColorBackground() : UiColorForeground(), 0);
-    return pill;
 }
 
 // ======================= 会话列表 =======================
@@ -158,9 +139,8 @@ static void CreateThreadRow(size_t index, lv_coord_t y) {
         lv_obj_clear_flag(lv_obj_get_child(row, c), LV_OBJ_FLAG_CLICKABLE);
     }
     if (thread.unread > 0) {
-        char count[8];
-        std::snprintf(count, sizeof(count), "%u", static_cast<unsigned>(thread.unread));
-        lv_obj_t* tag = CreatePill(row, count, true);
+        // 未读：实心圆点数字，压在时间下方
+        lv_obj_t* tag = UiCCreateBadge(row, static_cast<unsigned>(thread.unread));
         lv_obj_align(tag, LV_ALIGN_TOP_RIGHT, -kPad, sub_y);
     }
     PhoneCreateListDivider(row, kPad, kPhoneListRowH - 1, width - 2 * kPad);
@@ -189,26 +169,11 @@ static void ListRebuild(bool reset_scroll) {
 void SmsListViewCreate(const PhoneViewArea& area) try {
     s_list_ui = {};
     PhoneContactsRequestLoad();
-    s_list_ui.width = area.width;
 
-    lv_obj_t* compose = PhoneCreateFilledButton(area.root, kNewButtonW, kPhoneListBarH, LV_RADIUS_CIRCLE);
-    lv_obj_set_pos(compose, kPad, kPhoneListBarTop);
-    lv_obj_add_event_cb(compose, [](lv_event_t*) { PhoneShellShowSmsCompose(std::string()); }, LV_EVENT_CLICKED, nullptr);
-    lv_obj_t* label = lv_label_create(compose);
-    lv_label_set_text(label, LangString_SMS_NEW);
-    lv_obj_set_style_text_font(label, UiFont(UiFontRole::CaptionEmphasis), 0);
-    lv_obj_set_style_text_color(label, UiColorBackground(), 0);
-    lv_obj_center(label);
-    lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE);
-
-    const lv_coord_t line_y = kPhoneListBarTop + kPhoneListBarH + kPhoneListBarGap - 1;
-    PhoneCreateListDivider(area.root, kPad, line_y, area.width - 2 * kPad);
-    const lv_coord_t list_top = line_y + 1;
-    s_list_ui.list = lv_obj_create(area.root);
-    lv_obj_remove_style_all(s_list_ui.list);
-    lv_obj_set_size(s_list_ui.list, area.width, area.height - list_top);
-    lv_obj_set_pos(s_list_ui.list, 0, list_top);
-    ScreenConfigurePagedViewport(s_list_ui.list, false, PhoneListGesture);
+    // 会话列表放在圆角大卡里；右下角「写短信」描边按钮
+    s_list_ui.list = PhoneCreateListCard(area.root, 0, area.width, area.height - kPhoneFabSpace, &s_list_ui.width);
+    PhoneCreateCornerButton(area.root, "A:ic_app_home_ui_pen.spng", false, LangString_SMS_NEW,
+                            [](lv_event_t*) { PhoneShellShowSmsCompose(std::string()); });
 
     s_list_seen_version = SmsStoreVersion();
     s_list_seen_contacts = PhoneContactsVersion();

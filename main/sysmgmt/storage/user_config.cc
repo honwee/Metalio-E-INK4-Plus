@@ -74,7 +74,6 @@ struct ConfigField {
 static const ConfigField kFields[] = {
     CFG_TEXT("ui", "language", LANG_DEFAULT_CODE, 5),
     CFG_BOOL("display", "dark", BOARD_THEME_DARK_DEFAULT),
-    CFG_INT("display", "card_style", BOARD_HOME_STYLE_DEFAULT, 0, 4),
     CFG_TEXT("display", "system_font", "", SD_FILE_NAME_MAX_BYTES),
     CFG_BOOL("display", "haptic", true),
     CFG_INT("display", "haptic_lvl", 0, 0, 2),
