@@ -280,6 +280,7 @@ file(GLOB SETTINGS_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/esim/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/vowifi/*.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/hotspot/*.cc"
 )
 
 file(GLOB BLUETOOTH_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}

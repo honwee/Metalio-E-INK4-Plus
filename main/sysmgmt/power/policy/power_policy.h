@@ -143,6 +143,9 @@ public:
      */
     void NotifyUserActivity();
 
+    /** @brief 最近一次用户操作（触摸/按键）的 esp_timer 时间戳，微秒；尚无记录时为 0 */
+    int64_t GetLastUserActivityUs() const;
+
     /** 触摸芯片是否已深睡（待机 LP）；touch_feed 须跳过 I2C 读以免刷屏报错 */
     bool IsTouchAsleep() const;
 

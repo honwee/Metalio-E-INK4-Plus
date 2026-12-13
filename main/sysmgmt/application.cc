@@ -18,6 +18,7 @@
 #include "business/telephony/phone_call.h"
 #include "business/telephony/sms_service.h"
 #include "business/esim/esim_service.h"
+#include "business/network/hotspot_service.h"
 #include "config.h"
 #include "sdkconfig.h"
 #include "business/weather/weather_cache.h"
@@ -187,6 +188,8 @@ bool Application::Start() try {
 #endif
     // eSIM：上次切换配置后待确认联网时，启动回滚守护
     EsimServiceInit();
+    // 个人热点：读取网络名、密码与自动关闭设置（主任务内部 RAM 栈读 NVS）
+    HotspotServiceInit();
     /* 有已存 WiFi：等保网时长；失败不 SoftAP。无 SSID 跳过联网，到设置→网络机上配网 */
     board.StartNetwork();
     BootStandbyCheckpoint();

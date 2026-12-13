@@ -32,6 +32,7 @@
 #include "business/muse/muse_pairing.h"
 #include "business/muse/muse_service.h"
 #include "business/muse/muse_store.h"
+#include "business/network/hotspot_service.h"
 #include "business/weather/weather_cache.h"
 #include "muse_link.h"
 #include "sysmgmt/power/policy/power_policy.h"
@@ -1001,6 +1002,65 @@ static void HandleMuseVoice(const cJSON* root) {
     ReplyStatus("muse_voice", true, enter ? "enter_requested" : "exit_requested");
 }
 
+static const char* HotspotStateName(HotspotState state) {
+    switch (state) {
+        case HotspotState::Starting: return "starting";
+        case HotspotState::On: return "on";
+        case HotspotState::Stopping: return "stopping";
+        default: return "off";
+    }
+}
+
+static const char* HotspotResultName(HotspotResult result) {
+    switch (result) {
+        case HotspotResult::Ok: return "ok";
+        case HotspotResult::Unsupported: return "unsupported";
+        case HotspotResult::NotCellularMode: return "not_4g_mode";
+        case HotspotResult::CellularOff: return "cellular_off";
+        case HotspotResult::NoUplink: return "no_uplink";
+        case HotspotResult::Busy: return "busy";
+        case HotspotResult::StartFailed: return "start_failed";
+        case HotspotResult::NatFailed: return "nat_failed";
+        case HotspotResult::InvalidSsid: return "invalid_ssid";
+        case HotspotResult::InvalidPassword: return "invalid_password";
+        case HotspotResult::SaveFailed: return "save_failed";
+    }
+    return "?";
+}
+
+// {"cmd":"hotspot_status"}：不输出密码（只报告是否已生成），网络名只给长度
+static void ReplyHotspotStatus(const char* cmd, HotspotResult result) {
+    const HotspotSnapshot snap = HotspotGetSnapshot();
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"%s\",\"ok\":%s,\"result\":\"%s\",\"supported\":%s,\"uplink\":\"%s\",\"state\":\"%s\","
+             "\"ssid_len\":%u,\"password_set\":%s,\"channel\":%u,\"clients\":%d,\"max_clients\":%d,"
+             "\"up_bytes\":%llu,\"down_bytes\":%llu,\"auto_off_min\":%d,\"idle_off_s\":%d,\"auto_closed\":%s,"
+             "\"last_error\":\"%s\"}",
+             cmd, result == HotspotResult::Ok ? "true" : "false", HotspotResultName(result),
+             HotspotSupported() ? "true" : "false", HotspotResultName(HotspotCheckUplink()), HotspotStateName(snap.state),
+             static_cast<unsigned>(snap.ssid.size()), snap.password.empty() ? "false" : "true",
+             static_cast<unsigned>(snap.channel), snap.clients, kHotspotMaxClients,
+             static_cast<unsigned long long>(snap.uplink_bytes), static_cast<unsigned long long>(snap.downlink_bytes),
+             snap.auto_off_minutes, snap.idle_off_seconds, snap.auto_closed ? "true" : "false",
+             HotspotResultName(snap.last_error));
+    Reply(s_json);
+}
+
+// {"cmd":"hotspot","act":"on|off"}（也接受 "hotspot_on" / "hotspot_off"）：异步执行，之后用 hotspot_status 查结果
+static void HandleHotspot(const char* name, const cJSON* root) {
+    bool on = !strcmp(name, "hotspot_on");
+    if (!strcmp(name, "hotspot")) {
+        const cJSON* act = cJSON_GetObjectItemCaseSensitive(root, "act");
+        const char* action = cJSON_IsString(act) ? act->valuestring : "";
+        if (strcmp(action, "on") && strcmp(action, "off")) {
+            ReplyStatus("hotspot", false, "need_act_on_off");
+            return;
+        }
+        on = !strcmp(action, "on");
+    }
+    ReplyHotspotStatus("hotspot", HotspotSetEnabled(on));
+}
+
 static bool HandleLine(const char* line) {
     // 兼容 Muse SDK 主机工具的确认指令
     if (!strcmp(line, ">pair.confirm")) {
@@ -1134,6 +1194,10 @@ static bool HandleLine(const char* line) {
         // 改了 SD 上的 muse_dev.txt / muse_sdk_token.txt 之后让会话层重读
         MuseServiceReload();
         ReplyMuseStatus("muse_reload", true, "requested");
+    } else if (!strcmp(name, "hotspot_status")) {
+        ReplyHotspotStatus("hotspot_status", HotspotResult::Ok);
+    } else if (!strcmp(name, "hotspot") || !strcmp(name, "hotspot_on") || !strcmp(name, "hotspot_off")) {
+        HandleHotspot(name, root);
     } else if (DevBridgeMinutesHandle(name, root, Reply)) {
         // 听记：minutes_list / minutes_open / minutes_refresh，见 dev_bridge_minutes.cc
     } else if (DevBridgeSmsHandle(name, root, Reply)) {

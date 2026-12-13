@@ -171,6 +171,9 @@ private:
     /** @brief 换页重绑后立刻灌缓存（电量%/图标/静音/时钟），避免先空再刷 */
     void RestoreStatusWidgetsLocked();
 
+    /** @brief 静音标签上要显示的图标串（热点、静音） */
+    const char* StatusExtraIcons() const;
+
     bool lvgl_ready_ = false;
     lv_obj_t* status_label_ = nullptr;
     lv_obj_t* notification_label_ = nullptr;
@@ -187,6 +190,7 @@ private:
     bool network_busy_status_ = false;
     char status_before_network_[64] = {};
     bool muted_ = false;
+    bool hotspot_ = false;  // 个人热点开启，状态栏显示链环图标
     esp_timer_handle_t notification_timer_ = nullptr;
     std::chrono::system_clock::time_point last_status_update_time_{};
 };

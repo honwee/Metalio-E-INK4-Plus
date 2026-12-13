@@ -19,6 +19,7 @@
 #include "ui/apps/settings/settings_network_signal.h"
 #include "ui/apps/settings/esim/esim_screen.h"
 #include "ui/apps/settings/vowifi/vowifi_screen.h"
+#include "ui/apps/settings/hotspot/hotspot_screen.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/runtime/modal.h"
@@ -511,6 +512,10 @@ void SettingsNetworkTab_BuildCellular(lv_obj_t* page) {
     }
     auto* controls = SettingsCreateListGroup(page);
     s_ui.power_btn = SettingsCreateToggle(controls, LangString_COMMON_CELLULAR_4G, OnNetworkPowerClicked);
+    // 个人热点：把 4G 分享给电脑（需 4G 模式）
+    if (HotspotSettingsAppendEntry(controls) != nullptr) {
+        lv_obj_set_style_border_width(lv_obj_get_child(controls, -1), 0, 0);
+    }
     BuildSimSection(page);
     ScheduleSimSlotQuery();
     RefreshNetworkOptions();
