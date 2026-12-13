@@ -1,6 +1,7 @@
 #pragma GCC optimize("O1")
 
 #include <algorithm>
+#include <cstdio>
 #include <esp_log.h>
 #include <esp_wifi.h>
 #include <wifi_station.h>
@@ -15,6 +16,9 @@
 #include "ui/common/runtime/modal.h"
 #include "ui/common/widgets/screen_text.h"
 #include "business/network/network_settings.h"
+#include "business/network/hotspot_service.h"
+#include "assets/lang_hotspot.h"
+#include "ui/common/widgets/hotspot_ui.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
 #include "ui/common/drawing/font/ui_fonts.h"
@@ -67,6 +71,11 @@ struct ScreenFrontlightPanelUi {
     lv_obj_t* refresh_interval = nullptr;  // 当前全刷间隔
     lv_obj_t* theme_icon = nullptr;  // 当前显示模式图标
     lv_obj_t* theme_mode = nullptr;  // 当前白天或黑夜模式
+    lv_obj_t* hotspot = nullptr;         // 个人热点开关（仅有 4G 硬件的国内版）
+    lv_obj_t* hotspot_icon = nullptr;
+    lv_obj_t* hotspot_title = nullptr;
+    lv_obj_t* hotspot_status = nullptr;
+    uint32_t hotspot_revision = 0;       // 已绘制的热点状态版本
     lv_timer_t* timer = nullptr;                                                // 网络状态刷新
     ScreenFrontlightWifiState wifi_state = ScreenFrontlightWifiState::Unknown;  // 已绘制的网络状态
     int light_state = -1;                                                       // 已绘制的前光开关状态
@@ -143,10 +152,13 @@ static bool WifiNetworkSelected() {
     return dual == nullptr || dual->GetNetworkType() == NetworkType::WIFI;
 }
 
+static void RefreshHotspot();
+
 static void RefreshWifi(lv_timer_t*) {
     if (!s_ui.root) {
         return;
     }
+    RefreshHotspot();
     const bool cellular = !WifiNetworkSelected();
     auto* wifi = cellular ? nullptr : &WifiStation::GetInstance();
     const bool enabled = cellular ? NetworkCellularIsEnabled() : wifi->IsUserEnabled();
@@ -204,6 +216,44 @@ static void RefreshWifi(lv_timer_t*) {
     } else {
         lv_obj_remove_state(s_ui.wifi, LV_STATE_DISABLED);
     }
+}
+
+static void RefreshHotspot() {
+    if (!s_ui.hotspot) {
+        return;
+    }
+    const uint32_t revision = HotspotRevision();
+    if (revision == s_ui.hotspot_revision) {
+        return;
+    }
+    s_ui.hotspot_revision = revision;
+    const auto snap = HotspotGetSnapshot();
+    const bool on = snap.state == HotspotState::On || snap.state == HotspotState::Starting;
+    char text[48];
+    switch (snap.state) {
+        case HotspotState::On:
+            std::snprintf(text, sizeof(text), LangString_HOTSPOT_QUICK_CLIENTS_FMT, snap.clients);
+            break;
+        case HotspotState::Starting:
+            std::snprintf(text, sizeof(text), "%s", LangString_HOTSPOT_STATUS_STARTING);
+            break;
+        case HotspotState::Stopping:
+            std::snprintf(text, sizeof(text), "%s", LangString_HOTSPOT_STATUS_STOPPING);
+            break;
+        default:
+            std::snprintf(text, sizeof(text), "%s", LangString_QUICK_DISABLED);
+            break;
+    }
+    lv_label_set_text(s_ui.hotspot_status, text);
+    lv_obj_set_style_bg_color(s_ui.hotspot, on ? UiColorForeground() : UiColorBackground(), 0);
+    for (auto* label : {s_ui.hotspot_icon, s_ui.hotspot_title, s_ui.hotspot_status}) {
+        lv_obj_set_style_text_color(label, on ? UiColorBackground() : UiColorForeground(), 0);
+    }
+}
+
+static void ToggleHotspot(lv_event_t*) {
+    HotspotUiToggle();
+    RefreshHotspot();
 }
 
 static void ToggleWifi(lv_event_t*) {
@@ -483,12 +533,16 @@ void ScreenFrontlightShow() {
     const int inset = std::max(6, width * 12 / kDesignWidth);
     const int available = LV_VER_RES - panel_y - 2 * margin;
     const int minimum_h = 3 * status_font->line_height + 2 * inset + 4;
-    const int maximum_h = BOARD_HAS_FRONTLIGHT ? (available - 2 * inset) / 3 : (available - inset) / 2;
+    // 个人热点占底部一整行，按多一行重新分配高度
+    const bool hotspot = HotspotSupported();
+    const int rows = (BOARD_HAS_FRONTLIGHT ? 3 : 2) + (hotspot ? 1 : 0);
+    const int maximum_h = (available - (rows - 1) * inset) / rows;
     const int wifi_h = std::min(std::max<int>(width * 107 / kDesignWidth, minimum_h), maximum_h);
+    const int hotspot_h = hotspot ? inset + wifi_h : 0;
     const int slider_h = std::min(std::max(width * 249 / kDesignWidth, 2 * wifi_h + inset),
-                                  available - inset - wifi_h);
+                                  available - inset - wifi_h - hotspot_h);
     const int content_h = BOARD_HAS_FRONTLIGHT ? slider_h : wifi_h;
-    const int height = content_h + inset + wifi_h + 2 * margin;
+    const int height = content_h + inset + wifi_h + hotspot_h + 2 * margin;
     const int radius = width * 28 / kDesignWidth;
     auto* clip = Box(root, 0, panel_y, width, height);
     // 将顶部圆角移出矩形裁剪区，保留底部圆角和连续的两侧边框。
@@ -564,6 +618,31 @@ void ScreenFrontlightShow() {
     s_ui.refresh_interval = ScreenSetting(panel, interval_x, choice_y, compact_w, wifi_h, 1);
     s_ui.theme_mode = ScreenSetting(panel, interval_x + compact_w + inset, choice_y,
                                     choice_w - compact_w - inset, wifi_h, 2);
+    if (hotspot) {
+        const int hotspot_w = width - 2 * switch_x;
+        s_ui.hotspot = Box(panel, switch_x, choice_y + wifi_h + inset, hotspot_w, wifi_h);
+        lv_obj_set_style_bg_opa(s_ui.hotspot, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(s_ui.hotspot, 2, 0);
+        lv_obj_set_style_border_color(s_ui.hotspot, UiColorForeground(), 0);
+        lv_obj_set_style_radius(s_ui.hotspot, wifi_h * 2 / 5, 0);
+        HapticAttachClick(s_ui.hotspot);
+        lv_obj_add_event_cb(s_ui.hotspot, ToggleHotspot, LV_EVENT_CLICKED, nullptr);
+        // 字库里没有热点图标，沿用 iOS 个人热点的链环图形
+        s_ui.hotspot_icon = Label(s_ui.hotspot, FONT_AWESOME_LINK);
+        lv_obj_set_style_text_font(s_ui.hotspot_icon, &font_awesome_30_1, 0);
+        lv_obj_set_style_transform_scale(s_ui.hotspot_icon, width * 384 / kDesignWidth, 0);
+        lv_obj_align(s_ui.hotspot_icon, LV_ALIGN_LEFT_MID, width * 25 / kDesignWidth, -width * 8 / kDesignWidth);
+        s_ui.hotspot_title = Label(s_ui.hotspot, LangString_HOTSPOT_TITLE);
+        lv_obj_set_style_text_font(s_ui.hotspot_title, status_font, 0);
+        lv_obj_set_pos(s_ui.hotspot_title, text_x, wifi_h / 5);
+        lv_obj_set_width(s_ui.hotspot_title, hotspot_w - text_x - inset);
+        lv_label_set_long_mode(s_ui.hotspot_title, LV_LABEL_LONG_DOT);
+        s_ui.hotspot_status = Label(s_ui.hotspot, "");
+        lv_obj_set_style_text_font(s_ui.hotspot_status, status_font, 0);
+        lv_obj_set_pos(s_ui.hotspot_status, text_x, wifi_h * 3 / 5);
+        lv_obj_set_size(s_ui.hotspot_status, hotspot_w - text_x - inset, status_font->line_height);
+        lv_label_set_long_mode(s_ui.hotspot_status, LV_LABEL_LONG_DOT);
+    }
     RefreshScreenControls();
     RefreshWifi(nullptr);
     s_ui.timer = lv_timer_create(RefreshWifi, 1000, nullptr);

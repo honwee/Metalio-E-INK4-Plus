@@ -804,6 +804,16 @@ void PowerPolicy::NotifyUserActivity() {
     NotifyCpuActivity();
 }
 
+int64_t PowerPolicy::GetLastUserActivityUs() const {
+    if (power_policy_mu == nullptr) {
+        return 0;
+    }
+    xSemaphoreTake(power_policy_mu, portMAX_DELAY);
+    const int64_t last = power_policy_last_user_activity_us;
+    xSemaphoreGive(power_policy_mu);
+    return last;
+}
+
 bool PowerPolicy::IsTouchAsleep() const {
     if (power_policy_mu == nullptr) {
         return false;

@@ -50,6 +50,12 @@ CONFIG_ESP_WIFI_RX_MGMT_BUF_NUM_DEF=5
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=5760
 CONFIG_LWIP_TCP_MSS=1440
 
+# 个人热点：Wi-Fi 热点上的电脑经 4G 上网，需要 IP 转发与 NAPT（在热点网卡上开启，出口走默认路由即 4G 网卡）。
+# NAPT 表用 lwIP 默认 512 条（每条约 36 字节，约 18 KB，只在热点开启期间分配）；不需要端口映射。
+CONFIG_LWIP_IP_FORWARD=y
+CONFIG_LWIP_IPV4_NAPT=y
+# CONFIG_LWIP_IPV4_NAPT_PORTMAP is not set
+
 CONFIG_HTTPD_MAX_URI_LEN=1600
 
 # Reserve internal RAM for DMA and concurrent Wi-Fi/BLE; keep host state in PSRAM.

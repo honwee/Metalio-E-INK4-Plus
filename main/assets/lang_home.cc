@@ -460,6 +460,43 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(ESIM_FAIL_CARD_FMT, "卡片拒绝了操作（%s）", "The card refused (%s)") \
     X(ESIM_FAIL_NO_PREVIOUS, "没有可以切回的原配置", "No previous profile to switch back to") \
     X(ESIM_FAIL_RADIO, "网络重启失败，请稍后重试", "Couldn't restart the radio. Try again later.") \
+    X(HOTSPOT_TITLE, "个人热点", "Personal Hotspot") \
+    X(HOTSPOT_ENTRY_NEED_4G, "需 4G 模式", "Needs 4G") \
+    X(HOTSPOT_NAME, "网络名称", "Network name") \
+    X(HOTSPOT_PASSWORD, "密码", "Password") \
+    X(HOTSPOT_PASSWORD_HIDDEN, "点按显示", "Tap to show") \
+    X(HOTSPOT_PASSWORD_PENDING, "首次开启时生成", "Created on first use") \
+    X(HOTSPOT_EDIT_PASSWORD, "修改密码", "Change password") \
+    X(HOTSPOT_EDIT_NAME_TITLE, "修改网络名称", "Network name") \
+    X(HOTSPOT_EDIT_PASSWORD_TITLE, "修改热点密码", "Hotspot password") \
+    X(HOTSPOT_EDIT_NAME_HINT, "1–32 个字符（中文占 3 个），电脑的 Wi-Fi 列表里显示这个名字。", "Up to 32 bytes. Shown in your computer's Wi-Fi list.") \
+    X(HOTSPOT_EDIT_PASSWORD_HINT, "8–63 位英文字母、数字或符号。修改后已连接的设备需要用新密码重连。", "8–63 letters, digits or symbols. Connected devices must reconnect with the new password.") \
+    X(HOTSPOT_CLIENTS, "已连接设备", "Connected devices") \
+    X(HOTSPOT_CLIENTS_FMT, "%d / %d 台", "%d of %d") \
+    X(HOTSPOT_USAGE, "本次已用流量", "Data used this session") \
+    X(HOTSPOT_USAGE_FMT, "上行 %s · 下行 %s", "Up %s · Down %s") \
+    X(HOTSPOT_ROAMING_HINT, "热点流量计入 4G 套餐；漫游时可能产生高额流量费，请留意。", "Hotspot data counts toward your plan. Roaming may incur high charges.") \
+    X(HOTSPOT_STATUS_STARTING, "正在开启…", "Turning on…") \
+    X(HOTSPOT_STATUS_STOPPING, "正在关闭…", "Turning off…") \
+    X(HOTSPOT_STATUS_ON_FMT, "已开启 · 信道 %d", "On · channel %d") \
+    X(HOTSPOT_CONNECT_HINT, "在电脑的 Wi-Fi 列表里选择上面的网络名称并输入密码即可上网。开启期间设备不进入待机，前光照常自动熄灭。", "On your computer, choose the network name above and enter the password. While on, the device stays awake; the front light still turns off when idle.") \
+    X(HOTSPOT_AUTO_OFF, "无设备连接时自动关闭", "Turn off when no devices are connected") \
+    X(HOTSPOT_AUTO_OFF_NEVER, "从不", "Never") \
+    X(HOTSPOT_AUTO_OFF_MIN_FMT, "%d 分钟", "%d min") \
+    X(HOTSPOT_AUTO_OFF_LEFT_FMT, "无设备连接，约 %d 分钟后自动关闭", "No devices connected. Turning off in about %d min") \
+    X(HOTSPOT_AUTO_CLOSED, "长时间无设备连接，热点已自动关闭", "Hotspot turned off: no devices connected") \
+    X(HOTSPOT_ERR_NOT_4G, "个人热点需要 4G 网络，请先切换到 4G", "Personal Hotspot needs 4G. Switch to 4G first.") \
+    X(HOTSPOT_ERR_CELL_OFF, "4G 已关闭，请先打开 4G", "4G is off. Turn on 4G first.") \
+    X(HOTSPOT_ERR_NO_UPLINK, "4G 未连接，暂时无法开启热点", "4G isn't connected. Can't turn on the hotspot.") \
+    X(HOTSPOT_ERR_BUSY, "热点正在切换，请稍后重试", "Hotspot is busy. Try again shortly.") \
+    X(HOTSPOT_ERR_START, "热点开启失败，请重试", "Couldn't turn on the hotspot. Try again.") \
+    X(HOTSPOT_ERR_NAT, "网络共享开启失败，请重试", "Couldn't share the connection. Try again.") \
+    X(HOTSPOT_ERR_SSID, "网络名称需 1–32 个字符", "Name must be 1–32 bytes") \
+    X(HOTSPOT_ERR_PASSWORD, "密码需 8–63 位英文字母、数字或符号", "Password must be 8–63 ASCII characters") \
+    X(HOTSPOT_ERR_UNSUPPORTED, "本机不支持个人热点", "Personal Hotspot isn't supported") \
+    X(HOTSPOT_SAVED, "已保存", "Saved") \
+    X(HOTSPOT_STANDBY_BLOCKED, "个人热点开启中，不进入待机，已熄灭前光", "Hotspot on: staying awake, light off") \
+    X(HOTSPOT_QUICK_CLIENTS_FMT, "已开启 · %d 台", "On · %d") \
     X(SETTINGS_TAB_INCOMING, "来电", "Incoming call") \
     X(SETTINGS_INCOMING_ALERT, "来电提醒", "Incoming call alerts") \
     X(SETTINGS_INCOMING_RINGTONE, "来电铃声", "Ringtone") \

@@ -38,6 +38,7 @@
 #include "boards/common/input/buttons/io_expander/expander_button_input.h"
 #include "boards/common/input/touch/ft6336u/touch_input.h"
 #include "boards/common/storage/sd_access.h"
+#include "business/network/hotspot_service.h"
 #include "infra/storage/sd_paths.h"
 #include "infra/image/image_tone.h"
 #include "config.h"
@@ -1048,9 +1049,11 @@ void LvAdapterEpdiy::UpdateStatusBar(bool update_all) {
     if (mute_label_ != nullptr) {
         auto* codec = board.GetAudioCodec();
         const bool muted = (codec != nullptr && codec->output_volume() == 0);
-        if (muted != muted_) {
+        const bool hotspot = HotspotIsActive();
+        if (muted != muted_ || hotspot != hotspot_) {
             muted_ = muted;
-            lv_label_set_text(mute_label_, muted_ ? FONT_AWESOME_VOLUME_XMARK : "");
+            hotspot_ = hotspot;
+            lv_label_set_text(mute_label_, StatusExtraIcons());
         }
     }
 }
@@ -1339,6 +1342,14 @@ void LvAdapterEpdiy::ApplyStatusTextLocked(const char* status) {
     lv_label_set_text(status_label_, want);
 }
 
+// 电量左侧的附加图标：个人热点（链环，同 iOS）与静音，共用静音标签
+const char* LvAdapterEpdiy::StatusExtraIcons() const {
+    if (hotspot_) {
+        return muted_ ? FONT_AWESOME_LINK FONT_AWESOME_VOLUME_XMARK : FONT_AWESOME_LINK;
+    }
+    return muted_ ? FONT_AWESOME_VOLUME_XMARK : "";
+}
+
 void LvAdapterEpdiy::RestoreStatusWidgetsLocked() {
     // 切页只换控件指针；图标/电量%/静音/时钟缓存跨页保留，首帧与页面内容同次画出（对齐 397）
     if (network_label_ != nullptr) {
@@ -1351,7 +1362,7 @@ void LvAdapterEpdiy::RestoreStatusWidgetsLocked() {
         lv_label_set_text(battery_pct_label_, battery_pct_cache_);
     }
     if (mute_label_ != nullptr) {
-        lv_label_set_text(mute_label_, muted_ ? FONT_AWESOME_VOLUME_XMARK : "");
+        lv_label_set_text(mute_label_, StatusExtraIcons());
     }
     if (notification_label_ != nullptr && !lv_obj_has_flag(notification_label_, LV_OBJ_FLAG_HIDDEN)) {
         if (status_label_ != nullptr) {

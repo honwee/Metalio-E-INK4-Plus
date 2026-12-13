@@ -12,6 +12,7 @@
 
 - 自动待机：`PowerPolicy` 根据活动需求、业务状态和无操作时间评估档位，再异步显示待机页。执行 UI 请求前重新检查需求，避免过期请求取消刚开始的传输。
 - 电源键短按：[按键入口](../../../ui/common/runtime/input/boot_key_handler.cc) 请求显示待机页，停止传输，并请求暂停传输热点。OTA 界面阻止此操作；USB 虚拟 U 盘占用或正在切换 SD 时暂不进入。
+- 个人热点（`business/network/hotspot_service.*`）：开启期间持有 `StandbyInhibit` 与 `ForegroundNetwork`，不进入待机、4G 不因空闲暂停；电源键短按只熄灭前光（`Frontlight::SetOutputDeferred`），无操作满待机时长也只熄灭前光，任何操作后恢复。
 - 业务使用 [power_policy.h](power_policy.h) 的 `PowerPolicy::GetInstance()`、`Acquire/Release` 或 `PowerNeedHold` 声明需求，不经 Board 增加转发层。
 
 | 源文件 | 职责 |
