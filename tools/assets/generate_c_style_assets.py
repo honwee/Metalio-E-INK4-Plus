@@ -4,6 +4,8 @@
 输出到 main/assets/embedded/，文件名沿用 ic_app_home_*.png 前缀，由
 generate_home_icon_pixels.py 在构建时打包成 zlib 压缩的 A1 蒙版嵌入固件。
 所有输出为黑色 + 透明度二值（alpha 0/255），深色模式下由控件重新着色。
+首页右上山丘插画按天气与昼夜出 9 个同尺寸变体（ic_app_home_deco_hills[_<变体>].png），
+另拼一张预览 tools/assets/c_style/hills_scenes_preview.png（不进固件）。输出确定，可重复运行。
 
 依赖：Pillow、numpy、rsvg-convert（Homebrew librsvg）。
 用法：python3 tools/assets/generate_c_style_assets.py
@@ -164,38 +166,258 @@ def stroke_curve(mask, ys, width=2):
             mask[max(0, a):min(h, b + 1), x] = True
 
 
-def hills(width=270, height=168):
-    """时钟右侧：半落的太阳（网点圆盘 + 稀疏光晕）+ 两重山丘（细线山脊 + 山脊下方淡出的网点）。"""
+HILLS_W, HILLS_H = 270, 168
+
+
+class Sky:
+    """山丘上方的天空层：按从后到前的顺序叠放太阳、月亮、云。
+    每层有「内部」（盖住后面层的网点与线条）、内部网点密度和轮廓线。"""
+
+    def __init__(self, width, height):
+        self.yy, self.xx = np.mgrid[0:height, 0:width].astype(float)
+        self.density = np.zeros((height, width))
+        self.lines = np.zeros((height, width), dtype=bool)
+
+    def add(self, inside, density, outline):
+        self.density = np.where(inside, density, self.density)
+        self.lines &= ~inside
+        self.lines |= outline
+
+
+def sun_layer(sky, cx, cy, r, disc=0.55, halo=0.12, outline=True):
+    """网点圆盘 + 稀疏光晕（现有首页插画的太阳）。"""
+    dist = np.sqrt((sky.xx - cx) ** 2 + (sky.yy - cy) ** 2)
+    density = np.where(dist <= r, disc, 0.0)
+    glow = np.clip(1 - (dist - r) / (r * 1.3), 0, 1) ** 1.5 * halo
+    density = np.maximum(density, np.where(dist > r, glow, 0))
+    # 光晕不盖住已有的层，只在空白处补
+    sky.density = np.maximum(sky.density, density)
+    if outline:
+        sky.lines |= np.abs(dist - r) <= 1.0
+
+
+def moon_layer(sky, cx, cy, r):
+    """月牙：大圆减去向右上偏移的小圆，内部网点、外加细线轮廓；带一圈很淡的光晕。"""
+    d1 = np.sqrt((sky.xx - cx) ** 2 + (sky.yy - cy) ** 2)
+    ox, oy, r2 = cx + r * 0.45, cy - r * 0.30, r * 0.86
+    d2 = np.sqrt((sky.xx - ox) ** 2 + (sky.yy - oy) ** 2)
+    sd = np.maximum(d1 - r, r2 - d2)  # 月牙的有向距离（近似）
+    inside = sd <= 0
+    glow = np.clip(1 - (d1 - r) / (r * 1.0), 0, 1) ** 1.5 * 0.07
+    sky.density = np.maximum(sky.density, np.where(d1 > r, glow, 0))
+    sky.add(inside, np.full(inside.shape, 0.55), np.abs(sd) <= 1.0)
+
+
+def stars_layer(sky, points):
+    """星星：四角星芒（十字 + 中心点）或单个小圆点。points：(x, y, 大小)；大小 0 为小圆点。"""
+    for x, y, size in points:
+        dx, dy = np.abs(sky.xx - x), np.abs(sky.yy - y)
+        if size <= 0:
+            star = dx ** 2 + dy ** 2 <= 1.6 ** 2
+        else:
+            # 细十字，越靠外越细，中心 3×3 加粗
+            star = ((dx <= 0.6) & (dy <= size)) | ((dy <= 0.6) & (dx <= size)) | ((dx <= 1.1) & (dy <= 1.1))
+        sky.add(star, np.zeros(star.shape), star)
+
+
+def cloud_sdf(sky, cx, base, w):
+    """云朵的有向距离（<0 在内部）：平底胶囊 + 三个鼓包圆。cx 为中心，base 为底边 y，w 为宽度。"""
+    xx, yy = sky.xx, sky.yy
+    cap_r = w * 0.15
+    x0, x1, ycap = cx - w * 0.5 + cap_r, cx + w * 0.5 - cap_r, base - cap_r
+    px = np.clip(xx, x0, x1)
+    sd = np.sqrt((xx - px) ** 2 + (yy - ycap) ** 2) - cap_r
+    for bx, by, br in ((-0.20, 0.25, 0.20), (0.06, 0.34, 0.26), (0.28, 0.22, 0.16)):
+        ccx, ccy, rr = cx + bx * w, base - by * w, br * w
+        sd = np.minimum(sd, np.sqrt((xx - ccx) ** 2 + (yy - ccy) ** 2) - rr)
+    return sd
+
+
+def cloud_layer(sky, cx, base, w, shade=0.16):
+    """云：内部遮住后面的太阳/月亮/别的云；底部网点渐密（shade 为最深处密度），外加细线轮廓。"""
+    sd = cloud_sdf(sky, cx, base, w)
+    inside = sd <= 0
+    top = base - w * 0.60
+    t = np.clip((sky.yy - top) / (base - top), 0, 1)
+    sky.add(inside, shade * t ** 1.3, np.abs(sd) <= 1.0)
+    return sd
+
+
+def segment_mask(shape, x0, y0, x1, y1, half_width):
+    """线段（到线段距离 ≤ half_width 的像素）。"""
+    h, w = shape
+    yy, xx = np.mgrid[0:h, 0:w].astype(float)
+    vx, vy = x1 - x0, y1 - y0
+    t = np.clip(((xx - x0) * vx + (yy - y0) * vy) / (vx * vx + vy * vy), 0, 1)
+    return (xx - (x0 + t * vx)) ** 2 + (yy - (y0 + t * vy)) ** 2 <= half_width ** 2
+
+
+def rain_mask(shape, x_from, x_to, y_from, y_to, seed=0):
+    """斜雨丝：右上到左下的短线段，交错两行排开，长度略有变化（确定性）。"""
+    out = np.zeros(shape, dtype=bool)
+    step_x, row_h, slant = 15, 17, 0.42
+    row = 0
+    y = y_from
+    while y < y_to:
+        offset = (row % 2) * step_x // 2
+        for i, x in enumerate(range(int(x_from) + offset, int(x_to), step_x)):
+            length = 9 + ((i * 7 + row * 5 + seed) % 4) * 1.5
+            out |= segment_mask(shape, x, y, x - length * slant, y + length, 0.85)
+        y += row_h
+        row += 1
+    return out
+
+
+def snow_mask(shape, points):
+    """雪花：小六角星（三条短线交叉）或圆点。points：(x, y, 大小)；大小 0 为圆点。"""
+    out = np.zeros(shape, dtype=bool)
+    yy, xx = np.mgrid[0:shape[0], 0:shape[1]].astype(float)
+    for x, y, size in points:
+        if size <= 0:
+            out |= (xx - x) ** 2 + (yy - y) ** 2 <= 1.8 ** 2
+            continue
+        for angle in (90, 30, 150):
+            dx, dy = size * math.cos(math.radians(angle)), size * math.sin(math.radians(angle))
+            out |= segment_mask(shape, x - dx, y - dy, x + dx, y + dy, 0.75)
+    return out
+
+
+def bolt_mask(shape, x, y, scale):
+    """闪电：Z 字形实心多边形，(x, y) 为顶端。"""
+    from PIL import ImageDraw
+    pts = [(0.30, 0.00), (0.70, 0.00), (0.48, 0.40), (0.78, 0.40), (0.18, 1.00), (0.34, 0.55), (0.06, 0.55)]
+    image = Image.new("L", (shape[1], shape[0]), 0)
+    ImageDraw.Draw(image).polygon([(x + px * scale, y + py * scale) for px, py in pts], fill=255)
+    return np.asarray(image) > 0
+
+
+def fog_bands(mask, width, height):
+    """横向雾带：在山腰处抹掉三条带（连同山脊线），带内换成两三行长短交错的细虚线，左右两端渐短渐稀。"""
+    yy, xx = np.mgrid[0:height, 0:width].astype(float)
+    # (中心 y, 起点 x 比例, 终点 x 比例, 行偏移)
+    bands = ((height * 0.47, 0.30, 1.00, (-4, 0, 4)), (height * 0.66, 0.16, 0.96, (-4, 0, 4)),
+             (height * 0.85, 0.24, 1.00, (-3, 2)))
+    out = mask.copy()
+    for k, (yc, x_start, x_end, rows) in enumerate(bands):
+        centre = yc + 2.5 * np.sin(xx / width * math.pi * 2.0 + k * 1.7)
+        x0, x1 = width * x_start, width * x_end
+        span = (xx >= x0 - 6) & (xx <= x1 + 6)
+        out &= ~((np.abs(yy - centre) <= max(abs(r) for r in rows) + 3) & span)
+        for j, dy in enumerate(rows):
+            line = np.zeros(width, dtype=bool)
+            x = x0 + ((k * 5 + j * 9) % 14)
+            n = 0
+            while x < x1:
+                # 越靠两端虚线越短、间隔越大
+                edge = min(x - x0, x1 - x) / max(1.0, (x1 - x0) / 2)
+                dash = 6 + ((n * 7 + j * 3 + k) % 4) * 5 * min(1.0, edge * 2.2)
+                gap = 5 + ((n * 5 + k) % 3) * 2 + (1 - min(1.0, edge * 2.2)) * 6
+                line[int(x):int(min(x1, x + dash))] = True
+                x += dash + gap
+                n += 1
+            out |= (np.abs(yy - (centre + dy)) <= 0.5) & line[None, :]
+    return out
+
+
+def hills(kind="sun", width=HILLS_W, height=HILLS_H):
+    """时钟右侧插画：天空（按天气画太阳、月亮、云）+ 两重山丘（细线山脊 + 山脊下方淡出的网点）+ 雨雪雾等前景。
+    kind="sun" 与改版前的插画逐像素一致。"""
     xs = np.arange(width, dtype=float)
     far = height * 0.60 - 36 * np.exp(-((xs - width * 0.60) / (width * 0.20)) ** 2) \
         - 16 * np.exp(-((xs - width * 0.90) / (width * 0.10)) ** 2)
     near = height * 0.80 - 30 * np.exp(-((xs - width * 0.30) / (width * 0.20)) ** 2) \
         - 24 * np.exp(-((xs - width * 0.82) / (width * 0.16)) ** 2)
     yy, xx = np.mgrid[0:height, 0:width].astype(float)
+    W, H = width, height
+    sky = Sky(width, height)
+    sun = (W * 0.62, H * 0.36, H * 0.18)
+    moon = (W * 0.64, H * 0.23, H * 0.15)
+    stars = [(W * 0.40, H * 0.12, 4), (W * 0.90, H * 0.10, 5), (W * 0.84, H * 0.30, 0), (W * 0.47, H * 0.30, 0),
+             (W * 0.96, H * 0.36, 0), (W * 0.33, H * 0.32, 3), (W * 0.76, H * 0.04, 0)]
+    front = np.zeros((height, width), dtype=bool)  # 压在山丘之上的前景（雨丝、雪花、闪电）
+    # 前景不压山脊线：远山脊线上下 3px 与近山脊线以下都留白，山丘轮廓保持连续
+    far_ridge = np.where(far[None, :] < near[None, :] - 1, np.abs(yy - far[None, :]) <= 3, False)
+    allowed = (yy < near[None, :] - 3) & ~far_ridge
+    bolt = np.zeros((height, width), dtype=bool)  # 闪电整块压在远山前面（连同远山脊线），只避开近山
 
-    cx, cy, r = width * 0.62, height * 0.36, height * 0.18
-    dist = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
-    density = np.where(dist <= r, 0.55, 0.0)
-    halo = np.clip(1 - (dist - r) / (r * 1.3), 0, 1) ** 1.5 * 0.12
-    density = np.maximum(density, np.where(dist > r, halo, 0))
+    if kind == "sun":
+        sun_layer(sky, *sun)
+    elif kind == "partly":
+        sun_layer(sky, *sun)
+        cloud_layer(sky, W * 0.47, H * 0.43, W * 0.30)
+    elif kind == "overcast":
+        cloud_layer(sky, W * 0.80, H * 0.30, W * 0.26, shade=0.30)
+        cloud_layer(sky, W * 0.43, H * 0.27, W * 0.22, shade=0.24)
+        cloud_layer(sky, W * 0.62, H * 0.43, W * 0.32, shade=0.14)
+    elif kind in ("rain", "thunder", "snow"):
+        dark = kind != "snow"
+        back = (W * 0.85, H * 0.26, W * 0.22)
+        main_cloud = (W * 0.58, H * 0.38, W * 0.36)
+        cloud_layer(sky, *back, shade=0.30 if dark else 0.20)
+        cloud_layer(sky, *main_cloud, shade=0.40 if dark else 0.16)
+        if kind == "rain":
+            front |= rain_mask(yy.shape, W * 0.44, W * 0.74, main_cloud[1] + 6, H, seed=1)
+            front |= rain_mask(yy.shape, W * 0.80, W * 0.97, back[1] + 6, H, seed=3)
+        elif kind == "snow":
+            top = main_cloud[1]
+            flakes = [(W * 0.45, top + 11, 5.5), (W * 0.54, top + 24, 0), (W * 0.63, top + 9, 0),
+                      (W * 0.70, top + 20, 5.5), (W * 0.44, top + 36, 0), (W * 0.60, top + 40, 5),
+                      (W * 0.80, back[1] + 10, 0), (W * 0.88, back[1] + 22, 5.5), (W * 0.96, back[1] + 12, 0),
+                      (W * 0.82, back[1] + 38, 5), (W * 0.94, back[1] + 44, 0), (W * 0.75, top + 36, 0)]
+            front |= snow_mask(yy.shape, flakes)
+        else:
+            bolt = bolt_mask(yy.shape, W * 0.50, main_cloud[1] - 8, 50) & (yy < near[None, :] - 3)
+            front |= rain_mask(yy.shape, W * 0.66, W * 0.74, main_cloud[1] + 6, H, seed=2)
+            front |= rain_mask(yy.shape, W * 0.80, W * 0.97, back[1] + 6, H, seed=4)
+    elif kind == "fog":
+        sun_layer(sky, *sun, disc=0.16, halo=0.06, outline=False)
+    elif kind == "night":
+        moon_layer(sky, *moon)
+        stars_layer(sky, stars)
+    elif kind == "night_cloudy":
+        moon_layer(sky, *moon)
+        stars_layer(sky, [stars[i] for i in (0, 1, 3, 5)])
+        cloud_layer(sky, W * 0.76, H * 0.40, W * 0.30)
+    else:
+        raise ValueError(kind)
+
+    density = sky.density
     # 远山：山脊下 28px 内由密到疏
     d_far = yy - far[None, :]
     density = np.where(d_far >= 0, np.clip(0.30 * (1 - d_far / 28), 0, 0.30), density)
     # 近山：山脊下由密到疏，覆盖远山
     d_near = yy - near[None, :]
     density = np.where(d_near >= 0, np.clip(0.40 * (1 - d_near / 34), 0.0, 0.40), density)
+    if kind == "fog":
+        density = density * 0.6  # 雾里山色变淡
     # 左侧淡出
     density *= np.clip(xx / (width * 0.22), 0, 1)
 
     mask = halftone(density, pitch=5, max_r=2.2)
-    mask |= (np.abs(dist - r) <= 1.0) & (yy < far[None, :])
+    mask |= sky.lines & (yy < far[None, :])
     far_line = far.copy()
     far_line[(far >= near - 1) | (xs < width * 0.18)] = np.nan
     near_line = near.copy()
     near_line[xs < width * 0.06] = np.nan
     stroke_curve(mask, far_line, 2)
     stroke_curve(mask, near_line, 2)
+    # 前景先在周围留 1px 白边再画，压在网点上也看得清
+    for layer, region in ((front & allowed, allowed), (bolt, np.ones_like(bolt))):
+        if not layer.any():
+            continue
+        halo = np.zeros_like(layer)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                halo |= np.roll(np.roll(layer, dy, 0), dx, 1)
+        mask &= ~(halo & region)
+        mask |= layer
+    if kind == "fog":
+        mask = fog_bands(mask, width, height)
     return mask
+
+
+# 首页插画变体：名称 → 文件名后缀（与 main/ui/common/widgets/weather_scene.cc 的 kNames 顺序一致）
+HILLS_SCENES = ("sun", "partly", "overcast", "rain", "thunder", "snow", "fog", "night", "night_cloudy")
 
 
 def horizon(width=680, height=88):
@@ -216,8 +438,30 @@ def main():
         size, stroke = SIZES[name]
         save_mask(render_svg(body, size, stroke), name)
     save_mask(muse_logo(72), "muse")
-    save_mask(hills(), "deco_hills")
+    scenes = {}
+    for kind in HILLS_SCENES:
+        scenes[kind] = hills(kind)
+        # 晴天沿用原文件名，其余加后缀
+        save_mask(scenes[kind], "deco_hills" if kind == "sun" else f"deco_hills_{kind}")
+    save_scene_preview(scenes)
     save_mask(horizon(), "deco_horizon")
+
+
+def save_scene_preview(scenes, cols=3, gap=12):
+    """把各天气变体拼成一张 3 列预览图（白底黑点），只给人看，不进固件。"""
+    first = next(iter(scenes.values()))
+    h, w = first.shape
+    rows = (len(scenes) + cols - 1) // cols
+    sheet = np.full((rows * (h + gap) + gap, cols * (w + gap) + gap), 255, dtype=np.uint8)
+    for i, mask in enumerate(scenes.values()):
+        r, c = divmod(i, cols)
+        y, x = gap + r * (h + gap), gap + c * (w + gap)
+        sheet[y:y + h, x:x + w] = np.where(mask, 0, 255)
+        sheet[y - 1, x - 1:x + w + 1] = sheet[y + h, x - 1:x + w + 1] = 200
+        sheet[y - 1:y + h + 1, x - 1] = sheet[y - 1:y + h + 1, x + w] = 200
+    path = ROOT / "tools/assets/c_style/hills_scenes_preview.png"
+    Image.fromarray(sheet, "L").save(path, optimize=True)
+    print("wrote", path.relative_to(ROOT), "(" + ", ".join(scenes) + ")")
 
 
 if __name__ == "__main__":

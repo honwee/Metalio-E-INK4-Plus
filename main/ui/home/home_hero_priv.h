@@ -13,6 +13,9 @@ constexpr lv_coord_t kHeroMuseCardH = UiSy(78);     // Muse 卡片高度
 constexpr uint32_t kHeroTickMs = 1000;              // 时钟与 Muse 摘要轮询周期；文字不变不重绘
 
 struct HomeHeroUiState {
+    lv_obj_t* art = nullptr;             // 右上网点插画
+    int8_t scene = -1;                   // 插画当前显示的变体序号；-1 = 还没设过
+    char weather_code[8] = {};           // 最近一次天气现象码；空 = 没有天气数据
     lv_obj_t* time_lbl = nullptr;
     lv_obj_t* date_lbl = nullptr;
     lv_obj_t* weather_icon = nullptr;

@@ -14,6 +14,7 @@
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/runtime/haptic_feedback.h"
 #include "ui/common/widgets/ui_c_style.h"
+#include "ui/common/widgets/weather_scene.h"
 #include "ui/common/widgets/weather_view.h"
 #include "ui/home/home_hero_priv.h"
 #include "ui/home/home_screen_priv.h"
@@ -92,6 +93,38 @@ static void SetTextIfChanged(lv_obj_t* label, const char* text) {
     }
 }
 
+// ---- 右上插画随天气与昼夜换图 ----
+// 变体（ui/common/widgets/weather_scene.h）与 tools/assets/generate_c_style_assets.py 的 HILLS_SCENES
+// 一一对应，同尺寸 1 位蒙版；换图只改这一个图像控件的图源，墨水屏只刷新插画所在矩形。
+static const char* const kScenePaths[kWeatherSceneCount] = {
+    "A:ic_app_home_deco_hills.spng",          "A:ic_app_home_deco_hills_partly.spng",
+    "A:ic_app_home_deco_hills_overcast.spng", "A:ic_app_home_deco_hills_rain.spng",
+    "A:ic_app_home_deco_hills_thunder.spng",  "A:ic_app_home_deco_hills_snow.spng",
+    "A:ic_app_home_deco_hills_fog.spng",      "A:ic_app_home_deco_hills_night.spng",
+    "A:ic_app_home_deco_hills_night_cloudy.spng",
+};
+
+static WeatherScene CurrentScene(const char* weather_code) {
+    const WeatherScene forced = WeatherSceneOverride();
+    return forced != kWeatherSceneAuto ? forced : WeatherSceneFor(weather_code, WeatherSceneIsNight());
+}
+
+// 天气变化、昼夜切换或调试强制时只换插画图源；变体没变不动控件
+static void RefreshScene() {
+    auto& st = HomeHero_State();
+    if (!s_alive || st.art == nullptr) {
+        return;
+    }
+    const WeatherScene scene = CurrentScene(st.weather_code);
+    if (scene == st.scene) {
+        return;
+    }
+    st.scene = static_cast<int8_t>(scene);
+    lv_image_set_src(st.art, HomeIconSource(kScenePaths[scene]));
+    ESP_LOGI(kHeroTag, "scene=%s weather=%s forced=%d", WeatherSceneName(scene), st.weather_code,
+             WeatherSceneOverride() != kWeatherSceneAuto);
+}
+
 static void ApplyWeather() {
     auto& st = HomeHero_State();
     if (!s_alive || st.lunar_lbl == nullptr) {
@@ -99,6 +132,8 @@ static void ApplyWeather() {
     }
     WeatherUiView snap;
     const bool ok = WeatherView_Copy(&snap) && snap.valid;
+    std::snprintf(st.weather_code, sizeof(st.weather_code), "%s", ok ? snap.icon_code : "");
+    RefreshScene();
     char lunar[32];
     WeatherView_FormatLunarOrWeekday(lunar, sizeof(lunar), snap.lunar);
     SetTextIfChanged(st.lunar_lbl, lunar);
@@ -182,6 +217,7 @@ static void RefreshMuse(bool force) {
 static void OnTick(lv_timer_t*) {
     RefreshClock(false);
     RefreshMuse(false);
+    RefreshScene();  // 06:00 / 18:00 昼夜切换与调试强制；变体不变时什么都不做
 }
 
 static void OnWeatherListener() {
@@ -212,9 +248,10 @@ lv_coord_t HomeHero_Mount(lv_obj_t* parent, lv_coord_t top) {
     const lv_coord_t width = LV_HOR_RES;
     const lv_coord_t inner_w = width - 2 * kHomeMargin;
 
-    // 右上点阵插画（山丘与半落的太阳），先建在底层，时钟压在其上
-    lv_obj_t* hills = UiCCreateArt(parent, "A:ic_app_home_deco_hills.spng");
-    lv_obj_align(hills, LV_ALIGN_TOP_RIGHT, -kHomeMargin / 2, top);
+    // 右上点阵插画（山丘 + 天气），先建在底层，时钟压在其上；变体同尺寸，之后只换图源
+    st.scene = static_cast<int8_t>(CurrentScene(nullptr));  // 天气在 HomeHero_Start 里补上，首帧之前就换好
+    st.art = UiCCreateArt(parent, kScenePaths[st.scene]);
+    lv_obj_align(st.art, LV_ALIGN_TOP_RIGHT, -kHomeMargin / 2, top);
 
     const lv_coord_t clock_y = top + kHomeHeroTop;
     st.time_lbl = CreateLabel(parent, &font_misans_bold_clock);
