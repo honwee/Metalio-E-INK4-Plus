@@ -348,6 +348,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(HOME_APP_SETTINGS, "设置", "Settings")                                                                                                                                               \
     X(HOME_APP_PHONE, "电话", "Phone")                                                                                                                                                     \
     X(HOME_APP_MUSE, "Muse", "Muse") \
+    X(HOME_APP_MINUTES, "听记", "Minutes") \
     X(MUSE_STATE_NOT_STARTED, "未启动", "Not started") \
     X(MUSE_STATE_UNPAIRED, "未配对", "Not paired") \
     X(MUSE_STATE_CONNECTING, "连接中", "Connecting") \

@@ -293,8 +293,8 @@ void HomePixel_FillAppsPage() {
     while (lv_obj_get_child_count(s.root) > s_app_child_start) {
         lv_obj_delete(lv_obj_get_child(s.root, s_app_child_start));
     }
-    // 与 kBuiltinSlashApps 顺序一致：Muse（沿用原 AI 像素图标）、阅读、设置（壁纸与传输已移入设置）。
-    const char* icons[] = {"A:ic_px_ai.spng", "A:ic_px_book.spng",
+    // 与 kBuiltinSlashApps 顺序一致：Muse、阅读、听记、设置（壁纸与传输已移入设置）。
+    const char* icons[] = {"A:ic_px_ai.spng", "A:ic_px_book.spng", "A:ic_px_minutes.spng",
                            "A:ic_px_setting.spng"};
     const int icon_count = static_cast<int>(sizeof(icons) / sizeof(icons[0]));
     const int grid_left = X(64), grid_width = X(700);

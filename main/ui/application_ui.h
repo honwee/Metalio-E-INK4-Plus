@@ -10,6 +10,7 @@ enum class UiAppId : uint8_t {
     Settings, // 设置
     Phone = 7, // 电话；6 原为已移除的应用商店，数值保持不变
     Muse = 8, // Muse 推送收件箱
+    Minutes = 9, // 听记（千问听记会议录音）
 };
 
 struct UiAppInfo {
