@@ -40,6 +40,7 @@
 #include "ui/common/drawing/adapter/epd_refresh.h"
 #include "ui/common/drawing/font/muse_fonts.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
+#include "ui/common/widgets/weather_scene.h"
 #include "ui/common/widgets/muse_desk.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
 #include "ui/common/runtime/dev_bridge_minutes.h"
@@ -543,6 +544,20 @@ static void HandleStandbyOrientSim(const cJSON* root) {
              info.ok ? "true" : "false", info.path, info.from, info.orient, info.shown, info.page + 1, info.ms,
              info.bytes, static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
     Reply(s_json);
+}
+
+// {"cmd":"home_scene","name":"sun|partly|overcast|rain|thunder|snow|fog|night|night_cloudy|auto"}
+// 强制首页右上插画显示某个天气变体（auto 恢复按天气与昼夜），只换插画图源；首页不在前台时进入首页后生效
+static void HandleHomeScene(const cJSON* root) {
+    const cJSON* name = cJSON_GetObjectItemCaseSensitive(root, "name");
+    const WeatherScene scene = WeatherSceneFromName(cJSON_IsString(name) ? name->valuestring : nullptr);
+    if (scene == kWeatherSceneCount) {
+        ReplyStatus("home_scene", false, "need_name_sun_partly_overcast_rain_thunder_snow_fog_night_night_cloudy_auto");
+        return;
+    }
+    // 首页时钟定时器每秒检查一次，1 秒内换图
+    WeatherSceneSetOverride(scene);
+    ReplyStatus("home_scene", true, WeatherSceneName(scene));
 }
 
 // {"cmd":"accel"}：读一次加速度原始值（mg）与按待机转向同一套阈值判定的方向
@@ -1161,6 +1176,8 @@ static bool HandleLine(const char* line) {
         HandleMuseStandbyPreview(root);
     } else if (!strcmp(name, "standby_orient_sim")) {
         HandleStandbyOrientSim(root);
+    } else if (!strcmp(name, "home_scene")) {
+        HandleHomeScene(root);
     } else if (!strcmp(name, "accel")) {
         HandleAccel();
     } else if (!strcmp(name, "weather_set")) {
