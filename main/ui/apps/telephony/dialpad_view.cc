@@ -4,6 +4,7 @@
 #include <string>
 #include "assets/lang_cellular.h"
 #include "business/telephony/phone_call.h"
+#include "business/vowifi/vowifi_service.h"
 #include "ui/apps/telephony/phone_views.h"
 #include "ui/common/drawing/font/font_awesome.h"
 #include "ui/common/drawing/font/ui_fonts.h"
@@ -64,7 +65,9 @@ static const char* EndText(PhoneCallEnd end) {
         case PhoneCallEnd::StartFailed:
             return LangString_PHONE_START_FAILED;
         case PhoneCallEnd::NoVolte:
-            return LangString_PHONE_NO_VOLTE;
+            // 配了 VoWiFi（vowifi.txt 有效）时说明两条路都不通
+            return VowifiGetSnapshot().config == VowifiConfigState::Ok ? LangString_PHONE_NO_VOLTE_NO_VOWIFI
+                                                                       : LangString_PHONE_NO_VOLTE;
         case PhoneCallEnd::AudioRouteFailed:
             return LangString_PHONE_AUDIO_ROUTE_FAILED;
         case PhoneCallEnd::Rejected:

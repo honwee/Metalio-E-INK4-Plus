@@ -27,6 +27,9 @@ static constexpr lv_coord_t kIconTextGap = UiSy(4);
 static constexpr lv_coord_t kHeaderRuleGap = UiSy(12);
 static constexpr lv_coord_t kDtmfAreaH = UiSy(56);
 static constexpr unsigned kDtmfMaxChars = 32;
+static constexpr lv_coord_t kMuteW = UiSx(168);
+static constexpr lv_coord_t kMuteH = UiSy(52);
+static constexpr lv_coord_t kMuteGap = UiSy(16);
 
 enum class CallFooterMode : uint8_t {
     Incoming,  // 拒接 / 接听
@@ -40,6 +43,8 @@ struct PhoneIncomingUi {
     lv_obj_t* name_lbl = nullptr;
     lv_obj_t* number_lbl = nullptr;
     lv_obj_t* status_lbl = nullptr;
+    lv_obj_t* mute_btn = nullptr;  // 仅 VoWiFi 通话接通后显示
+    lv_obj_t* mute_lbl = nullptr;
     lv_obj_t* dialpad = nullptr;
     lv_obj_t* dtmf_lbl = nullptr;
     lv_obj_t* footer = nullptr;
@@ -127,6 +132,13 @@ static void ApplyDialpadCallerLayout() {
     if (s_ui.info == nullptr) {
         return;
     }
+    if (s_ui.mute_btn != nullptr) {  // 拨号键盘展开时信息区只留名字与状态
+        if (s_ui.dialpad != nullptr) {
+            lv_obj_add_flag(s_ui.mute_btn, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(s_ui.mute_btn, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
     if (s_ui.dialpad != nullptr) {
         lv_obj_set_pos(s_ui.info, 0, kDialpadTop);
         if (s_ui.avatar != nullptr) {
@@ -200,6 +212,7 @@ static void UpdateCaller(const PhoneCallSnapshot& snap) {
 
 static void UpdateStatus(const PhoneCallSnapshot& snap, int elapsed_s) {
     char text[48];
+    char tagged[96];
     const char* status = LangString_PHONE_INCOMING_TITLE;
     switch (snap.phase) {
         case PhoneCallPhase::Preparing:
@@ -226,8 +239,45 @@ static void UpdateStatus(const PhoneCallSnapshot& snap, int elapsed_s) {
             status = snap.incoming ? LangString_PHONE_INCOMING_TITLE : LangString_PHONE_DIALING;
             break;
     }
+    if (snap.vowifi) {  // 标明这通电话走 VoWiFi（声音经服务器中转）
+        std::snprintf(tagged, sizeof(tagged), "VoWiFi · %s", status);
+        status = tagged;
+    }
     if (std::strcmp(lv_label_get_text(s_ui.status_lbl), status) != 0) {
         lv_label_set_text(s_ui.status_lbl, status);
+    }
+}
+
+static void OnMuteClicked(lv_event_t*) {
+    const PhoneCallSnapshot snap = PhoneCallGetSnapshot();
+    PhoneCallSetMuted(!snap.muted);
+}
+
+// VoWiFi 通话接通后在状态下方放一个静音开关（模组 VoLTE 通话不支持静音，不显示）
+static void UpdateMute(const PhoneCallSnapshot& snap) {
+    const bool want = snap.vowifi && snap.phase == PhoneCallPhase::Active;
+    if (!want) {
+        if (s_ui.mute_btn != nullptr) {
+            lv_obj_delete(s_ui.mute_btn);
+            s_ui.mute_btn = nullptr;
+            s_ui.mute_lbl = nullptr;
+        }
+        return;
+    }
+    if (s_ui.mute_btn == nullptr) {
+        s_ui.mute_btn = PhoneCreateOutlinedButton(s_ui.info, kMuteW, kMuteH, LV_RADIUS_CIRCLE);
+        lv_obj_set_style_margin_top(s_ui.mute_btn, kMuteGap, 0);
+        s_ui.mute_lbl = lv_label_create(s_ui.mute_btn);
+        lv_obj_set_style_text_font(s_ui.mute_lbl, UiFont(UiFontRole::CaptionEmphasis), 0);
+        lv_obj_set_style_text_color(s_ui.mute_lbl, UiColorForeground(), 0);
+        lv_obj_center(s_ui.mute_lbl);
+        lv_obj_clear_flag(s_ui.mute_lbl, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(s_ui.mute_btn, OnMuteClicked, LV_EVENT_CLICKED, nullptr);
+        ApplyDialpadCallerLayout();
+    }
+    const char* text = snap.muted ? LangString_PHONE_UNMUTE : LangString_PHONE_MUTE;
+    if (std::strcmp(lv_label_get_text(s_ui.mute_lbl), text) != 0) {
+        lv_label_set_text(s_ui.mute_lbl, text);
     }
 }
 
@@ -361,6 +411,7 @@ static void Apply(const PhoneCallSnapshot& snap, int elapsed_s, bool caller_chan
         UpdateCaller(snap);
     }
     UpdateStatus(snap, elapsed_s);
+    UpdateMute(snap);
     const CallFooterMode mode =
         snap.phase == PhoneCallPhase::Incoming ? CallFooterMode::Incoming : CallFooterMode::InCall;
     if (mode != s_footer_mode) {

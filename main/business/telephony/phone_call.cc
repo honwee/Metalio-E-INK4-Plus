@@ -16,6 +16,7 @@
 #include "boards/common/board/dual_network_board.h"
 #include "boards/common/board/nt26_board.h"
 #include "business/network/network_settings.h"
+#include "business/vowifi/vowifi_call.h"
 #include "call_log.h"
 #include "config.h"
 #include "infra/storage/settings.h"
@@ -38,6 +39,12 @@ static constexpr int64_t kRingTimeoutUs = 60 * 1000 * 1000;   // 来电无人接
 static constexpr int64_t kIncomingSetupTimeoutUs = 6 * 1000 * 1000;  // 振铃通知后 CLCC 始终查不到来电的上限
 static constexpr int64_t kRingCooldownUs = 3 * 1000 * 1000;   // 呼叫结束后忽略残留振铃通知的时长
 static constexpr int64_t kModemSessionWaitUs = 3 * 1000 * 1000;  // 来电时等待模组占用释放的上限
+// VoWiFi（声音经远程 SIM 中继走本机麦克风/扬声器，通话在服务器上）
+static constexpr uint32_t kVowifiPollMs = 200;                     // 事件等待片，事件到达会提前唤醒
+static constexpr int64_t kVowifiSetupTimeoutUs = 90LL * 1000 * 1000;   // 去电迟迟不接通的上限（网络通常更早结束）
+static constexpr int64_t kVowifiAnswerTimeoutUs = 10LL * 1000 * 1000;  // 接听后等服务器接通的上限
+static constexpr int64_t kVowifiLinkGraceUs = 12LL * 1000 * 1000;      // 通话中中继断开的宽限（服务器侧 10 s）
+static constexpr int64_t kVowifiEndWaitUs = 3LL * 1000 * 1000;         // 本端挂断后等服务器确认的上限
 
 // 3GPP 27.007 +CLCC <stat>
 enum class PhoneClccState {
@@ -87,6 +94,7 @@ static bool s_hangup_requested = false;
 static int64_t s_last_end_us = 0;
 static TaskHandle_t s_task = nullptr;
 static void (*s_incoming_listener)() = nullptr;
+static uint16_t s_vw_call = 0;  // 当前 VoWiFi 通话 ID（受 s_mutex 保护）
 
 static void SetPhase(PhoneCallPhase phase) {
     std::lock_guard<std::mutex> lock(s_mutex);
@@ -446,7 +454,7 @@ static void HangupCall(Nt26Board* nt26, std::string& resp) {
     }
 }
 
-static PhoneCallEnd RunCall(const char* number, std::time_t start_epoch) {
+static PhoneCallEnd RunCall(const char* number, std::time_t start_epoch, bool& use_vowifi) {
     std::optional<PowerNeedHold> awake(std::in_place, PowerNeed::StandbyInhibit);
     NetworkModemSession modem;
     if (!modem) {
@@ -461,6 +469,12 @@ static PhoneCallEnd RunCall(const char* number, std::time_t start_epoch) {
     }
     if (HangupRequested()) {
         return PhoneCallEnd::LocalHangup;
+    }
+    // VoLTE 未注册而 VoWiFi 就绪：改走 VoWiFi（返回后释放模组占用——通话中服务器可能还要用卡做鉴权）
+    if (!ims_registered && VowifiCallReady()) {
+        ESP_LOGI(kTag, "operation=dial route=vowifi");
+        use_vowifi = true;
+        return PhoneCallEnd::None;
     }
 
     // 先选路并开功放，避免回铃音开头被截断
@@ -586,19 +600,311 @@ static PhoneCallEnd RunIncoming(std::time_t start_epoch) {
     return end;
 }
 
+
+static bool StartWorkerLocked(bool incoming, const char* number, bool vowifi);
+
+// ---------- VoWiFi ----------
+
+static PhoneCallEnd MapVowifiEnd(const std::string& reason, bool incoming, bool connected) {
+    if (reason == "local_hangup") {
+        return incoming && !connected ? PhoneCallEnd::Rejected : PhoneCallEnd::LocalHangup;
+    }
+    if (reason == "remote_hangup") {
+        return incoming && !connected ? PhoneCallEnd::Missed : PhoneCallEnd::RemoteHangup;
+    }
+    if (reason == "busy") {
+        return PhoneCallEnd::Busy;
+    }
+    if (reason == "rejected") {
+        return PhoneCallEnd::Rejected;
+    }
+    if (reason == "no_answer" || reason == "canceled") {
+        return incoming ? PhoneCallEnd::Missed : PhoneCallEnd::RemoteHangup;
+    }
+    if (reason == "not_ready") {
+        return PhoneCallEnd::NoVolte;  // 服务器 VoWiFi 掉了注册：按「VoLTE 未注册，VoWiFi 未就绪」提示
+    }
+    if (reason == "in_use") {
+        return PhoneCallEnd::ModemBusy;
+    }
+    if (reason == "device_lost" || reason == "server_unavailable") {
+        return PhoneCallEnd::NetworkLost;
+    }
+    return connected ? PhoneCallEnd::RemoteHangup : PhoneCallEnd::DialFailed;
+}
+
+static void SendVowifi(const char* type, uint16_t call) {
+    vowifi::CallMsg msg;
+    msg.type = type;
+    msg.call = call;
+    if (!VowifiCallSend(msg)) {
+        ESP_LOGW(kTag, "operation=vowifi_send type=%s result=failed", type);
+    }
+}
+
+// 在 vowifi 会话任务（或音频任务）中执行，不得阻塞：唤醒通话任务，或为来电启动通话任务
+static void OnVowifiEvent() {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (s_running && s_snapshot.vowifi) {
+        if (s_task != nullptr) {
+            xTaskNotifyGive(s_task);
+        }
+        return;
+    }
+    // 没有 VoWiFi 通话在跑：只关心来电；正在模组通话时一律回忙
+    VowifiCallEvent ev;
+    while (VowifiCallTakeEvent(ev)) {
+        if (ev.kind != VowifiCallEvent::Kind::Invite) {
+            continue;  // 已结束通话的迟到事件
+        }
+        if (s_running) {
+            SendVowifi(vowifi::kCallReject, ev.call);
+            continue;
+        }
+        char number[kPhoneNumberMaxChars + 1] = {};
+        if (PhoneNumberValid(ev.from.c_str())) {
+            std::memcpy(number, ev.from.c_str(), ev.from.size() + 1);
+        }
+        ESP_LOGI(kTag, "operation=incoming route=vowifi has_number=%d", number[0] != '\0' ? 1 : 0);
+        s_vw_call = ev.call;
+        StartWorkerLocked(true, number, true);
+        if (!s_running) {
+            SendVowifi(vowifi::kCallReject, ev.call);
+        }
+    }
+}
+
+// 一通 VoWiFi 电话的公共事件循环（去电与来电共用）
+struct VowifiLoop {
+    uint16_t id = 0;
+    bool incoming = false;
+    bool connected = false;
+    bool hung = false;           // 已发 call_hangup / call_reject，等服务器确认
+    int64_t hung_at = 0;
+    int64_t link_down_since = 0;
+
+    void Hangup(const char* type) {
+        if (!hung) {
+            SendVowifi(type, id);
+            hung = true;
+            hung_at = esp_timer_get_time();
+        }
+    }
+
+    // 处理积压事件；返回非 None 表示通话结束
+    PhoneCallEnd Drain() {
+        VowifiCallEvent ev;
+        while (VowifiCallTakeEvent(ev)) {
+            switch (ev.kind) {
+                case VowifiCallEvent::Kind::Invite:
+                    if (ev.call != id) {
+                        SendVowifi(vowifi::kCallReject, ev.call);  // 通话中再来电：回忙
+                    }
+                    break;
+                case VowifiCallEvent::Kind::State:
+                    if (ev.call != id) {
+                        break;
+                    }
+                    if (ev.state == "ringing" && !incoming) {
+                        SetPhase(PhoneCallPhase::Alerting);
+                    } else if (ev.state == "connected" && !connected) {
+                        uint8_t codec = vowifi::kCodecPcma;
+                        if (!vowifi::CodecFromName(ev.codec, codec) || !VowifiCallStartAudio(id, codec)) {
+                            Hangup(vowifi::kCallHangup);
+                            return PhoneCallEnd::AudioRouteFailed;
+                        }
+                        connected = true;
+                        SetPhase(PhoneCallPhase::Active);
+                    } else if (ev.state == "ended") {
+                        return MapVowifiEnd(ev.reason, incoming, connected);
+                    }
+                    break;
+                case VowifiCallEvent::Kind::AudioFailed:
+                    if (ev.call == id) {
+                        Hangup(vowifi::kCallHangup);
+                        std::lock_guard<std::mutex> lock(s_mutex);
+                        s_snapshot.audio_route_error = ESP_FAIL;
+                        return PhoneCallEnd::AudioRouteFailed;
+                    }
+                    break;
+                case VowifiCallEvent::Kind::LinkDown:
+                    break;  // 由 Check 按宽限期判断
+            }
+        }
+        return PhoneCallEnd::None;
+    }
+
+    // 中继断开超过宽限期、挂断后迟迟没有确认
+    PhoneCallEnd Check(int64_t now) {
+        if (!VowifiCallLinkUp()) {
+            if (link_down_since == 0) {
+                link_down_since = now;
+            } else if (now - link_down_since > kVowifiLinkGraceUs) {
+                ESP_LOGW(kTag, "operation=vowifi result=link_lost");
+                return PhoneCallEnd::NetworkLost;
+            }
+        } else {
+            link_down_since = 0;
+        }
+        if (hung && now - hung_at > kVowifiEndWaitUs) {
+            return incoming && !connected ? PhoneCallEnd::Rejected : PhoneCallEnd::LocalHangup;
+        }
+        return PhoneCallEnd::None;
+    }
+};
+
+static PhoneCallEnd RunVowifiCall(const char* number, std::time_t start_epoch) {
+    PowerNeedHold call(PowerNeed::PhoneCall);  // 满功率、保持 4G、禁止待机
+    VowifiLoop loop;
+    loop.id = VowifiCallNewId();
+    VowifiCallReset();
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        s_snapshot.vowifi = true;
+        s_vw_call = loop.id;
+        ++s_snapshot.sequence;
+    }
+    SetPhase(PhoneCallPhase::Dialing);
+    vowifi::CallMsg dial;
+    dial.type = vowifi::kCallDial;
+    dial.call = loop.id;
+    dial.to = number;
+    PhoneCallEnd end = VowifiCallSend(dial) ? PhoneCallEnd::None : PhoneCallEnd::StartFailed;
+    const int64_t start_us = esp_timer_get_time();
+    while (end == PhoneCallEnd::None) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kVowifiPollMs));
+        if (HangupRequested()) {
+            loop.Hangup(vowifi::kCallHangup);
+        }
+        end = loop.Drain();
+        if (end != PhoneCallEnd::None) {
+            break;
+        }
+        const int64_t now = esp_timer_get_time();
+        end = loop.Check(now);
+        if (end == PhoneCallEnd::None && !loop.connected && !loop.hung && now - start_us > kVowifiSetupTimeoutUs) {
+            loop.Hangup(vowifi::kCallHangup);
+            end = PhoneCallEnd::DialFailed;
+        }
+    }
+    if (end == PhoneCallEnd::NetworkLost || end == PhoneCallEnd::AudioRouteFailed) {
+        loop.Hangup(vowifi::kCallHangup);
+    }
+    SetPhase(PhoneCallPhase::Ending);
+    VowifiCallStopAudio();
+    AppendLog(CallLogDirection::Outgoing, number, start_epoch);
+    return end;
+}
+
+static PhoneCallEnd RunVowifiIncoming(std::time_t start_epoch) {
+    std::optional<PowerNeedHold> awake(std::in_place, PowerNeed::StandbyInhibit);
+    std::optional<PowerNeedHold> call;
+    VowifiLoop loop;
+    loop.incoming = true;
+    void (*listener)() = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        loop.id = s_vw_call;
+        listener = s_incoming_listener;
+    }
+    if (listener != nullptr) {
+        listener();
+    }
+    // 待机保持信号时来电在待机中到达（中继连接保持着）：界面回调已请求退出待机，等 SD 恢复再响铃，最多 4 s
+    for (int i = 0; i < 40 && PowerLifecycleIsStandby(); ++i) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    PhoneCallEnd end = PhoneCallEnd::None;
+    bool answer_sent = false;
+    int64_t answered_at = 0;
+    const int64_t ring_start = esp_timer_get_time();
+    try {
+        PhoneRingingSession ringing;
+        PhoneRingerStart();
+        while (end == PhoneCallEnd::None) {
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kVowifiPollMs));
+            bool answering = false;
+            {
+                std::lock_guard<std::mutex> lock(s_mutex);
+                answering = s_snapshot.phase == PhoneCallPhase::Answering;
+            }
+            if (HangupRequested()) {
+                loop.Hangup(answer_sent ? vowifi::kCallHangup : vowifi::kCallReject);
+                if (ringing.active) {
+                    ringing.Stop();
+                }
+            } else if (answering && !answer_sent) {
+                // 须先归还铃声占用的本地播放，接通后音频任务才能拿到麦克风/扬声器
+                if (!ringing.Stop()) {
+                    std::lock_guard<std::mutex> lock(s_mutex);
+                    s_snapshot.audio_route_error = ESP_ERR_TIMEOUT;
+                    loop.Hangup(vowifi::kCallReject);
+                    end = PhoneCallEnd::AudioRouteFailed;
+                    break;
+                }
+                call.emplace(PowerNeed::PhoneCall);
+                awake.reset();
+                SendVowifi(vowifi::kCallAnswer, loop.id);
+                answer_sent = true;
+                answered_at = esp_timer_get_time();
+            }
+            end = loop.Drain();
+            if (end != PhoneCallEnd::None) {
+                break;
+            }
+            const int64_t now = esp_timer_get_time();
+            end = loop.Check(now);
+            if (end != PhoneCallEnd::None) {
+                break;
+            }
+            if (!answer_sent && !loop.hung && now - ring_start > kRingTimeoutUs) {
+                ESP_LOGI(kTag, "operation=ring route=vowifi result=timeout");
+                loop.Hangup(vowifi::kCallReject);
+                end = PhoneCallEnd::Missed;
+            } else if (answer_sent && !loop.connected && !loop.hung && now - answered_at > kVowifiAnswerTimeoutUs) {
+                loop.Hangup(vowifi::kCallHangup);
+                end = PhoneCallEnd::AnswerFailed;
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        ESP_LOGE(kTag, "operation=incoming route=vowifi result=no_memory");
+        loop.Hangup(vowifi::kCallReject);
+        end = PhoneCallEnd::StartFailed;
+    }
+    if (end == PhoneCallEnd::NetworkLost) {
+        loop.Hangup(vowifi::kCallHangup);
+    }
+    SetPhase(PhoneCallPhase::Ending);
+    VowifiCallStopAudio();
+    const PhoneCallSnapshot snap = PhoneCallGetSnapshot();
+    AppendLog(snap.active_since_us > 0 ? CallLogDirection::Incoming : CallLogDirection::Missed, snap.number,
+              start_epoch);
+    return end;
+}
+
 static void CallWorker(void*) {
     char number[kPhoneNumberMaxChars + 1];
     bool incoming = false;
+    bool vowifi = false;
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         std::memcpy(number, s_snapshot.number, sizeof(number));
         incoming = s_snapshot.incoming;
+        vowifi = s_snapshot.vowifi;
     }
     const int64_t start_us = esp_timer_get_time();
     const std::time_t start_epoch = std::time(nullptr);
     PhoneCallEnd end = PhoneCallEnd::StartFailed;
     try {
-        end = incoming ? RunIncoming(start_epoch) : RunCall(number, start_epoch);
+        if (incoming) {
+            end = vowifi ? RunVowifiIncoming(start_epoch) : RunIncoming(start_epoch);
+        } else {
+            bool use_vowifi = false;
+            end = RunCall(number, start_epoch, use_vowifi);
+            if (use_vowifi) {
+                end = RunVowifiCall(number, start_epoch);
+            }
+        }
     } catch (const std::bad_alloc&) {
         ESP_LOGE(kTag, "operation=call result=no_memory");
     }
@@ -606,6 +912,8 @@ static void CallWorker(void*) {
              static_cast<int>(end), static_cast<long long>((esp_timer_get_time() - start_us) / 1000));
     {
         std::lock_guard<std::mutex> lock(s_mutex);
+        s_vw_call = 0;
+        s_snapshot.muted = false;
         s_snapshot.phase = PhoneCallPhase::Idle;
         s_snapshot.last_end = end;
         ++s_snapshot.sequence;
@@ -616,8 +924,8 @@ static void CallWorker(void*) {
     vTaskDelete(nullptr);
 }
 
-// 调用方持有 s_mutex；number 已校验或为空
-static bool StartWorkerLocked(bool incoming, const char* number) {
+// 调用方持有 s_mutex；number 已校验或为空；vowifi 只对来电有意义（去电在 RunCall 里决定路由）
+static bool StartWorkerLocked(bool incoming, const char* number, bool vowifi) {
     ++s_snapshot.call_id;
     s_hangup_requested = false;
     s_snapshot.phase = incoming ? PhoneCallPhase::Incoming : PhoneCallPhase::Preparing;
@@ -625,6 +933,8 @@ static bool StartWorkerLocked(bool incoming, const char* number) {
     s_snapshot.active_since_us = 0;
     s_snapshot.audio_route_error = ESP_OK;
     s_snapshot.incoming = incoming;
+    s_snapshot.vowifi = vowifi;
+    s_snapshot.muted = false;
     std::memcpy(s_snapshot.number, number, std::strlen(number) + 1);
     ++s_snapshot.sequence;
     s_running = true;
@@ -661,7 +971,7 @@ static void OnVoiceUrc(const std::string& urc) {
         return;
     }
     ESP_LOGI(kTag, "operation=incoming result=ringing has_number=%d", number[0] != '\0' ? 1 : 0);
-    StartWorkerLocked(true, number);
+    StartWorkerLocked(true, number, false);
 }
 
 bool PhoneNumberValid(const char* number) {
@@ -683,6 +993,7 @@ void PhoneCallInit() {
     Nt26Board* nt26 = CellularBoard();
     if (nt26 != nullptr) {
         nt26->SetVoiceUrcCallback(OnVoiceUrc);
+        VowifiCallSetListener(OnVowifiEvent);
         if (auto* codec = Board::GetInstance().GetAudioCodec()) {
             codec->SetOutputVolumeListener(OnOutputVolumeChanged);
         }
@@ -702,7 +1013,7 @@ bool PhoneCallDial(const char* number) {
     if (s_running) {
         return false;
     }
-    return StartWorkerLocked(false, number);
+    return StartWorkerLocked(false, number, false);
 }
 
 void PhoneCallAnswer() {
@@ -755,6 +1066,19 @@ bool PhoneCallSendDtmf(char digit) {
     if (!PhaseNeedsCallVolume(phase)) {
         return false;
     }
+    uint16_t vw_call = 0;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        vw_call = s_snapshot.vowifi ? s_vw_call : 0;
+    }
+    if (vw_call != 0) {
+        // VoWiFi：服务器以 RFC 4733 发出
+        vowifi::CallMsg msg;
+        msg.type = vowifi::kCallDtmf;
+        msg.call = vw_call;
+        msg.digit = std::string(1, digit);
+        return phase == PhoneCallPhase::Active && VowifiCallSend(msg);
+    }
     Nt26Board* nt26 = CellularBoard();
     if (nt26 == nullptr) {
         return false;
@@ -765,6 +1089,19 @@ bool PhoneCallSendDtmf(char digit) {
     if (RunAt(nt26, cmd, resp, kAtShortMs) != ESP_OK || HasAtError(resp)) {
         ESP_LOGW(kTag, "operation=vts result=failed");
         return false;
+    }
+    return true;
+}
+
+bool PhoneCallSetMuted(bool muted) {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (!s_running || !s_snapshot.vowifi || s_snapshot.phase != PhoneCallPhase::Active) {
+        return false;
+    }
+    VowifiCallSetMuted(muted);
+    if (s_snapshot.muted != muted) {
+        s_snapshot.muted = muted;
+        ++s_snapshot.sequence;
     }
     return true;
 }

@@ -21,6 +21,14 @@ public:
 
 enum class Phase : uint8_t { Upgrading, Handshaking, Ready };
 
+/** @brief 会话向中继发帧的出口（通话控制与上行媒体）；只在会话任务里、Pump 回调期间使用 */
+class FrameSink {
+public:
+    virtual ~FrameSink() = default;
+    virtual bool SendText(const std::string& text) = 0;
+    virtual bool SendBinary(const uint8_t* data, size_t len) = 0;
+};
+
 /** @brief 会话的外部环境：时钟、随机数、停止条件与事件回调（回调在会话所在任务里同步调用） */
 class SessionHost {
 public:
@@ -34,6 +42,16 @@ public:
     virtual void OnReady(int /*ping_sec*/) {}
     virtual void OnStatus(const std::string& /*state*/) {}
     virtual void OnRequest(const RequestLog& /*log*/, size_t /*open_channels*/) {}
+    // ---- 通话通道（vohive docs/remote-sim.md §11），握手完成后才会调用 ----
+    /** @brief 带 type 的其他文本帧（通话控制等）；text 只在回调内有效 */
+    virtual void OnTyped(const char* /*text*/, size_t /*len*/) {}
+    /** @brief 二进制帧（通话媒体）；data 只在回调内有效 */
+    virtual void OnBinary(const uint8_t* /*data*/, size_t /*len*/) {}
+    /**
+     * @brief 每个读等待片之前调用：把待发的通话帧经 sink 发出
+     * @return 本片最长等待毫秒（通话中应很短，如 10）；<0 表示发送失败，会话以 TransportError 结束
+     */
+    virtual int Pump(FrameSink& /*sink*/) { return 500; }
 };
 
 struct SessionParams {

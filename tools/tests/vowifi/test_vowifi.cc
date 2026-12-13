@@ -533,8 +533,11 @@ public:
 
     // Link
     int Read(uint8_t* buf, size_t cap, int timeout_ms) override {
+        if (ready_seen && timeout_ms < min_wait) {
+            min_wait = timeout_ms;
+        }
         if (out_.empty()) {
-            Pump();
+            Feed();
         }
         if (out_.empty()) {
             now += static_cast<uint64_t>(timeout_ms);
@@ -584,6 +587,39 @@ public:
     void OnRequest(const RequestLog& log, size_t) override { logs.push_back(log); }
     bool stop = false;
 
+    // 通话通道
+    std::vector<std::string> typed;        // 设备收到的带 type 的其他文本帧
+    std::vector<std::string> bins_in;      // 设备收到的二进制帧
+    std::vector<std::string> client_bins;  // 设备发出的二进制帧
+    std::deque<std::string> out_texts;     // Pump 时由设备发出
+    std::deque<std::string> out_bins;
+    int pump_ms = 500;
+    int pump_calls = 0;
+    int min_wait = 1 << 30;
+    bool pump_before_ready = false;
+    void OnTyped(const char* text, size_t len) override { typed.emplace_back(text, len); }
+    void OnBinary(const uint8_t* data, size_t len) override {
+        bins_in.emplace_back(reinterpret_cast<const char*>(data), len);
+    }
+    int Pump(FrameSink& sink) override {
+        ++pump_calls;
+        pump_before_ready |= !ready_seen;
+        while (!out_texts.empty()) {
+            if (!sink.SendText(out_texts.front())) {
+                return -1;
+            }
+            out_texts.pop_front();
+        }
+        while (!out_bins.empty()) {
+            const std::string& b = out_bins.front();
+            if (!sink.SendBinary(reinterpret_cast<const uint8_t*>(b.data()), b.size())) {
+                return -1;
+            }
+            out_bins.pop_front();
+        }
+        return pump_ms;
+    }
+
 private:
     void OnClientFrame(uint8_t op, const std::string& payload) {
         if (op == 0xA) {
@@ -592,6 +628,10 @@ private:
         }
         if (op == 0x8) {
             got_close = true;
+            return;
+        }
+        if (op == 0x2) {
+            client_bins.push_back(payload);
             return;
         }
         cJSON* obj = cJSON_Parse(payload.c_str());
@@ -626,7 +666,7 @@ private:
     }
 
     // 设备每应答一条（或空闲时），送出脚本里的下一帧
-    void Pump() {
+    void Feed() {
         if (!handshaken_ || script.empty() || responses.size() < sent_requests_) {
             return;
         }
@@ -638,6 +678,8 @@ private:
             out_ += ServerFrame(8, std::string("\x03\xE8", 2));
         } else if (next == "SILENCE") {
             silence_ = true;
+        } else if (next.rfind("BIN:", 0) == 0) {
+            out_ += ServerFrame(2, next.substr(4));
         } else {
             out_ += ServerFrame(1, next);
             if (next.find("\"op\"") != std::string::npos) {
@@ -763,6 +805,54 @@ static void TestSessionIdleAndStop() {
     }
 }
 
+// 通话通道：二进制帧与带 type 的文本帧交给宿主，Pump 发出的控制与媒体帧按序上行，SIM 请求照常执行；
+// 握手完成前不调用 Pump；通话中读等待片按 Pump 返回值缩短。
+static void TestSessionCallChannel() {
+    FakeRelay relay;
+    FakeModem modem;
+    AtBackend backend(modem);
+    Executor ex(backend);
+    std::string media(10 + 160, '\x55');
+    media[0] = 0x01;
+    media[1] = 8;
+    relay.script = {
+        "{\"type\":\"call_invite\",\"call\":7,\"from\":\"+10000000000\"}",
+        "BIN:" + media,
+        "{\"id\":1,\"op\":\"at\",\"args\":{\"cmd\":\"AT+CIMI\"}}",
+        "CLOSE",
+    };
+    relay.out_texts = {"{\"type\":\"call_answer\",\"call\":7}"};
+    std::string up(10 + 160, '\x2A');
+    up[0] = 0x01;
+    relay.out_bins = {up};
+    relay.pump_ms = 10;
+    const SessionEnd end = RunSession(relay, ex, relay, Params());
+    CHECK(end == SessionEnd::PeerClosed);
+    CHECK(!relay.pump_before_ready);
+    CHECK(relay.pump_calls > 0);
+    CHECK(relay.min_wait <= 10);  // 通话中读等待片按 Pump 返回值缩短
+    CHECK_EQ(relay.typed.size(), size_t(1));
+    if (!relay.typed.empty()) {
+        CHECK(relay.typed[0].find("call_invite") != std::string::npos);
+    }
+    CHECK_EQ(relay.bins_in.size(), size_t(1));
+    if (!relay.bins_in.empty()) {
+        CHECK(relay.bins_in[0] == media);
+    }
+    CHECK_EQ(relay.client_bins.size(), size_t(1));
+    if (!relay.client_bins.empty()) {
+        CHECK(relay.client_bins[0] == up);
+    }
+    bool answered = false;
+    bool cimi = false;
+    for (const auto& r : relay.responses) {
+        answered |= r.find("call_answer") != std::string::npos;
+        cimi |= r.find("\"id\":1,\"ok\":true") != std::string::npos;
+    }
+    CHECK(answered);
+    CHECK(cimi);
+}
+
 int main() {
     TestHmac();
     TestClassify();
@@ -777,6 +867,7 @@ int main() {
     TestSessionImpostor(RelayMode::Reject, SessionEnd::AuthRejected);
     TestSessionWrongToken();
     TestSessionIdleAndStop();
+    TestSessionCallChannel();
     std::printf("vowifi tests: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

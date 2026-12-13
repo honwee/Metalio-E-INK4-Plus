@@ -5,6 +5,8 @@
 //   VOWIFI_TOKEN=<令牌> hostdev -url ws://127.0.0.1:17580/sim -device metalio-test [-seconds 20]
 //
 // 输出（每行一个事件，不含令牌与 APDU 数据）：ready / status <state> / req <类别> <ok> <sw> <ms> / end <原因>
+// 通话通道（docs/remote-sim.md §11）作回声设备：收到 call_invite 即 call_answer，收到的媒体帧原样回送；
+// 输出 call invite <id> / call state <state> / media echoed <n>（不打印号码）。
 
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -18,9 +20,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <deque>
 #include <random>
 #include <string>
 #include <thread>
+#include "business/vowifi/vowifi_call_proto.h"
 #include "business/vowifi/vowifi_core.h"
 #include "business/vowifi/vowifi_session.h"
 
@@ -139,11 +143,53 @@ public:
         std::printf("status %s\n", state.c_str());
         std::fflush(stdout);
     }
+    void OnTyped(const char* text, size_t len) override {
+        CallMsg m;
+        if (!ParseCallMsg(text, len, m)) {
+            return;
+        }
+        if (m.type == kCallInvite) {
+            std::printf("call invite %u has_number=%d\n", unsigned(m.call), m.from.empty() ? 0 : 1);
+            CallMsg answer;
+            answer.type = kCallAnswer;
+            answer.call = m.call;
+            texts_.push_back(EncodeCallMsg(answer));
+        } else {
+            std::printf("call state %s %s\n", m.state.c_str(), m.reason.c_str());
+        }
+        std::fflush(stdout);
+    }
+    void OnBinary(const uint8_t* data, size_t len) override {
+        MediaFrame f;
+        if (ParseMediaFrame(data, len, f)) {
+            bins_.emplace_back(reinterpret_cast<const char*>(data), len);  // 原样回送
+        }
+    }
+    int Pump(FrameSink& sink) override {
+        for (; !texts_.empty(); texts_.pop_front()) {
+            if (!sink.SendText(texts_.front())) {
+                return -1;
+            }
+        }
+        for (; !bins_.empty(); bins_.pop_front()) {
+            if (!sink.SendBinary(reinterpret_cast<const uint8_t*>(bins_.front().data()), bins_.front().size())) {
+                return -1;
+            }
+            std::printf("media echoed %u\n", ++echoed_);
+            std::fflush(stdout);
+        }
+        return 20;
+    }
     void OnRequest(const RequestLog& log, size_t open) override {
         std::printf("req %s ok=%d sw=%04X ms=%u err=%s open=%zu\n", ClassName(log.cls), log.ok ? 1 : 0,
                     log.has_sw ? log.sw : 0, log.ms, log.err, open);
         std::fflush(stdout);
     }
+
+private:
+    std::deque<std::string> texts_;
+    std::deque<std::string> bins_;
+    unsigned echoed_ = 0;
 };
 
 static int Dial(const std::string& host, int port) {

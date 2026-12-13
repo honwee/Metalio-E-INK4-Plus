@@ -43,8 +43,8 @@ public:
     /** @brief 申请本地播放独占权；可显式跳过 Idle 检查，仍保留实际占用和硬件检查，仅供内部 RAM 栈任务调用 */
     bool AcquireLocalPlayback(void* owner, bool skip_idle_check = false);
 
-    /** @brief 申请固定 16kHz 录音独占权，复用本地音频所有权管理 */
-    bool AcquireLocalRecording(void* owner);
+    /** @brief 申请固定 16kHz 录音独占权，复用本地音频所有权管理；skip_idle_check 同 AcquireLocalPlayback（VoWiFi 通话用） */
+    bool AcquireLocalRecording(void* owner, bool skip_idle_check = false);
 
     /** @brief 读取一帧麦克风 PCM 并剔除回采声道；失去所有权时返回 false */
     bool ReadLocalRecording(void* owner, std::vector<int16_t>& pcm);

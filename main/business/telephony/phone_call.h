@@ -43,6 +43,8 @@ struct PhoneCallSnapshot {
     int64_t active_since_us = 0;                  // 接通时的单调时钟微秒数，未接通为零
     esp_err_t audio_route_error = ESP_OK;         // 最近一次音频选路失败的原始错误码
     bool incoming = false;                        // 当前或最近一次呼叫是否为来电
+    bool vowifi = false;                          // 当前或最近一次呼叫走 VoWiFi（声音在本机蓝牙音频芯片，不经模组）
+    bool muted = false;                           // 上行静音（仅 VoWiFi 通话支持）
     char number[kPhoneNumberMaxChars + 1] = {};   // 呼叫号码；来电时运营商未提供则为空，可能稍后补上
 };
 
@@ -60,6 +62,8 @@ void PhoneCallSetIncomingListener(void (*listener)());
 
 /**
  * @brief 后台发起语音呼叫；通话期间保持满功率、功放与蜂窝音频选路。
+ * @note 路由：VoLTE（模组 IMS）已注册走模组；未注册而 VoWiFi 就绪（中继已连且服务器 IMS 已注册）走 VoWiFi；
+ *       都不可用时仍尝试模组拨号（部分网络可回落），失败报 NoVolte。
  * @param number 须满足 PhoneNumberValid
  * @return 已接纳返回 true；号码无效、已有通话或任务创建失败返回 false
  */
@@ -83,3 +87,9 @@ PhoneCallSnapshot PhoneCallGetSnapshot();
  * @return 命令成功返回 true；非接通阶段、字符无效或 AT 失败返回 false。
  */
 bool PhoneCallSendDtmf(char digit);
+
+/**
+ * @brief 通话中上行静音（只对 VoWiFi 通话有效）
+ * @return 已生效返回 true；非 VoWiFi 通话或未接通返回 false
+ */
+bool PhoneCallSetMuted(bool muted);

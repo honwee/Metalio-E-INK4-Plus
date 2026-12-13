@@ -24,6 +24,7 @@
 #include "boards/common/storage/sd_access.h"
 #include "business/network/network_settings.h"
 #include "business/uicc/uicc_modem_port.h"
+#include "business/vowifi/vowifi_call.h"
 #include "infra/storage/sd_paths.h"
 #include "infra/storage/settings.h"
 #include "infra/tasks/task_create.h"
@@ -236,6 +237,7 @@ public:
             ++s.connects;
             s.backoff_s = 0;
         });
+        VowifiCallOnLink(true);
     }
 
     void OnStatus(const std::string& state) override {
@@ -246,6 +248,11 @@ public:
         ESP_LOGI(kTag, "operation=server_status state=%s", state.c_str());
         Update([&](VowifiSnapshot& s) { s.server_state = state; });
     }
+
+    // 通话通道（vowifi_call.cc）：控制帧、媒体帧与待发队列
+    void OnTyped(const char* text, size_t len) override { VowifiCallOnTyped(text, len); }
+    void OnBinary(const uint8_t* data, size_t len) override { VowifiCallOnBinary(data, len); }
+    int Pump(vowifi::FrameSink& sink) override { return VowifiCallPump(sink); }
 
     void OnRequest(const vowifi::RequestLog& log, size_t open_channels) override {
         // 日志只记类别、状态字与耗时，不记 APDU、RAND/AUTN/RES、IMSI
@@ -352,6 +359,7 @@ static void RunOnce(uint32_t& backoff_s) {
             params.fw = esp_app_get_description()->version;
             params.sim = "ready";  // 只在 4G 已联网时连接，卡一定在
             end = vowifi::RunSession(*link, executor, host, params);
+            VowifiCallOnLink(false);
             // 断线（含心跳超时）时关闭本会话打开的全部通道；模组已停（待机关 4G）时关不了也无妨，卡随模组复位
             if (executor.open_count() > 0) {
                 ESP_LOGI(kTag, "operation=close_channels count=%u", static_cast<unsigned>(executor.open_count()));
