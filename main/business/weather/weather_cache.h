@@ -1,6 +1,8 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <vector>
+#include "business/weather/open_meteo.h"
 
 struct WeatherPhenom {
     const char* code;      // 现象码
@@ -63,11 +65,21 @@ bool WeatherRequestEnsure(void (*completed)());
 /** @brief 忽略一小时间隔，立即在后台刷新一次（调试与设置位置后用）。 */
 bool WeatherRequestRefresh();
 
+// 位置是谁设的（NVS 键 src）。设置页、Muse、SD 文件写的是同一份位置，以最后一次为准。
+enum class WeatherSource : uint8_t {
+    kUnknown = 0,  // 旧版本存下的位置，没有记来源
+    kManual = 1,   // 设置→天气
+    kMuse = 2,     // Muse 的 ink.set_location
+    kSdFile = 3,   // SD 上的 settings/weather_location.txt（内容变化时才采用）
+    kDebug = 4,    // 调试通道 weather_set
+};
+
 struct WeatherLocation {
     bool valid = false;
     char city[80] = {};  // 最多 24 个字符
     double latitude = 0;
     double longitude = 0;
+    WeatherSource source = WeatherSource::kUnknown;
 };
 
 /** @brief 当前天气位置（内存值；开机后由后台任务从 NVS 读出）。任意任务可调。 */
@@ -78,7 +90,13 @@ WeatherLocation WeatherGetLocation();
  *        落盘与刷新在后台任务里做。不做 IP 定位。任意任务可调，不阻塞。
  * @return 参数不合法返回 false
  */
-bool WeatherSetLocation(const char* city, double latitude, double longitude);
+bool WeatherSetLocation(const char* city, double latitude, double longitude, WeatherSource source);
+
+/**
+ * @brief 清除天气位置：内存里立即生效（首页、待机不再显示天气），NVS 里的位置在后台任务里删掉。
+ *        SD 上的位置文件不会因此被重新采用，除非文件内容变了。任意任务可调，不阻塞。
+ */
+void WeatherClearLocation();
 
 struct WeatherStatus {
     WeatherLocation location;
@@ -91,3 +109,31 @@ struct WeatherStatus {
 };
 
 WeatherStatus WeatherGetStatus();
+
+// ---- 按城市名搜索（Open-Meteo 地理编码） ---------------------------------------------------
+
+enum class WeatherSearchStatus : uint8_t {
+    kOk,         // 有候选
+    kNoResults,  // 服务端没有匹配
+    kNoNetwork,  // 网络没起来，没有发请求
+    kFailed,     // 连接失败、HTTP 错误、响应不对
+};
+
+struct WeatherSearchResult {
+    uint32_t id = 0;  // WeatherSearchCity 返回的请求号
+    WeatherSearchStatus status = WeatherSearchStatus::kFailed;
+    int http = 0;               // HTTP 状态码；0 = 没发出去
+    const char* error = "";     // 失败原因（英文短语，静态字符串）
+    std::vector<OpenMeteoPlace> places;
+};
+
+/** @brief 搜索完成通知：在搜索任务里调用（不是 UI 任务），result 只在回调期间有效。 */
+using WeatherSearchDone = void (*)(const WeatherSearchResult& result, void* context);
+
+/**
+ * @brief 在后台任务里按名字查城市（中文、拼音、英文均可）。同一时间只跑一个请求：
+ *        正在跑时新请求排在后面（只留最新一个，被顶掉的不再回调）。不读写 NVS。任意任务可调，不阻塞。
+ * @param language 结果语言，如 "zh"、"en"
+ * @return 请求号（>0）；名字不合法或建任务失败返回 0（不会回调）
+ */
+uint32_t WeatherSearchCity(const char* name, const char* language, WeatherSearchDone done, void* context);

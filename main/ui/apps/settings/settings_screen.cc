@@ -22,6 +22,7 @@
 #include "ui/apps/settings/settings_font_tab.h"
 #include "ui/apps/settings/settings_datetime_tab.h"
 #include "ui/apps/settings/settings_incoming_tab.h"
+#include "ui/apps/settings/settings_weather_tab.h"
 #include "ui/apps/settings/settings_test/settings_test_tab.h"
 #include "ui/apps/settings/settings_screen.h"
 #include "ui/apps/settings/settings_keys.h"
@@ -58,6 +59,7 @@ enum class SettingsTab : int {
     kHaptic = 3,
     kIncomingCall = 17,  // 来电铃声与震动
     kPower = 4,
+    kWeather = 18,  // 天气城市
     kFrontlight = 5,
     // 6 原为对话设置（已随百问 AI 移除），数值保留不复用
     kBluetooth = 7,
@@ -94,6 +96,7 @@ static constexpr SettingsTabEntry kTabs[] = {
     {SettingsTab::kIncomingCall, &LangString_SETTINGS_TAB_INCOMING, SettingsIncomingTab_Build, SettingsIncomingTab_Reset},
 #endif
     {SettingsTab::kPower, &LangString_SETTINGS_TAB_POWER, SettingsPowerTab_Build, SettingsPowerTab_Reset},
+    {SettingsTab::kWeather, &LangString_SETTINGS_TAB_WEATHER, SettingsWeatherTab_Build, SettingsWeatherTab_Reset},
     {SettingsTab::kFrontlight, &LangString_SETTINGS_TAB_FRONTLIGHT, SettingsFrontlightTab_Build, SettingsFrontlightTab_Reset},
     {SettingsTab::kBluetooth, &LangString_SETTINGS_TAB_BLUETOOTH, BluetoothScreen::BuildInto, BluetoothScreen::ResetUi},
     {SettingsTab::kKeys, &s_keys_tab_name, SettingsKeysBuild, nullptr},
@@ -282,6 +285,7 @@ static const char* TabIcon(SettingsTab id) {
         case SettingsTab::kIncomingCall: return FONT_AWESOME_PHONE;
         case SettingsTab::kKeys: return "";
         case SettingsTab::kPower: return FONT_AWESOME_POWER_OFF;
+        case SettingsTab::kWeather: return FONT_AWESOME_CLOUD_SUN;
         case SettingsTab::kLanguage: return FONT_AWESOME_GLOBE;
         case SettingsTab::kDateTime: return FONT_AWESOME_CLOCK;
         case SettingsTab::kTest: return FONT_AWESOME_MICROCHIP_AI;
@@ -406,6 +410,9 @@ static void CreateHomeRow(lv_obj_t* parent, SettingsTab id) {
         case SettingsTab::kLanguage:
             std::snprintf(summary, sizeof(summary), "%s", LangString_SETTINGS_ENGLISH);
             break;
+        case SettingsTab::kWeather:
+            SettingsWeatherTab_Summary(summary, sizeof(summary));
+            break;
         default:
             break;
     }
@@ -446,7 +453,7 @@ static void ShowHome() {
 #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
              SettingsTab::kIncomingCall,
 #endif
-             SettingsTab::kKeys, SettingsTab::kPower, SettingsTab::kLanguage}) {
+             SettingsTab::kKeys, SettingsTab::kPower, SettingsTab::kWeather, SettingsTab::kLanguage}) {
         CreateHomeRow(preferences, id);
     }
     SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_SYSTEM);
@@ -483,6 +490,9 @@ static bool HandleSettingsBack() {
             return true;
         }
         if (SettingsDateTimeTab_Back()) {
+            return true;
+        }
+        if (SettingsWeatherTab_Back()) {
             return true;
         }
 #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
@@ -608,6 +618,7 @@ static lv_obj_t* CreateInternal() {
     s_page_lifecycle.Bind(scr, {[] {
         RefreshWifiPanel();
         SettingsKeysRefresh();
+        SettingsWeatherTab_Refresh();
     }, [](UiPagePowerEvent event) {
         if (event == UiPagePowerEvent::PauseViews) {
             SettingsScreen_OnEnterStandby();

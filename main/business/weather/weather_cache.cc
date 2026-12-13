@@ -21,13 +21,14 @@
 #include "infra/storage/sd_paths.h"
 #include "infra/storage/settings.h"
 
-// 天气来源：Open-Meteo（免密钥）。位置只来自 Muse 的 ink.set_location 或 SD 上的 weather_location.txt，
-// 不做 IP 定位（设备走漫游卡时 IP 会被定位到别的国家）。没有位置就不显示天气。
+// 天气来源：Open-Meteo（免密钥）。位置来自设置→天气、Muse 的 ink.set_location 或 SD 上的 weather_location.txt，
+// 写同一份 NVS 位置，以最后一次为准；不做 IP 定位（设备走漫游卡时 IP 会被定位到别的国家）。没有位置就不显示天气。
 // 农历在本地算（lunar_calendar），与天气来源、网络都无关。
 
 static const char* TAG = "Weather";
 static constexpr int kHttpTimeoutMs = 15000;
 static constexpr size_t kResponseMaxBytes = 8 * 1024;
+static constexpr size_t kGeocodeMaxBytes = 16 * 1024;   // 8 条候选实测约 2-3KB
 static constexpr const char* kNs = "wx";                         // 新命名空间；出厂固件的 weather 缓存不再读取
 static constexpr int64_t kRefreshIntervalUs = 60LL * 60 * 1000000;   // 成功后一小时再取
 static constexpr int64_t kRetryIntervalUs = 10LL * 60 * 1000000;     // 失败后十分钟再试
@@ -77,6 +78,10 @@ static void LoadLocationLocked(Settings& settings) {
     strlcpy(s_location.city, city.c_str(), sizeof(s_location.city));
     s_location.latitude = latitude;
     s_location.longitude = longitude;
+    const int32_t source = settings.GetInt("src", 0);
+    s_location.source = source >= 0 && source <= static_cast<int32_t>(WeatherSource::kDebug)
+                            ? static_cast<WeatherSource>(source)
+                            : WeatherSource::kUnknown;
 }
 
 static bool SameLocation(const WeatherLocation& a, double latitude, double longitude) {
@@ -114,11 +119,23 @@ static void LoadSnapshotLocked(Settings& settings) {
 
 static void SaveLocation(const WeatherLocation& location, const char* file_line) {
     Settings settings(kNs, true);
+    if (!location.valid) {
+        // 清除：只删位置（上次的天气快照按经纬度对不上，自然不会再读回）；loc_file 保留，旧 SD 文件不会被重新采用
+        bool ok = true;
+        for (const char* key : {"city", "lat", "lon", "src"}) {
+            ok = settings.EraseKey(key) && ok;
+        }
+        if (!ok || !settings.Commit()) {
+            ESP_LOGW(TAG, "operation=clear_location result=storage_error");
+        }
+        return;
+    }
     char lat[24];
     char lon[24];
     FormatCoord(location.latitude, lat, sizeof(lat));
     FormatCoord(location.longitude, lon, sizeof(lon));
-    bool ok = settings.SetString("city", location.city) && settings.SetString("lat", lat) && settings.SetString("lon", lon);
+    bool ok = settings.SetString("city", location.city) && settings.SetString("lat", lat) &&
+              settings.SetString("lon", lon) && settings.SetInt("src", static_cast<int32_t>(location.source));
     if (file_line != nullptr) {
         ok = settings.SetString("loc_file", file_line) && ok;
     }
@@ -185,6 +202,7 @@ static void AdoptSdLocationFile() {
     strlcpy(location.city, parsed.city.c_str(), sizeof(location.city));
     location.latitude = parsed.latitude;
     location.longitude = parsed.longitude;
+    location.source = WeatherSource::kSdFile;
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         if (!SameLocation(s_location, location.latitude, location.longitude)) {
@@ -200,13 +218,9 @@ static void AdoptSdLocationFile() {
 
 // ---- HTTP -------------------------------------------------------------------------
 
-static bool FetchOpenMeteo(const WeatherLocation& location, OpenMeteoNow& now, int& http_status, const char*& error) {
+// 第三方接口的小响应 GET；失败时 error 为英文短语（静态字符串）
+static bool HttpGetSmall(const char* url, size_t max_bytes, std::string& body, int& http_status, const char*& error) {
     http_status = 0;
-    char url[256];
-    if (!OpenMeteoBuildUrl(location.latitude, location.longitude, url, sizeof(url))) {
-        error = "bad location";
-        return false;
-    }
     auto network = Board::GetInstance().GetNetwork();
     if (network == nullptr) {
         error = "no network";
@@ -224,14 +238,28 @@ static bool FetchOpenMeteo(const WeatherLocation& location, OpenMeteoNow& now, i
         return false;
     }
     http_status = http->GetStatusCode();
-    std::string body = http->ReadAll();
+    body = http->ReadAll();
     http->Close();
     if (http_status < 200 || http_status >= 300) {
         error = "http status";
         return false;
     }
-    if (body.empty() || body.size() > kResponseMaxBytes) {
+    if (body.empty() || body.size() > max_bytes) {
         error = "bad body size";
+        return false;
+    }
+    return true;
+}
+
+static bool FetchOpenMeteo(const WeatherLocation& location, OpenMeteoNow& now, int& http_status, const char*& error) {
+    http_status = 0;
+    char url[256];
+    if (!OpenMeteoBuildUrl(location.latitude, location.longitude, url, sizeof(url))) {
+        error = "bad location";
+        return false;
+    }
+    std::string body;
+    if (!HttpGetSmall(url, kResponseMaxBytes, body, http_status, error)) {
         return false;
     }
     if (!OpenMeteoParse(body.c_str(), body.size(), now)) {
@@ -292,12 +320,14 @@ void WeatherEnsureCached() {
     std::lock_guard<std::mutex> request(s_fetch_mutex);
     const bool force = s_force.exchange(false);
     bool load = false;
+    bool save = false;  // 内存里的位置（含清除）要落盘
     WeatherLocation dirty;
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         load = !s_location_loaded;
         if (s_location_dirty) {
             dirty = s_location;
+            save = true;
             s_location_dirty = false;
         }
     }
@@ -306,7 +336,7 @@ void WeatherEnsureCached() {
         std::lock_guard<std::mutex> lock(s_mutex);
         if (!s_location_loaded) {
             // 加载期间有人设了位置：以内存里的新值为准
-            if (!dirty.valid && !s_location_dirty) {
+            if (!save && !s_location_dirty) {
                 LoadLocationLocked(settings);
             }
             if (s_location.valid && !s_cache.valid) {
@@ -315,7 +345,7 @@ void WeatherEnsureCached() {
             s_location_loaded = true;
         }
     }
-    if (dirty.valid) {
+    if (save) {
         SaveLocation(dirty, nullptr);
     }
     AdoptSdLocationFile();
@@ -480,7 +510,7 @@ WeatherLocation WeatherGetLocation() {
     return s_location;
 }
 
-bool WeatherSetLocation(const char* city, double latitude, double longitude) {
+bool WeatherSetLocation(const char* city, double latitude, double longitude, WeatherSource source) {
     if (city == nullptr || !WeatherLocationValid(city, latitude, longitude) ||
         std::strlen(city) >= sizeof(WeatherLocation::city)) {
         return false;
@@ -495,11 +525,141 @@ bool WeatherSetLocation(const char* city, double latitude, double longitude) {
         strlcpy(s_location.city, city, sizeof(s_location.city));
         s_location.latitude = latitude;
         s_location.longitude = longitude;
+        s_location.source = source;
         s_location_dirty = true;
+        s_status.last_error[0] = '\0';  // 上一个位置的失败原因不再适用
+        s_status.last_http = 0;
     }
-    ESP_LOGI(TAG, "operation=set_location city_bytes=%u", static_cast<unsigned>(std::strlen(city)));
+    ESP_LOGI(TAG, "operation=set_location city_bytes=%u source=%d", static_cast<unsigned>(std::strlen(city)),
+             static_cast<int>(source));
     WeatherRequestRefresh();
     return true;
+}
+
+void WeatherClearLocation() {
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        s_location = {};
+        s_cache = {};
+        s_fetched_us = 0;
+        s_location_dirty = true;
+        s_status.last_error[0] = '\0';
+        s_status.last_http = 0;
+    }
+    ESP_LOGI(TAG, "operation=clear_location");
+    StartRefreshTask(nullptr);  // 只为落盘；没有位置时不会联网
+}
+
+// ---- 按城市名搜索 -------------------------------------------------------------------
+
+struct SearchRequest {
+    uint32_t id = 0;
+    std::string name;
+    std::string language;
+    WeatherSearchDone done = nullptr;
+    void* context = nullptr;
+};
+
+static std::mutex s_search_mutex;           // 保护 s_search_pending 与 s_search_running
+static SearchRequest s_search_pending;      // id == 0 表示没有待办
+static bool s_search_running = false;
+static std::atomic<uint32_t> s_search_seq{0};
+
+static void RunSearch(const SearchRequest& request, WeatherSearchResult& result) {
+    result.id = request.id;
+    if (!Board::GetInstance().IsNetworkReady()) {
+        result.status = WeatherSearchStatus::kNoNetwork;
+        result.error = "network not ready";
+        return;
+    }
+    char url[512];
+    if (!OpenMeteoBuildGeocodeUrl(request.name.c_str(), request.language.c_str(), url, sizeof(url))) {
+        result.error = "bad name";
+        return;
+    }
+    std::string body;
+    const char* error = nullptr;
+    if (!HttpGetSmall(url, kGeocodeMaxBytes, body, result.http, error)) {
+        result.error = error ? error : "failed";
+        return;
+    }
+    if (!OpenMeteoParseGeocode(body.c_str(), body.size(), result.places)) {
+        result.error = "parse failed";
+        return;
+    }
+    result.status = result.places.empty() ? WeatherSearchStatus::kNoResults : WeatherSearchStatus::kOk;
+}
+
+static void WeatherSearchTask(void*) {
+    for (;;) {
+        SearchRequest request;
+        {
+            std::lock_guard<std::mutex> lock(s_search_mutex);
+            if (s_search_pending.id == 0) {
+                s_search_running = false;
+                break;
+            }
+            request = std::move(s_search_pending);
+            s_search_pending = {};
+        }
+        WeatherSearchResult result;
+        const int64_t started = esp_timer_get_time();
+        try {
+            RunSearch(request, result);
+        } catch (const std::bad_alloc&) {
+            result.status = WeatherSearchStatus::kFailed;
+            result.error = "no memory";
+            result.places.clear();
+        }
+        ESP_LOGI(TAG, "operation=search id=%u status=%d http=%d places=%u ms=%d%s%s",
+                 static_cast<unsigned>(result.id), static_cast<int>(result.status), result.http,
+                 static_cast<unsigned>(result.places.size()),
+                 static_cast<int>((esp_timer_get_time() - started) / 1000), result.error[0] ? " error=" : "",
+                 result.error);
+        if (request.done != nullptr) {
+            request.done(result, request.context);
+        }
+    }
+    vTaskDelete(nullptr);
+}
+
+uint32_t WeatherSearchCity(const char* name, const char* language, WeatherSearchDone done, void* context) {
+    char probe[512];
+    if (name == nullptr || !OpenMeteoBuildGeocodeUrl(name, language, probe, sizeof(probe))) {
+        return 0;
+    }
+    uint32_t id = s_search_seq.fetch_add(1) + 1;
+    if (id == 0) {
+        id = s_search_seq.fetch_add(1) + 1;
+    }
+    bool start = false;
+    try {
+        std::lock_guard<std::mutex> lock(s_search_mutex);
+        s_search_pending.id = id;
+        s_search_pending.name = name;
+        s_search_pending.language = language != nullptr ? language : "";
+        s_search_pending.done = done;
+        s_search_pending.context = context;
+        start = !s_search_running;
+        s_search_running = true;
+    } catch (const std::bad_alloc&) {
+        std::lock_guard<std::mutex> lock(s_search_mutex);
+        s_search_pending = {};
+        return 0;
+    }
+    if (!start) {
+        return id;  // 正在跑：跑完当前这个再接着跑最新的
+    }
+    // 内部 RAM 栈：TLS 握手
+    if (FirmwareCreateTask(WeatherSearchTask, "weather_search", 10 * 1024, nullptr, tskIDLE_PRIORITY + 2, nullptr, 0,
+                           0) != pdPASS) {
+        std::lock_guard<std::mutex> lock(s_search_mutex);
+        s_search_pending = {};
+        s_search_running = false;
+        ESP_LOGW(TAG, "operation=search stage=create_task result=no_memory");
+        return 0;
+    }
+    return id;
 }
 
 WeatherStatus WeatherGetStatus() {

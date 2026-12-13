@@ -4,6 +4,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 #include "boards/common/bus/i2c/power_i2c.h"
 
 #ifdef __cplusplus
@@ -88,6 +89,42 @@ bool Accelerometer_StandbyOrientWakeArmed(void);
  * @return 之前布置着且已撤下返回 true
  */
 bool Accelerometer_DisarmStandbyOrientWake(void);
+
+// ---- 换方向耗时记录（应用内自动旋转与待机转向共用；待机时串口断开，唤醒后用调试命令 accel 读出） ----
+
+typedef enum {
+    AccelOrientStageDetect = 0,  // 判定出新方向（新方向第一次被读到）
+    AccelOrientStageConfirm,     // 去抖确认完成
+    AccelOrientStageRails,       // 待机：面板电源轨恢复完成（与确认并行；应用内没有这一步）
+    AccelOrientStageRender,      // 开始重建页面（应用内）/ 取位图（待机）
+    AccelOrientStagePaint,       // 上墨开始（提交刷新）
+    AccelOrientStageDone,        // 上墨完成
+    AccelOrientStageCount
+} AccelOrientStage;
+
+typedef struct {
+    uint32_t seq;      // 第几次换方向（本次开机）；0 = 还没有
+    int path;          // 0 = 应用内，1 = 待机
+    int from;          // 原方向（display_orient 取值）
+    int to;            // 新方向
+    bool active;       // 还在进行（没走到 End）
+    bool ok;           // 结束时是否成功
+    int64_t wake_us;   // 待机：这次唤醒的时刻（esp_timer）；0 = 不是从浅睡唤醒 / 应用内
+    bool wake_int;     // 待机：这次唤醒来自共享中断（方向中断或按键）；false = 定时片
+    int64_t at_us[AccelOrientStageCount];  // 各阶段时刻（esp_timer），0 = 没到这一步
+} AccelerometerOrientTrace;
+
+/** @brief 开始一条记录（覆盖上一条）。detect_us 为判定出新方向的时刻。任意任务可调。 */
+void Accelerometer_OrientTraceBegin(int path, int from, int to, int64_t wake_us, bool wake_int, int64_t detect_us);
+
+/** @brief 记下某阶段时刻（at_us = 0 表示现在）；没有进行中的记录时忽略。任意任务可调。 */
+void Accelerometer_OrientTraceMark(AccelOrientStage stage, int64_t at_us);
+
+/** @brief 结束记录并打一行各阶段耗时日志。 */
+void Accelerometer_OrientTraceEnd(bool ok);
+
+/** @brief 取最近一条记录（可能仍在进行）。 */
+void Accelerometer_OrientTraceGet(AccelerometerOrientTrace* out);
 
 #ifdef __cplusplus
 }

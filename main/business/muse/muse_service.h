@@ -123,14 +123,25 @@ bool MuseBriefPushFromJson(const char* params_json, std::string& error, MuseBrie
 int MuseStandbyBriefPref();
 void MuseSetStandbyBriefPref(bool enabled);
 
-// 简报方向（NVS 键 brief_orient）。数值与 display_orient.h 的方向一致，-1 为自动。
-inline constexpr int kMuseBriefOrientAuto = -1;       // 按重力方向（默认）
+// 简报方向取值，与 display_orient.h 的方向一致，-1 为自动（按重力方向）。
+inline constexpr int kMuseBriefOrientAuto = -1;
 inline constexpr int kMuseBriefOrientPortrait = 0;    // 竖屏
 inline constexpr int kMuseBriefOrientLandLeft = 1;    // 横屏
 inline constexpr int kMuseBriefOrientLandRight = 2;   // 横屏（反向）
 
-int MuseBriefOrientPref();
-void MuseSetBriefOrientPref(int orient);
+/**
+ * @brief 待机方向（NVS 键 brief_orient，即旧版的单一「简报方向」，升级后继承旧值）：只影响待机简报，默认自动。
+ *        内存值，任意任务可调；改动在存储任务里落盘。
+ */
+int MuseStandbyOrientPref();
+void MuseSetStandbyOrientPref(int orient);
+
+/**
+ * @brief 应用内简报方向（NVS 键 app_orient）：只影响 Muse 应用里的简报看板，默认竖屏（旧设置不迁移过来）。
+ *        界面提供竖屏 / 自动 / 横屏；取值同上。
+ */
+int MuseAppBriefOrientPref();
+void MuseSetAppBriefOrientPref(int orient);
 
 // 待机轮播（NVS 键 brief_carousel）：待机期间每隔几分钟换到桌面简报的下一页；0 = 关闭。
 inline constexpr int kMuseCarouselOptions[] = {0, 2, 5, 10, 15};

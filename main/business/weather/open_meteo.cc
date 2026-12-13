@@ -183,3 +183,102 @@ bool WeatherParseLocationLine(const std::string& line_in, WeatherLocationText& o
     out.longitude = longitude;
     return true;
 }
+
+// ---- 地理编码 -----------------------------------------------------------------------
+
+bool OpenMeteoBuildGeocodeUrl(const char* name, const char* language, char* out, size_t capacity) {
+    if (name == nullptr || out == nullptr || capacity == 0) {
+        return false;
+    }
+    std::string query = name;
+    TrimSpaces(query);
+    if (query.empty() || query.size() > kOpenMeteoQueryMaxBytes) {
+        return false;
+    }
+    std::string encoded;
+    static const char kHex[] = "0123456789ABCDEF";
+    for (const char c : query) {
+        const unsigned char byte = static_cast<unsigned char>(c);
+        if ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') ||
+            byte == '-' || byte == '_' || byte == '.' || byte == '~') {
+            encoded.push_back(c);
+        } else {
+            encoded.push_back('%');
+            encoded.push_back(kHex[byte >> 4]);
+            encoded.push_back(kHex[byte & 0x0f]);
+        }
+    }
+    const char* lang = language != nullptr && language[0] != '\0' ? language : "en";
+    const int written = std::snprintf(out, capacity,
+                                      "https://geocoding-api.open-meteo.com/v1/search?name=%s&count=%u&language=%s"
+                                      "&format=json",
+                                      encoded.c_str(), static_cast<unsigned>(kOpenMeteoGeocodeMax), lang);
+    return written > 0 && static_cast<size_t>(written) < capacity;
+}
+
+static std::string StringField(const cJSON* object, const char* key) {
+    const cJSON* value = cJSON_GetObjectItemCaseSensitive(object, key);
+    return cJSON_IsString(value) && value->valuestring != nullptr ? std::string(value->valuestring) : std::string();
+}
+
+bool OpenMeteoParseGeocode(const char* json, size_t length, std::vector<OpenMeteoPlace>& out) {
+    out.clear();
+    if (json == nullptr) {
+        return false;
+    }
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_ParseWithLength(json, length), cJSON_Delete);
+    if (!cJSON_IsObject(root.get()) || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root.get(), "error"))) {
+        return false;
+    }
+    // 没有匹配时服务端不带 results 字段
+    const cJSON* results = cJSON_GetObjectItemCaseSensitive(root.get(), "results");
+    if (results == nullptr) {
+        return true;
+    }
+    if (!cJSON_IsArray(results)) {
+        return false;
+    }
+    const cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, results) {
+        if (out.size() >= kOpenMeteoGeocodeMax) {
+            break;
+        }
+        const cJSON* lat = cJSON_GetObjectItemCaseSensitive(item, "latitude");
+        const cJSON* lon = cJSON_GetObjectItemCaseSensitive(item, "longitude");
+        OpenMeteoPlace place;
+        place.name = StringField(item, "name");
+        if (!cJSON_IsObject(item) || !cJSON_IsNumber(lat) || !cJSON_IsNumber(lon) ||
+            WeatherCityName(place.name).empty() ||
+            !WeatherLocationValid("x", lat->valuedouble, lon->valuedouble)) {
+            continue;
+        }
+        place.admin1 = StringField(item, "admin1");
+        place.admin2 = StringField(item, "admin2");
+        place.country = StringField(item, "country");
+        place.latitude = lat->valuedouble;
+        place.longitude = lon->valuedouble;
+        out.push_back(std::move(place));
+    }
+    return true;
+}
+
+std::string WeatherCityName(const std::string& name) {
+    std::string clean;
+    for (const char c : name) {
+        const unsigned char byte = static_cast<unsigned char>(c);
+        if (byte < 0x20 || c == '"' || c == '\\') {
+            continue;
+        }
+        clean.push_back(c);
+    }
+    TrimSpaces(clean);
+    size_t chars = 0;
+    for (size_t i = 0; i < clean.size(); ++i) {
+        if ((static_cast<unsigned char>(clean[i]) & 0xc0) != 0x80 && ++chars > 24) {
+            clean.resize(i);
+            TrimSpaces(clean);
+            break;
+        }
+    }
+    return clean;
+}

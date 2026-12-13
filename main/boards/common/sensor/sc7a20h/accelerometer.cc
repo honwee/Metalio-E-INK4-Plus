@@ -26,9 +26,10 @@ static std::atomic<bool> s_standby_orient{false};      // 待机方向检测开�
 static std::atomic<bool> s_standby_wake_armed{false};  // 6D 方向变化中断布置着
 static std::atomic<bool> s_standby_wake_blocked{false};  // 本次待机已撤下中断，不再布置
 
-// 竖屏正向（设备正着竖拿）时 X 轴读数的符号。板上安装方向没有在真机上标定过，先填 0：
-// X 轴两个方向都算竖屏（与阅读页一致），不做倒置竖屏。用调试命令 accel 在正着竖拿时读 x 的符号后填 +1 或 -1。
-static constexpr int kPortraitUpSignX = 0;
+// 竖屏正向（设备正着竖拿）时 X 轴读数的符号。真机标定（2026-12-13，正着竖拿、屏幕朝人、略后仰）：
+// x≈+948 y≈-16 z≈-326 mg → +1。只影响 portrait_down=true 的调用（待机转向区分倒置竖屏，按 180° 旋转位图）；
+// 阅读页与 Muse 应用内仍是 X 轴两个方向都算竖屏。后仰时 |x| 仍远大于 550mg 阈值，符号判定稳定。
+static constexpr int kPortraitUpSignX = +1;
 
 static bool Tracking() {
     return s_reading_tracking.load() || s_app_tracking.load();
@@ -287,4 +288,83 @@ bool Accelerometer_DisarmStandbyOrientWake(void) {
     const bool ok = Sc7a20h::GetInstance().DisarmOrientInt();
     ESP_LOGW(TAG, "standby orient wake disarmed ok=%d", ok ? 1 : 0);
     return ok;
+}
+
+// ---- 换方向耗时记录 -------------------------------------------------------------------
+
+static portMUX_TYPE s_trace_lock = portMUX_INITIALIZER_UNLOCKED;
+static AccelerometerOrientTrace s_trace = {};
+static uint32_t s_trace_seq = 0;
+
+static const char* const kStageNames[AccelOrientStageCount] = {"detect", "confirm", "rails", "render", "paint", "done"};
+
+void Accelerometer_OrientTraceBegin(int path, int from, int to, int64_t wake_us, bool wake_int, int64_t detect_us) {
+    portENTER_CRITICAL(&s_trace_lock);
+    s_trace = {};
+    s_trace.seq = ++s_trace_seq;
+    s_trace.path = path;
+    s_trace.from = from;
+    s_trace.to = to;
+    s_trace.active = true;
+    s_trace.wake_us = wake_us;
+    s_trace.wake_int = wake_int;
+    s_trace.at_us[AccelOrientStageDetect] = detect_us != 0 ? detect_us : esp_timer_get_time();
+    portEXIT_CRITICAL(&s_trace_lock);
+}
+
+void Accelerometer_OrientTraceMark(AccelOrientStage stage, int64_t at_us) {
+    if (static_cast<int>(stage) < 0 || static_cast<int>(stage) >= AccelOrientStageCount) {
+        return;
+    }
+    const int64_t now = at_us != 0 ? at_us : esp_timer_get_time();
+    bool marked = false;
+    int64_t detect = 0;
+    uint32_t seq = 0;
+    portENTER_CRITICAL(&s_trace_lock);
+    if (s_trace.active && s_trace.at_us[stage] == 0) {
+        s_trace.at_us[stage] = now;
+        marked = true;
+        detect = s_trace.at_us[AccelOrientStageDetect];
+        seq = s_trace.seq;
+    }
+    portEXIT_CRITICAL(&s_trace_lock);
+    if (marked) {
+        ESP_LOGI(TAG, "orient_trace seq=%u stage=%s t_ms=%d", static_cast<unsigned>(seq), kStageNames[stage],
+                 static_cast<int>((now - detect) / 1000));
+    }
+}
+
+void Accelerometer_OrientTraceEnd(bool ok) {
+    AccelerometerOrientTrace trace;
+    portENTER_CRITICAL(&s_trace_lock);
+    if (!s_trace.active) {
+        portEXIT_CRITICAL(&s_trace_lock);
+        return;
+    }
+    s_trace.active = false;
+    s_trace.ok = ok;
+    trace = s_trace;
+    portEXIT_CRITICAL(&s_trace_lock);
+    // 各阶段相对「判定出新方向」的毫秒数；-1 = 没到这一步。wake 为唤醒到判定的间隔（待机）
+    int ms[AccelOrientStageCount];
+    const int64_t base = trace.at_us[AccelOrientStageDetect];
+    for (int i = 0; i < AccelOrientStageCount; ++i) {
+        ms[i] = trace.at_us[i] != 0 ? static_cast<int>((trace.at_us[i] - base) / 1000) : -1;
+    }
+    ESP_LOGI(TAG,
+             "orient_trace seq=%u path=%s %d->%d ok=%d wake_to_detect_ms=%d confirm=%d rails=%d render=%d paint=%d "
+             "done=%d",
+             static_cast<unsigned>(trace.seq), trace.path == 1 ? "standby" : "app", trace.from, trace.to, ok ? 1 : 0,
+             trace.wake_us != 0 ? static_cast<int>((base - trace.wake_us) / 1000) : -1, ms[AccelOrientStageConfirm],
+             ms[AccelOrientStageRails], ms[AccelOrientStageRender], ms[AccelOrientStagePaint],
+             ms[AccelOrientStageDone]);
+}
+
+void Accelerometer_OrientTraceGet(AccelerometerOrientTrace* out) {
+    if (out == nullptr) {
+        return;
+    }
+    portENTER_CRITICAL(&s_trace_lock);
+    *out = s_trace;
+    portEXIT_CRITICAL(&s_trace_lock);
 }

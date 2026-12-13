@@ -29,6 +29,8 @@ static uint32_t s_page_keys = 0;       // 本次待机接管翻页的键（位�
 static uint32_t s_page_keys_armed = 0;  // 上一片浅睡实际设成唤醒输入的翻页键（只有它们的唤醒锁存可信）
 static int s_page_delta = 0;           // 已按下、还没上墨的翻页数（只在待机任务读写）
 static bool s_gpio_wake_unclaimed = false;  // 这次共享 INT 唤醒没有找到按键（可能是加速度计方向中断）
+static int64_t s_last_wake_us = 0;          // 最近一次从浅睡醒来的时刻（换方向耗时记录用）
+static bool s_last_wake_int = false;        // 那次是共享 INT 唤醒（否则是定时片）
 
 static constexpr uint32_t PageKeyBit(BindingKey key) {
     return 1u << static_cast<unsigned>(key);
@@ -256,8 +258,14 @@ static uint64_t CapSliceForCarousel(uint64_t slice) {
 }
 
 // ---- 待机简报：按重力转向 -------------------------------------------------------------
-static constexpr uint32_t kOrientSampleMs = 200;             // 确认期间的采样间隔
-static constexpr int64_t kOrientStableUs = 1200000;          // 新方向连续稳定这么久才转（与 Muse 页面的去抖同思路）
+// 时间线（停稳 → 开始上墨）：6D 中断要新方向连续 3 个样本（10Hz，约 0.3 秒）才拉 INT → 浅睡醒来（几毫秒）→
+// 醒着按 kOrientSampleMs 连续读、新方向稳定 kOrientStableUs（期间并行恢复面板电源轨，约 80ms 稳定时间）→
+// 排到 LVGL 线程解压位图（同族反向再整体旋转 180°）→ 提交一次全刷。合计约 0.3 + 0.4 + 0.05 ≈ 0.75 秒；
+// 之后的全刷（GC16）本身还要 1 秒多的物理时间，省不掉。
+static constexpr uint32_t kOrientSampleMs = 100;             // 确认期间的采样间隔（传感器 10Hz，再快读到的是同一个样本）
+static constexpr int64_t kOrientStableUs = 400000;           // 醒来后新方向连续稳定这么久才转（6D 中断已先过滤 0.3 秒）
+static constexpr int64_t kOrientSettleMaxUs = 3000000;       // 醒着等方向稳定的上限：手还在转时不回去睡（否则要等下一次中断）
+static constexpr int64_t kOrientAmbiguousMaxUs = 1200000;    // 一直读到「不明确」（平放、斜放）这么久就回去睡
 static constexpr uint64_t kOrientPollSliceUs = 10ULL * 1000 * 1000;  // 方向中断不可用时的定时读间隔
 static constexpr int kOrientSpuriousMax = 30;                // 一次待机里「共享 INT 唤醒、没按键、方向也没变」的上限
 static constexpr int kOrientMaxPerHour = 60;                 // 每小时最多转向次数（防揣在包里反复刷屏耗电）
@@ -378,6 +386,8 @@ static bool RunLightSleepSlice() {
     }
 
     const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    s_last_wake_us = esp_timer_get_time();
+    s_last_wake_int = IsKeyWakeCause(cause);
     if (IsKeyWakeCause(cause)) {
         ESP_LOGI(TAG, "key wake cause=%d", static_cast<int>(cause));
         s_gpio_wake_unclaimed = true;  // 下面认出按键（含翻页键）时清掉
@@ -484,15 +494,67 @@ static bool RunMusePageKeyIfPending() {
 }
 
 // 按重力转向：方向变了且连续稳定 kOrientStableUs 才换（期间照常轮询按键），换的是当前页。
-// 不明确（平放、斜着）或读不到时什么都不做；任何失败都维持原画面。不记作用户活动。
+// 醒着连续读完成确认，不靠下一片浅睡：读数还在变（手还在转）就重新计时，最多等 kOrientSettleMaxUs。
+// 不明确（平放、斜着接近 45°）或读不到时不换；任何失败都维持原画面。不记作用户活动。
+// 防抖：方向判定沿用 Accelerometer_ClassifyOrientation 的死区（主轴 ≥550mg 且比另一轴大 150mg 才算明确，
+// 约 51° 才进入新方向、回到 39° 以内才回原方向，中间算「不明确」不换），加上 6D 的 0.3 秒持续与这里的 0.4 秒稳定。
 static bool RunMuseOrientIfChanged() {
     const bool gpio_unclaimed = s_gpio_wake_unclaimed;
     s_gpio_wake_unclaimed = false;
     if (!OrientActive()) {
         return false;
     }
-    const int orient = ReadStandbyOrient();
-    if (orient < 0 || orient == StandbyPresentation::MuseShownOrient()) {
+    const int shown = StandbyPresentation::MuseShownOrient();
+    int candidate = ReadStandbyOrient();
+    const bool changed = candidate >= 0 && candidate != shown;
+    // 定时片醒来、方向也没变：直接回去睡。被共享 INT 叫醒（多半是方向中断）时读数可能还在过渡（不明确），醒着看一会儿
+    if (!changed && !gpio_unclaimed) {
+        return false;
+    }
+    const int64_t now0 = esp_timer_get_time();
+    if (now0 - s_orient_window_us >= 3600LL * 1000000) {
+        s_orient_window_us = now0;
+        s_orient_count = 0;
+    }
+    if (s_orient_count >= kOrientMaxPerHour) {
+        return false;
+    }
+    int64_t since = now0;  // candidate 第一次被读到的时刻
+    bool rails_ready = false;
+    int64_t rails_us = 0;
+    bool confirmed = false;
+    for (;;) {
+        const int64_t now = esp_timer_get_time();
+        if (candidate >= 0 && candidate != shown && !rails_ready) {
+            // 与确认并行恢复面板电源轨：确认失败时下一片浅睡照常停放
+            bool wake = false;
+            if (RestoreRailsForPaint(&wake) != ESP_OK) {
+                if (wake) {
+                    return true;
+                }
+                ESP_LOGW(TAG, "standby orient: rail restore failed, keep current");
+                return PollStandbyPhysicalKeys();
+            }
+            rails_ready = true;
+            rails_us = esp_timer_get_time();
+        }
+        if (candidate >= 0 && esp_timer_get_time() - since >= kOrientStableUs) {
+            confirmed = candidate != shown;
+            break;  // 稳定在新方向（换），或稳定回原方向（不换）
+        }
+        if (now - now0 >= kOrientSettleMaxUs || (candidate < 0 && now - since >= kOrientAmbiguousMaxUs)) {
+            break;  // 一直不稳定，或一直不明确（平放、斜放）：这次不换
+        }
+        if (DelayMsWithStandbyKeyPoll(kOrientSampleMs)) {
+            return true;
+        }
+        const int reading = ReadStandbyOrient();
+        if (reading != candidate) {
+            candidate = reading;
+            since = esp_timer_get_time();
+        }
+    }
+    if (!confirmed) {
         // 被共享 INT 叫醒却没有按键、方向也没变：多半是方向中断在边界上抖。次数多了撤下中断，改为定时读
         if (gpio_unclaimed && Accelerometer_StandbyOrientWakeArmed() && ++s_orient_spurious > kOrientSpuriousMax) {
             Accelerometer_DisarmStandbyOrientWake();
@@ -501,38 +563,19 @@ static bool RunMuseOrientIfChanged() {
         }
         return false;
     }
-    const int64_t now = esp_timer_get_time();
-    if (now - s_orient_window_us >= 3600LL * 1000000) {
-        s_orient_window_us = now;
-        s_orient_count = 0;
-    }
-    if (s_orient_count >= kOrientMaxPerHour) {
-        return false;
-    }
-    for (int64_t start = esp_timer_get_time(); esp_timer_get_time() - start < kOrientStableUs;) {
-        if (DelayMsWithStandbyKeyPoll(kOrientSampleMs)) {
-            return true;
-        }
-        if (ReadStandbyOrient() != orient) {
-            return false;  // 还在转或抖：这次不换，下次唤醒再看
-        }
-    }
-    bool wake = false;
-    if (RestoreRailsForPaint(&wake) != ESP_OK) {
-        if (wake) {
-            return true;
-        }
-        ESP_LOGW(TAG, "standby orient: rail restore failed, keep current");
-        return PollStandbyPhysicalKeys();
-    }
+    const int64_t confirm_us = esp_timer_get_time();
+    Accelerometer_OrientTraceBegin(1, shown, candidate, s_last_wake_us, s_last_wake_int, since);
+    Accelerometer_OrientTraceMark(AccelOrientStageRails, rails_us);
+    Accelerometer_OrientTraceMark(AccelOrientStageConfirm, confirm_us);
     if (PollStandbyPhysicalKeys()) {
+        Accelerometer_OrientTraceEnd(false);
         return true;
     }
     ++s_orient_count;
-    const int from = StandbyPresentation::MuseShownOrient();
     const int64_t started = esp_timer_get_time();
-    const bool ok = StandbyPresentation::MusePresent(0, orient, false);
-    ESP_LOGI(TAG, "LP phase orient %d->%d ok=%d ms=%d", from, orient, ok,
+    const bool ok = StandbyPresentation::MusePresent(0, candidate, false);
+    Accelerometer_OrientTraceEnd(ok);
+    ESP_LOGI(TAG, "LP phase orient %d->%d ok=%d ms=%d", shown, candidate, ok,
              static_cast<int>((esp_timer_get_time() - started) / 1000));
     return PollStandbyPhysicalKeys();
 }

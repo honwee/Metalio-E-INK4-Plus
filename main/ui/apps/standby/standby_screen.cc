@@ -66,7 +66,7 @@ static void EnsureStandbyPortrait() {
     }
 }
 
-// 简报样式：全屏，方向跟随「简报方向」设置；记下原方向，退出待机时还原给底层页面
+// 简报样式：全屏，方向跟随「待机方向」设置；记下原方向，退出待机时还原给底层页面
 static void EnterMuseBriefOrient() {
     s_restore_orient = DisplayUiGetOrient();
     DisplayUiSetFullScreen(true);

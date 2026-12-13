@@ -357,7 +357,8 @@ static void HandleMuseBrief(const cJSON* root) try {
     ReplyStatus("muse_brief", false, "no_memory");
 }
 
-// {"cmd":"muse_pref","standby_brief":0|1,"orient":-1..2}：查看或修改「待机显示简报」「简报方向」。
+// {"cmd":"muse_pref","standby_brief":0|1,"orient":-1..2,"app_orient":-1..2,"carousel":N}：查看或修改
+// 「待机显示简报」「待机方向」（orient，沿用旧字段名）「应用内简报方向」（app_orient）「待机轮播」。
 // 只改内存并把落盘交给存储任务（这里是 PSRAM 栈，不能碰 NVS）。
 static void HandleMusePref(const cJSON* root) {
     const cJSON* standby = cJSON_GetObjectItemCaseSensitive(root, "standby_brief");
@@ -370,15 +371,16 @@ static void HandleMusePref(const cJSON* root) {
         MuseSetStandbyBriefPref(standby->valueint != 0);
     }
     if (cJSON_IsNumber(orient)) {
-        MuseSetBriefOrientPref(orient->valueint);
-        if (orient->valueint >= 0) {
-            MuseSetBriefLastOrient(orient->valueint);
-        }
+        MuseSetStandbyOrientPref(orient->valueint);
+    }
+    const cJSON* app_orient = cJSON_GetObjectItemCaseSensitive(root, "app_orient");
+    if (cJSON_IsNumber(app_orient)) {
+        MuseSetAppBriefOrientPref(app_orient->valueint);
     }
     snprintf(s_json, sizeof(s_json),
-             "{\"cmd\":\"muse_pref\",\"ok\":true,\"standby_brief\":%d,\"orient\":%d,\"last_orient\":%d,"
-             "\"keep_online\":%s,\"carousel\":%d}",
-             MuseStandbyBriefPref(), MuseBriefOrientPref(), MuseBriefLastOrient(),
+             "{\"cmd\":\"muse_pref\",\"ok\":true,\"standby_brief\":%d,\"orient\":%d,\"app_orient\":%d,"
+             "\"last_orient\":%d,\"keep_online\":%s,\"carousel\":%d}",
+             MuseStandbyBriefPref(), MuseStandbyOrientPref(), MuseAppBriefOrientPref(), MuseBriefLastOrient(),
              MuseKeepOnlineEnabled() ? "true" : "false", MuseCarouselMinutes());
     Reply(s_json);
 }
@@ -493,12 +495,30 @@ static void HandleAccel() {
     const AccelerometerOrientation orient = ok ? Accelerometer_ClassifyOrientation(x, y, true)
                                                : AccelerometerOrientationUnknown;
     const char* name = orient >= 0 && orient <= 3 ? kNames[orient] : "unknown";
+    // 上一次换方向各阶段耗时（相对「判定出新方向」的毫秒数，-1 = 没到这一步）；待机里的那次唤醒后也能读
+    AccelerometerOrientTrace trace{};
+    Accelerometer_OrientTraceGet(&trace);
+    int ms[AccelOrientStageCount];
+    const int64_t base = trace.at_us[AccelOrientStageDetect];
+    for (int i = 0; i < AccelOrientStageCount; ++i) {
+        ms[i] = trace.seq != 0 && trace.at_us[i] != 0 ? static_cast<int>((trace.at_us[i] - base) / 1000) : -1;
+    }
+    const int64_t now = esp_timer_get_time();
     snprintf(s_json, sizeof(s_json),
              "{\"cmd\":\"accel\",\"ok\":%s,\"x\":%d,\"y\":%d,\"z\":%d,\"orient\":\"%s\",\"orient_code\":%d,"
-             "\"portrait_up_sign_x\":%d,\"standby_orient\":%s,\"standby_wake_int\":%s}",
+             "\"portrait_up_sign_x\":%d,\"standby_orient\":%s,\"standby_wake_int\":%s,"
+             "\"last_turn\":{\"seq\":%u,\"path\":\"%s\",\"from\":%d,\"to\":%d,\"active\":%s,\"ok\":%s,"
+             "\"ago_s\":%d,\"wake_int\":%s,\"wake_to_detect_ms\":%d,\"confirm_ms\":%d,\"rails_ms\":%d,"
+             "\"render_ms\":%d,\"paint_start_ms\":%d,\"paint_done_ms\":%d}}",
              ok ? "true" : "false", x, y, z, name, static_cast<int>(orient), Accelerometer_PortraitUpSignX(),
              Accelerometer_StandbyOrientActive() ? "true" : "false",
-             Accelerometer_StandbyOrientWakeArmed() ? "true" : "false");
+             Accelerometer_StandbyOrientWakeArmed() ? "true" : "false", static_cast<unsigned>(trace.seq),
+             trace.seq == 0 ? "" : trace.path == 1 ? "standby" : "app", trace.from, trace.to,
+             trace.active ? "true" : "false", trace.ok ? "true" : "false",
+             trace.seq != 0 ? static_cast<int>((now - base) / 1000000) : -1, trace.wake_int ? "true" : "false",
+             trace.wake_us != 0 ? static_cast<int>((base - trace.wake_us) / 1000) : -1, ms[AccelOrientStageConfirm],
+             ms[AccelOrientStageRails], ms[AccelOrientStageRender], ms[AccelOrientStagePaint],
+             ms[AccelOrientStageDone]);
     Reply(s_json);
 }
 
@@ -518,13 +538,13 @@ static void ReplyWeather(const char* cmd, bool ok, const char* detail) {
              "{\"cmd\":\"%s\",\"ok\":%s,\"detail\":\"%s\",\"location\":%s,\"city\":\"%s\",\"lat\":%.4f,"
              "\"lon\":%.4f,\"busy\":%s,\"attempts\":%u,\"successes\":%u,\"last_http\":%d,\"last_error\":\"%s\","
              "\"last_attempt\":%lld,\"valid\":%s,\"temp\":%d,\"code\":\"%s\",\"text\":\"%s\",\"humidity\":%d,"
-             "\"tmin\":%d,\"tmax\":%d,\"fetched_at\":%lld,\"lunar\":\"%s\"}",
+             "\"tmin\":%d,\"tmax\":%d,\"fetched_at\":%lld,\"lunar\":\"%s\",\"source\":%d}",
              cmd, ok ? "true" : "false", detail, status.location.valid ? "true" : "false", city,
              status.location.latitude, status.location.longitude, status.busy ? "true" : "false",
              static_cast<unsigned>(status.attempts), static_cast<unsigned>(status.successes), status.last_http,
              status.last_error, static_cast<long long>(status.last_attempt), snap.valid ? "true" : "false", snap.temp,
              snap.icon_code, snap.text, snap.humidity, snap.temp_min, snap.temp_max,
-             static_cast<long long>(snap.fetched_at), snap.lunar);
+             static_cast<long long>(snap.fetched_at), snap.lunar, static_cast<int>(status.location.source));
     Reply(s_json);
 }
 
@@ -534,8 +554,82 @@ static void HandleWeatherSet(const cJSON* root) {
     const cJSON* lat = cJSON_GetObjectItemCaseSensitive(root, "lat");
     const cJSON* lon = cJSON_GetObjectItemCaseSensitive(root, "lon");
     const bool ok = cJSON_IsString(city) && cJSON_IsNumber(lat) && cJSON_IsNumber(lon) &&
-                    WeatherSetLocation(city->valuestring, lat->valuedouble, lon->valuedouble);
+                    WeatherSetLocation(city->valuestring, lat->valuedouble, lon->valuedouble, WeatherSource::kDebug);
     ReplyWeather("weather_set", ok, ok ? "queued" : "bad_args");
+}
+
+// {"cmd":"weather_search","name":"成都","lang":"zh"}：与设置页同一条地理编码路径，等结果（最多 25 秒）。
+// 先回一行 weather_search（状态与条数），每个候选一行 weather_search_item，最后 weather_search_end。
+static std::atomic<uint32_t> s_search_done{0};
+static WeatherSearchResult s_search_result;  // 搜索任务写，s_search_done 发布
+
+static void HandleWeatherSearch(const cJSON* root) {
+    const cJSON* name = cJSON_GetObjectItemCaseSensitive(root, "name");
+    const cJSON* lang = cJSON_GetObjectItemCaseSensitive(root, "lang");
+    const uint32_t id =
+        cJSON_IsString(name)
+            ? WeatherSearchCity(name->valuestring, cJSON_IsString(lang) ? lang->valuestring : "zh",
+                                [](const WeatherSearchResult& result, void*) {
+                                    try {
+                                        s_search_result = result;
+                                    } catch (const std::bad_alloc&) {
+                                        s_search_result = {};
+                                        s_search_result.id = result.id;
+                                        s_search_result.error = "no memory";
+                                    }
+                                    s_search_done.store(result.id);
+                                },
+                                nullptr)
+            : 0;
+    if (id == 0) {
+        ReplyStatus("weather_search", false, "bad_name_or_task_unavailable");
+        Reply("{\"cmd\":\"weather_search_end\",\"ok\":false}");
+        return;
+    }
+    const int64_t started = esp_timer_get_time();
+    const int64_t until = started + 25000000;
+    while (s_search_done.load() != id && esp_timer_get_time() < until) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    if (s_search_done.load() != id) {
+        ReplyStatus("weather_search", false, "timeout");
+        Reply("{\"cmd\":\"weather_search_end\",\"ok\":false}");
+        return;
+    }
+    static const char* const kStatus[] = {"ok", "no_results", "no_network", "failed"};
+    const WeatherSearchResult& result = s_search_result;
+    const int status = static_cast<int>(result.status);
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"weather_search\",\"ok\":%s,\"status\":\"%s\",\"http\":%d,\"error\":\"%s\",\"count\":%u,"
+             "\"ms\":%u}",
+             result.status == WeatherSearchStatus::kOk || result.status == WeatherSearchStatus::kNoResults ? "true"
+                                                                                                         : "false",
+             status >= 0 && status < 4 ? kStatus[status] : "?", result.http, result.error,
+             static_cast<unsigned>(result.places.size()),
+             static_cast<unsigned>((esp_timer_get_time() - started) / 1000));
+    Reply(s_json);
+    for (size_t i = 0; i < result.places.size(); ++i) {
+        const OpenMeteoPlace& place = result.places[i];
+        cJSON* item = cJSON_CreateObject();
+        char* printed = nullptr;
+        if (item && cJSON_AddStringToObject(item, "cmd", "weather_search_item") &&
+            cJSON_AddNumberToObject(item, "i", static_cast<double>(i)) &&
+            cJSON_AddStringToObject(item, "name", place.name.c_str()) &&
+            cJSON_AddStringToObject(item, "city", WeatherCityName(place.name).c_str()) &&
+            cJSON_AddStringToObject(item, "admin1", place.admin1.c_str()) &&
+            cJSON_AddStringToObject(item, "admin2", place.admin2.c_str()) &&
+            cJSON_AddStringToObject(item, "country", place.country.c_str()) &&
+            cJSON_AddNumberToObject(item, "lat", place.latitude) &&
+            cJSON_AddNumberToObject(item, "lon", place.longitude)) {
+            printed = cJSON_PrintUnformatted(item);
+        }
+        Reply(printed ? printed : "{\"cmd\":\"weather_search_item\",\"ok\":false,\"detail\":\"no_memory\"}");
+        if (printed) {
+            cJSON_free(printed);
+        }
+        cJSON_Delete(item);
+    }
+    Reply("{\"cmd\":\"weather_search_end\",\"ok\":true}");
 }
 
 static void HandleMusePair(const cJSON* root) {
@@ -905,6 +999,8 @@ static bool HandleLine(const char* line) {
     } else if (!strcmp(name, "weather_refresh")) {
         const bool ok = WeatherRequestRefresh();
         ReplyWeather("weather_refresh", ok, ok ? "queued" : "task_unavailable");
+    } else if (!strcmp(name, "weather_search")) {
+        HandleWeatherSearch(root);
     } else if (!strcmp(name, "weather_status")) {
         ReplyWeather("weather_status", true, "");
     } else if (!strcmp(name, "muse_say")) {

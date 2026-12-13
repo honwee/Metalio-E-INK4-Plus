@@ -94,7 +94,8 @@ struct MuseUi {
     lv_obj_t* about_vm = nullptr;      // 设置视图「当前 Muse」行右侧的标签
     lv_obj_t* keep_online = nullptr;   // 设置视图「保持在线」开关
     lv_obj_t* standby_brief = nullptr; // 设置视图「待机显示简报」开关
-    lv_obj_t* orient_value = nullptr;  // 设置视图「简报方向」行右侧的标签
+    lv_obj_t* orient_value = nullptr;  // 设置视图「应用内简报方向」行右侧的标签
+    lv_obj_t* standby_orient_value = nullptr;  // 设置视图「待机方向」行右侧的标签
     lv_obj_t* carousel_value = nullptr;  // 设置视图「待机轮播」行右侧的标签
     lv_coord_t status_bar_h = 0;
     lv_coord_t content_top = 0;        // 有标题行时内容区的起点
@@ -135,7 +136,8 @@ static const char* s_empty_text = nullptr;  // 空收件箱视图当前显示的
 static std::optional<PowerNeedHold> s_network_hold;
 static std::optional<PowerNeedHold> s_awake_hold;
 static bool s_power_paused = false;         // 系统正在待机（PauseApplications 到 ResumeApplications 之间）
-static std::string s_about_orient;          // 设置视图「简报方向」当前显示的文字
+static std::string s_about_orient;          // 设置视图「应用内简报方向」当前显示的文字
+static std::string s_about_standby_orient;  // 设置视图「待机方向」当前显示的文字
 static std::string s_about_carousel;        // 设置视图「待机轮播」当前显示的文字
 
 // 方向切换要重建页面：重建前把视图状态存在这里，Create() 里取回
@@ -153,14 +155,19 @@ struct MuseRestore {
 static MuseRestore s_restore;
 static int s_built_orient = kDisplayUiPortrait;  // 当前页面是按哪个方向搭的
 
-// 自动方向（做法与阅读器一致）：看板在前台时每 200ms 看一次重力方向，候选方向连续稳定 800ms 才切，
+// 自动方向（做法与阅读器一致）：看板在前台时定时看重力方向，候选方向连续稳定才切，
 // 免得墨水屏来回整屏重刷。离开看板、进待机、离开页面时停止采样。
+// 换方向走整页重建：导航里只请求一次全刷（GC16，RequestFullOnNextCommit），不叠加推白。
 static constexpr int kUnknownOrient = -2;
-static constexpr uint32_t kOrientTickMs = 200;
-static constexpr int64_t kOrientStableUs = 800000;
+// 自动旋转：传感器按快速档 50ms 采样，这里每 kOrientTickMs 看一次，新方向连续 kOrientStableUs 才转。
+// 防抖靠 Accelerometer_ClassifyOrientation 的死区（约 51° 才进入新方向、回到 39° 以内才回原方向，
+// 中间与平放都算「不明确」，会让候选重新计时），斜放、手持轻晃不会来回翻。
+static constexpr uint32_t kOrientTickMs = 100;
+static constexpr int64_t kOrientStableUs = 400000;
 static lv_timer_t* s_orient_timer = nullptr;
 static int s_auto_orient = kDisplayUiPortrait;  // 自动模式最近确认的方向
 static int s_orient_candidate = kUnknownOrient;
+static bool s_orient_trace_pending = false;  // 自动旋转触发了重建，等新页面上墨完成后结束耗时记录
 static int64_t s_orient_candidate_since_us = 0;
 
 static void ShowView(MuseView view);
@@ -339,7 +346,7 @@ static lv_obj_t* CreateColumn(bool paged) {
 
 // 看板应该用的方向：设置为自动时取最近确认的重力方向
 static int BriefOrient() {
-    const int pref = MuseBriefOrientPref();
+    const int pref = MuseAppBriefOrientPref();
     const int orient = pref == kMuseBriefOrientAuto ? s_auto_orient : pref;
     return orient == kDisplayUiLandLeft || orient == kDisplayUiLandRight ? orient : kDisplayUiPortrait;
 }
@@ -362,11 +369,11 @@ static void ReloadPage();
 static void OnOrientTick(lv_timer_t*) {
     if (s_ui.screen == nullptr || lv_screen_active() != s_ui.screen || s_power_paused ||
         StandbyPresentation::IsActive() || s_view != MuseView::Reader || s_shown_kind != ReaderKind::Brief ||
-        MuseBriefOrientPref() != kMuseBriefOrientAuto) {
+        MuseAppBriefOrientPref() != kMuseBriefOrientAuto) {
         StopAutoOrient();
         return;
     }
-    Accelerometer_SetReadingTracking(true, false);
+    Accelerometer_SetReadingTracking(true, true);
     int x = 0;
     int y = 0;
     if (!Accelerometer_GetReadingGravity(&x, &y, nullptr)) {
@@ -401,6 +408,9 @@ static void OnOrientTick(lv_timer_t*) {
         return;
     }
     ESP_LOGI(kTag, "operation=auto_orient from=%d to=%d", DisplayUiGetOrient(), orient);
+    Accelerometer_OrientTraceBegin(0, DisplayUiGetOrient(), orient, 0, false, s_orient_candidate_since_us);
+    Accelerometer_OrientTraceMark(AccelOrientStageConfirm, now);
+    s_orient_trace_pending = true;
     s_auto_orient = orient;
     MuseSetBriefLastOrient(orient);
     ReloadPage();
@@ -409,7 +419,7 @@ static void OnOrientTick(lv_timer_t*) {
 // 看板在前台且设置为自动时采样，其余情况停掉
 static void SyncAutoOrient() {
     const bool wanted = s_ui.screen != nullptr && !s_power_paused && s_view == MuseView::Reader &&
-                        s_shown_kind == ReaderKind::Brief && MuseBriefOrientPref() == kMuseBriefOrientAuto &&
+                        s_shown_kind == ReaderKind::Brief && MuseAppBriefOrientPref() == kMuseBriefOrientAuto &&
                         Accelerometer_Ok();
     if (!wanted) {
         StopAutoOrient();
@@ -1068,19 +1078,31 @@ static const char* OrientText(int pref) {
     }
 }
 
-// 点一下换一档：自动 → 竖屏 → 横屏 → 横屏（反向）→ 自动。回到看板时按新设置切方向。
-static void OnOrientClicked(lv_event_t*) {
-    const int current = MuseBriefOrientPref();
-    const int next = current >= kMuseBriefOrientLandRight ? kMuseBriefOrientAuto : current + 1;
-    MuseSetBriefOrientPref(next);
+// 「应用内简报方向」点一下换一档：竖屏 → 自动 → 横屏 → 竖屏。回到看板时按新设置切方向。
+static void OnAppOrientClicked(lv_event_t*) {
+    const int current = MuseAppBriefOrientPref();
+    const int next = current == kMuseBriefOrientPortrait ? kMuseBriefOrientAuto
+                     : current == kMuseBriefOrientAuto   ? kMuseBriefOrientLandLeft
+                                                         : kMuseBriefOrientPortrait;
+    MuseSetAppBriefOrientPref(next);
     if (next != kMuseBriefOrientAuto) {
-        // 手动选的方向也记作「最近的方向」：之后改回自动时先沿用它，等重力判定确认再换
-        MuseSetBriefLastOrient(next);
+        // 之后改回自动时先沿用手动选的方向，等重力判定确认再换（只在本页内存里，不影响待机）
         s_auto_orient = next;
     }
     if (s_ui.orient_value != nullptr) {
         s_about_orient = OrientText(next);
         lv_label_set_text(s_ui.orient_value, s_about_orient.c_str());
+    }
+}
+
+// 「待机方向」点一下换一档：自动 → 竖屏 → 横屏 → 横屏（反向）→ 自动。下次进待机时生效。
+static void OnStandbyOrientClicked(lv_event_t*) {
+    const int current = MuseStandbyOrientPref();
+    const int next = current >= kMuseBriefOrientLandRight ? kMuseBriefOrientAuto : current + 1;
+    MuseSetStandbyOrientPref(next);
+    if (s_ui.standby_orient_value != nullptr) {
+        s_about_standby_orient = OrientText(next);
+        lv_label_set_text(s_ui.standby_orient_value, s_about_standby_orient.c_str());
     }
 }
 
@@ -1138,20 +1160,29 @@ static void BuildAbout() {
         SettingsCreateListRow(actions, LangString_MUSE_ABOUT_UNPAIR, "", OnUnpairClicked);
     }
 
+    // 应用内简报看板的方向（与待机方向分开设）
+    lv_obj_t* board = SettingsCreateSection(column);
+    s_about_orient = OrientText(MuseAppBriefOrientPref());
+    lv_obj_t* orient_row = SettingsCreateListRow(SettingsCreateListGroup(board), LangString_MUSE_BRIEF_ORIENT,
+                                                 s_about_orient.c_str(), OnAppOrientClicked, 0, false);
+    s_ui.orient_value = lv_obj_get_child(orient_row, 1);
+    SettingsCreateSectionHint(board, LangString_MUSE_BRIEF_ORIENT_HINT);
+
     lv_obj_t* brief = SettingsCreateSection(column);
     lv_obj_t* brief_group = SettingsCreateListGroup(brief);
     s_ui.standby_brief = SettingsCreateToggle(brief_group, LangString_MUSE_STANDBY_BRIEF, OnStandbyBriefChanged);
     lv_obj_set_state(s_ui.standby_brief, LV_STATE_CHECKED, StandbyMuse_Enabled());
-    s_about_orient = OrientText(MuseBriefOrientPref());
-    lv_obj_t* orient_row = SettingsCreateListRow(brief_group, LangString_MUSE_BRIEF_ORIENT, s_about_orient.c_str(),
-                                                 OnOrientClicked, 0, false);
-    s_ui.orient_value = lv_obj_get_child(orient_row, 1);
+    s_about_standby_orient = OrientText(MuseStandbyOrientPref());
+    lv_obj_t* standby_orient_row = SettingsCreateListRow(brief_group, LangString_MUSE_STANDBY_ORIENT,
+                                                         s_about_standby_orient.c_str(), OnStandbyOrientClicked, 0,
+                                                         false);
+    s_ui.standby_orient_value = lv_obj_get_child(standby_orient_row, 1);
     s_about_carousel = CarouselText(MuseCarouselMinutes());
     lv_obj_t* carousel_row = SettingsCreateListRow(brief_group, LangString_MUSE_BRIEF_CAROUSEL,
                                                    s_about_carousel.c_str(), OnCarouselClicked, 0, false);
     s_ui.carousel_value = lv_obj_get_child(carousel_row, 1);
     SettingsCreateSectionHint(brief, LangString_MUSE_STANDBY_BRIEF_HINT);
-    SettingsCreateSectionHint(brief, LangString_MUSE_BRIEF_ORIENT_HINT);
+    SettingsCreateSectionHint(brief, LangString_MUSE_STANDBY_ORIENT_HINT);
     SettingsCreateSectionHint(brief, LangString_MUSE_BRIEF_CAROUSEL_HINT);
 
     lv_obj_t* power = SettingsCreateSection(column);
@@ -1219,6 +1250,7 @@ static void ShowView(MuseView view) try {
     s_ui.keep_online = nullptr;
     s_ui.standby_brief = nullptr;
     s_ui.orient_value = nullptr;
+    s_ui.standby_orient_value = nullptr;
     s_ui.carousel_value = nullptr;
     s_ui.status = s_ui.title_status;
     lv_label_set_text(s_ui.title, ViewTitle(view));
@@ -1381,9 +1413,14 @@ static void Poll() try {
                 lv_obj_has_state(s_ui.standby_brief, LV_STATE_CHECKED) != StandbyMuse_Enabled()) {
                 lv_obj_set_state(s_ui.standby_brief, LV_STATE_CHECKED, StandbyMuse_Enabled());
             }
-            if (s_ui.orient_value != nullptr && s_about_orient != OrientText(MuseBriefOrientPref())) {
-                s_about_orient = OrientText(MuseBriefOrientPref());
+            if (s_ui.orient_value != nullptr && s_about_orient != OrientText(MuseAppBriefOrientPref())) {
+                s_about_orient = OrientText(MuseAppBriefOrientPref());
                 lv_label_set_text(s_ui.orient_value, s_about_orient.c_str());
+            }
+            if (s_ui.standby_orient_value != nullptr &&
+                s_about_standby_orient != OrientText(MuseStandbyOrientPref())) {
+                s_about_standby_orient = OrientText(MuseStandbyOrientPref());
+                lv_label_set_text(s_ui.standby_orient_value, s_about_standby_orient.c_str());
             }
             if (s_ui.carousel_value != nullptr && s_about_carousel != CarouselText(MuseCarouselMinutes())) {
                 s_about_carousel = CarouselText(MuseCarouselMinutes());
@@ -1604,9 +1641,54 @@ void MuseScreen::PrepareLeave() {
     }
 }
 
+// 自动旋转的耗时记录：新页面建好后看刷新计数，记下上墨开始与完成（不碰界面对象，离页也安全）
+static void WatchOrientPaint() {
+    struct Watch {
+        uint32_t base = 0;     // 建页前已提交的刷新数
+        uint32_t target = 0;   // 新页面的那次提交
+        int64_t until_us = 0;
+    };
+    static Watch s_watch;
+    static lv_timer_t* s_timer = nullptr;
+    s_watch.base = EpdGetStats().submitted;
+    s_watch.target = 0;
+    s_watch.until_us = esp_timer_get_time() + 8000000;
+    if (s_timer != nullptr) {
+        return;
+    }
+    s_timer = lv_timer_create(
+        [](lv_timer_t* timer) {
+            const EpdRefreshStats stats = EpdGetStats();
+            bool finished = false;
+            bool ok = false;
+            if (s_watch.target == 0 && stats.submitted != s_watch.base) {
+                s_watch.target = stats.submitted;
+                Accelerometer_OrientTraceMark(AccelOrientStagePaint, 0);
+            }
+            if (s_watch.target != 0 && stats.completed - s_watch.target < 0x80000000u && !stats.busy) {
+                Accelerometer_OrientTraceMark(AccelOrientStageDone, 0);
+                finished = true;
+                ok = true;
+            } else if (esp_timer_get_time() > s_watch.until_us) {
+                finished = true;
+            }
+            if (finished) {
+                Accelerometer_OrientTraceEnd(ok);
+                lv_timer_delete(timer);
+                s_timer = nullptr;
+            }
+        },
+        10, nullptr);
+}
+
 lv_obj_t* MuseScreen::Create() {
     // 方向切换引起的重建带着原来的视图状态；从别的页面进来则从默认状态开始
     const MuseRestore restore = s_restore;
+    if (s_orient_trace_pending) {
+        s_orient_trace_pending = false;
+        Accelerometer_OrientTraceMark(AccelOrientStageRender, 0);
+        WatchOrientPaint();
+    }
     s_restore = {};
     StopAutoOrient();
     s_ui = {};

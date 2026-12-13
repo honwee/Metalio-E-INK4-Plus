@@ -410,7 +410,8 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(MUSE_BRIEF_BATTERY_FMT, "电量 %d%%", "Battery %d%%") \
     X(MUSE_STANDBY_BRIEF, "待机显示简报", "Briefing on standby") \
     X(MUSE_STANDBY_BRIEF_HINT, "开启后，进入待机时屏幕停在最新一期简报的概览上（墨水屏待机不耗电也能保持画面）；没有简报时仍显示原来的待机画面。关闭后恢复原来的待机样式。", "When on, the standby screen shows the overview of the latest briefing (e-paper keeps it without power). With no briefing yet, the usual standby screen is shown. Turn off to restore the usual standby style.") \
-    X(MUSE_BRIEF_ORIENT, "简报方向", "Briefing orientation") \
+    X(MUSE_BRIEF_ORIENT, "应用内简报方向", "Board orientation") \
+    X(MUSE_STANDBY_ORIENT, "待机方向", "Standby orientation") \
     X(MUSE_BRIEF_ORIENT_AUTO, "自动", "Auto") \
     X(MUSE_BRIEF_ORIENT_PORTRAIT, "竖屏", "Portrait") \
     X(MUSE_BRIEF_ORIENT_LANDSCAPE, "横屏", "Landscape") \
@@ -422,7 +423,8 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(MUSE_BRIEF_CAROUSEL_OFF, "关闭", "Off") \
     X(MUSE_BRIEF_CAROUSEL_FMT, "每 %d 分钟", "Every %d min") \
     X(MUSE_BRIEF_CAROUSEL_HINT, "待机简报有多页时，每隔这么久自动换到下一页（只刷屏，不联网、不读卡）。", "When the standby briefing has several pages, turn to the next page at this interval (screen refresh only, no network, no SD card).") \
-    X(MUSE_BRIEF_ORIENT_HINT, "只影响简报看板和待机简报；自动时按设备摆放的方向切换，历史、设置等页面始终竖屏。", "Applies to the briefing board and the standby briefing only. Auto follows how the device is placed; other views stay portrait.") \
+    X(MUSE_BRIEF_ORIENT_HINT, "只影响本应用里的简报看板，默认竖屏；自动时按设备摆放的方向切换。历史、设置等页面始终竖屏。", "Applies to the briefing board in this app only. Portrait by default; Auto follows how the device is placed. Other views stay portrait.") \
+    X(MUSE_STANDBY_ORIENT_HINT, "只影响待机简报，默认自动：待机期间按设备摆放的方向转屏；选固定方向后待机始终用该方向。", "Applies to the standby briefing only. Auto (default) turns the standby screen with the device; a fixed choice always uses that orientation.") \
     X(MUSE_STATE_NAMED_FMT, "%s · %s", "%s · %s") \
     X(PHONE_END_CALL, "结束", "End") \
     X(PHONE_COLLAPSE_KEYPAD, "收起键盘", "Hide keypad") \
@@ -507,6 +509,38 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_CHARGING_CURRENT, "充电电流", "Charge current")                                                                                                                             \
     X(SETTINGS_CHARGING_FAILED, "设置失败，请重试", "Could not apply setting. Try again.")                                                                                                 \
     X(SETTINGS_TAB_POWER, "电源", "Power")                                                                                                                                                 \
+    X(SETTINGS_TAB_WEATHER, "天气", "Weather") \
+    X(SETTINGS_WEATHER_CURRENT, "当前城市", "Current city") \
+    X(SETTINGS_WEATHER_CITY, "城市", "City") \
+    X(SETTINGS_WEATHER_STATUS, "状态", "Status") \
+    X(SETTINGS_WEATHER_SOURCE, "来源", "Set by") \
+    X(SETTINGS_WEATHER_NOT_SET, "未设置", "Not set") \
+    X(SETTINGS_WEATHER_FETCHING, "获取中…", "Updating…") \
+    X(SETTINGS_WEATHER_WAITING, "等待更新", "Waiting for update") \
+    X(SETTINGS_WEATHER_UPDATED_FMT, "已更新 %s", "Updated %s") \
+    X(SETTINGS_WEATHER_FAILED_FMT, "失败：%s", "Failed: %s") \
+    X(SETTINGS_WEATHER_ERR_NETWORK, "未联网", "No network") \
+    X(SETTINGS_WEATHER_ERR_CONNECT, "连不上服务器", "Cannot reach server") \
+    X(SETTINGS_WEATHER_ERR_HTTP_FMT, "服务器错误 %d", "Server error %d") \
+    X(SETTINGS_WEATHER_ERR_DATA, "数据异常", "Bad data") \
+    X(SETTINGS_WEATHER_ERR_MEMORY, "内存不足，请重试", "Out of memory. Try again.") \
+    X(SETTINGS_WEATHER_SOURCE_MANUAL, "手动设置", "Manual") \
+    X(SETTINGS_WEATHER_SOURCE_MUSE, "Muse 设置", "Muse") \
+    X(SETTINGS_WEATHER_SOURCE_SD, "SD 卡文件", "SD card file") \
+    X(SETTINGS_WEATHER_SOURCE_DEBUG, "调试通道", "Debug") \
+    X(SETTINGS_WEATHER_SEARCH, "搜索城市", "Search city") \
+    X(SETTINGS_WEATHER_REFRESH, "立即刷新", "Refresh now") \
+    X(SETTINGS_WEATHER_CLEAR, "清除城市", "Clear city") \
+    X(SETTINGS_WEATHER_CLEARED, "已清除，首页和待机不再显示天气", "Cleared. Weather is no longer shown.") \
+    X(SETTINGS_WEATHER_QUICK, "常用城市", "Popular cities") \
+    X(SETTINGS_WEATHER_HINT, "天气数据来自 Open-Meteo。也可以对 Muse 说「我在某某」；这里和 Muse 改的是同一个城市，以最后一次设置为准。清除后首页和待机不显示天气。", "Weather data from Open-Meteo. You can also tell Muse where you are; this page and Muse set the same city, and the latest change wins. Clear it to hide the weather.") \
+    X(SETTINGS_WEATHER_INPUT_HINT, "城市名（中文、拼音或英文）", "City name") \
+    X(SETTINGS_WEATHER_SEARCHING, "搜索中…", "Searching…") \
+    X(SETTINGS_WEATHER_NO_RESULTS, "没有找到这个城市，换个写法试试（如拼音或英文）。", "No match. Try another spelling.") \
+    X(SETTINGS_WEATHER_SEARCH_FAILED_FMT, "搜索失败：%s", "Search failed: %s") \
+    X(SETTINGS_WEATHER_SEARCH_BUSY, "无法开始搜索，请重试", "Could not start the search. Try again.") \
+    X(SETTINGS_WEATHER_RESULTS, "选择城市", "Choose a city") \
+    X(SETTINGS_WEATHER_SET_FMT, "天气城市已设为 %s", "Weather city set to %s") \
     X(SETTINGS_SCREEN_BLACK_DEPTH_TITLE, "黑色深度", "Black depth")                                                                                                                        \
     X(SETTINGS_SCREEN_BLACK_DEPTH_DEFAULT, "默认", "Default")                                                                                                                              \
     X(SETTINGS_SCREEN_BLACK_DEPTH_MEDIUM, "中", "Medium")                                                                                                                                  \

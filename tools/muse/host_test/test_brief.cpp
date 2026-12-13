@@ -1,5 +1,5 @@
 // 主机单测：简报的纯文本回退解析、ink.brief 参数校验（含 detail）、桌面简报编排、禁则断行、看板分页、
-// 农历与 Open-Meteo 响应解析。
+// 农历、Open-Meteo 响应解析与地理编码（城市搜索）解析。
 // 运行：tools/muse/host_test/run.sh
 #include <cassert>
 #include <cstdio>
@@ -7,6 +7,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 #include "business/muse/muse_brief.h"
 #include "business/weather/lunar_calendar.h"
 #include "business/weather/open_meteo.h"
@@ -543,6 +544,89 @@ static void TestOpenMeteo() {
     CHECK(!WeatherParseLocationLine(",31,121", loc));
 }
 
+
+// 地理编码：夹具是 2026-12-13 用 curl 取的真实响应（language=zh&count=8）
+static void TestGeocode(const std::string& dir) {
+    std::vector<OpenMeteoPlace> places;
+    const std::string shanghai = ReadFile(dir + "/geo_shanghai.json");
+    CHECK(!shanghai.empty());
+    CHECK(OpenMeteoParseGeocode(shanghai.c_str(), shanghai.size(), places));
+    CHECK(places.size() == 7);
+    if (!places.empty()) {
+        CHECK_EQ(places[0].name, "上海");
+        CHECK_EQ(places[0].admin1, "上海市");
+        CHECK_EQ(places[0].country, "中国");
+        CHECK(places[0].latitude > 31.22 && places[0].latitude < 31.23);
+        CHECK(places[0].longitude > 121.45 && places[0].longitude < 121.46);
+        CHECK_EQ(places[1].admin1, "浙江");
+        CHECK_EQ(places[1].admin2, "绍兴市");
+        CHECK(places[6].admin2.empty());  // 有的候选没有 admin2
+    }
+    const std::string london = ReadFile(dir + "/geo_london.json");
+    CHECK(OpenMeteoParseGeocode(london.c_str(), london.size(), places));
+    CHECK(places.size() == 8);
+    if (places.size() == 8) {
+        CHECK_EQ(places[0].name, "倫敦");  // 服务端给的就是繁体
+        CHECK_EQ(places[0].country, "英国");
+        CHECK(places[0].longitude < 0);
+        CHECK_EQ(places[1].country, "加拿大");
+        CHECK_EQ(places[2].name, "London");
+    }
+    const std::string chengdu = ReadFile(dir + "/geo_chengdu.json");
+    CHECK(OpenMeteoParseGeocode(chengdu.c_str(), chengdu.size(), places));
+    CHECK(places.size() == 8);
+    if (!places.empty()) {
+        CHECK_EQ(places[0].name, "成都");
+        CHECK_EQ(places[0].admin1, "四川");
+        CHECK(places[0].latitude > 30.6 && places[0].latitude < 30.7);
+        CHECK_EQ(places[1].name, "Chengdu");
+        CHECK_EQ(places[1].admin1, "江西");
+    }
+    // 没有匹配：服务端不带 results
+    const std::string none = ReadFile(dir + "/geo_none.json");
+    CHECK(OpenMeteoParseGeocode(none.c_str(), none.size(), places));
+    CHECK(places.empty());
+    // 服务端报错、格式不对
+    const std::string error = "{\"error\":true,\"reason\":\"No value found\"}";
+    CHECK(!OpenMeteoParseGeocode(error.c_str(), error.size(), places));
+    CHECK(!OpenMeteoParseGeocode("not json", 8, places));
+    CHECK(!OpenMeteoParseGeocode("{\"results\":{}}", 14, places));
+    // 越界经纬度、没有名字的候选跳过；超过 8 条只取 8 条
+    const std::string odd =
+        "{\"results\":[{\"name\":\"甲\",\"latitude\":95,\"longitude\":1},{\"latitude\":1,\"longitude\":1},"
+        "{\"name\":\"乙\",\"latitude\":\"x\",\"longitude\":1},{\"name\":\"丙\",\"latitude\":1.5,\"longitude\":2.5}]}";
+    CHECK(OpenMeteoParseGeocode(odd.c_str(), odd.size(), places));
+    CHECK(places.size() == 1 && places[0].name == "丙" && places[0].admin1.empty());
+    std::string many = "{\"results\":[";
+    for (int i = 0; i < 12; ++i) {
+        many += std::string(i ? "," : "") + "{\"name\":\"x\",\"latitude\":1,\"longitude\":1}";
+    }
+    many += "]}";
+    CHECK(OpenMeteoParseGeocode(many.c_str(), many.size(), places));
+    CHECK(places.size() == kOpenMeteoGeocodeMax);
+
+    // 请求地址：URL 编码、去首尾空白、语言
+    char url[512];
+    CHECK(OpenMeteoBuildGeocodeUrl(" 上海 ", "zh", url, sizeof(url)));
+    CHECK_EQ(url, "https://geocoding-api.open-meteo.com/v1/search?name=%E4%B8%8A%E6%B5%B7&count=8&language=zh"
+                  "&format=json");
+    CHECK(OpenMeteoBuildGeocodeUrl("New York", "en", url, sizeof(url)));
+    CHECK_EQ(url, "https://geocoding-api.open-meteo.com/v1/search?name=New%20York&count=8&language=en&format=json");
+    CHECK(OpenMeteoBuildGeocodeUrl("a&b=c", nullptr, url, sizeof(url)));
+    CHECK(std::strstr(url, "name=a%26b%3Dc&") != nullptr && std::strstr(url, "language=en") != nullptr);
+    CHECK(!OpenMeteoBuildGeocodeUrl("   ", "zh", url, sizeof(url)));
+    CHECK(!OpenMeteoBuildGeocodeUrl(std::string(97, 'a').c_str(), "zh", url, sizeof(url)));
+    CHECK(!OpenMeteoBuildGeocodeUrl("上海", "zh", url, 40));
+
+    // 存储用的城市名：去引号与控制字符，超过 24 个字符截断（不截半个汉字）
+    CHECK_EQ(WeatherCityName(" 上海 "), "上海");
+    CHECK_EQ(WeatherCityName("A\"B\\C\nD"), "ABCD");
+    const std::string long_zh = "一二三四五六七八九十一二三四五六七八九十一二三四五六";  // 26 个字
+    CHECK_EQ(WeatherCityName(long_zh), "一二三四五六七八九十一二三四五六七八九十一二三四");
+    CHECK(WeatherLocationValid(WeatherCityName(long_zh), 1, 1));
+    CHECK(WeatherCityName("\"\"").empty());
+}
+
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : ".";
     TestRealSample(dir);
@@ -552,6 +636,7 @@ int main(int argc, char** argv) {
     TestDesk(dir);
     TestLunar();
     TestOpenMeteo();
+    TestGeocode(dir);
     TestTextFlow();
     TestPaginate();
     std::printf(s_failed ? "%d check(s) failed\n" : "all checks passed\n", s_failed);

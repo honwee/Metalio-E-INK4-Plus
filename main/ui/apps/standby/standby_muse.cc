@@ -11,6 +11,7 @@
 #include "sdkconfig.h"
 #include "business/muse/muse_briefs.h"
 #include "business/muse/muse_service.h"
+#include "boards/common/sensor/sc7a20h/accelerometer.h"
 #include "business/wallpaper/wallpaper_active.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
@@ -266,7 +267,7 @@ bool StandbyMuse_Available() {
 }
 
 int StandbyMuse_Orient() {
-    const int pref = MuseBriefOrientPref();
+    const int pref = MuseStandbyOrientPref();
     const int orient = pref == kMuseBriefOrientAuto ? MuseBriefLastOrient() : pref;
     return orient == kDisplayUiLandLeft || orient == kDisplayUiLandRight ? orient : kDisplayUiPortrait;
 }
@@ -345,7 +346,7 @@ bool StandbyMuse_Prerender() {
     const int main_orient = DisplayUiGetOrient();
     // 方向设为自动：另一方向族也画好，待机期间按重力转向时只解压、不排版（那时 SD 与 TTF 都不可用）。
     // 帧缓冲不能整体旋转时同族的反向用不了，仍只画一族。
-    const bool want_other = MuseBriefOrientPref() == kMuseBriefOrientAuto && CanRotate(EpdGetFrameBuffer());
+    const bool want_other = MuseStandbyOrientPref() == kMuseBriefOrientAuto && CanRotate(EpdGetFrameBuffer());
     bool other_ok = false;
     bool ok = false;
     FreeFrames();
@@ -464,17 +465,29 @@ bool StandbyMuse_Present(int delta, int orient) {
     }
     display->FreezeFlush(true);  // 已冻结；防御：不让 LVGL 在这期间往帧缓冲里画
     const int64_t started = esp_timer_get_time();
+    const bool turn = target != s_orient;
+    if (turn) {
+        Accelerometer_OrientTraceMark(AccelOrientStageRender, started);
+    }
     if (!Restore(page, target)) {
         // 帧缓冲内容可能已被改：把当前页写回，保持与屏上一致
         Restore(s_page, s_orient);
         ESP_LOGW(kTag, "operation=present result=restore_failed page=%d orient=%d", page, target);
         return false;
     }
-    // 与待机定格同一种刷新（按「页面刷新方式」：直接刷新为差分、推白为先清再显）；
-    // 换方向整屏都变，做一次完整全刷；翻页回到第一页时也全刷，残影最多留一轮。
-    EpdRequestScreenChange(true);
-    const bool full = target != s_orient || (delta != 0 && page == 0);
+    // 翻页与待机定格同一种刷新（按「页面刷新方式」：直接刷新为差分、推白为先清再显）；翻页回到第一页时全刷，
+    // 残影最多留一轮。换方向整屏都变：直接做一次全刷（GC16），不走推白（推白是先清屏再显现，要刷两遍）。
+    if (!turn) {
+        EpdRequestScreenChange(true);
+    }
+    const bool full = turn || (delta != 0 && page == 0);
+    if (turn) {
+        Accelerometer_OrientTraceMark(AccelOrientStagePaint, 0);
+    }
     const bool ok = EpdWait(EpdSubmit(full));
+    if (turn) {
+        Accelerometer_OrientTraceMark(AccelOrientStageDone, 0);
+    }
     ESP_LOGI(kTag, "operation=present page=%d/%d orient=%d->%d rotated=%d full=%d ok=%d ms=%d", page + 1, n, s_orient,
              target, target != s_sets[Family(target)].orient, full, ok,
              static_cast<int>((esp_timer_get_time() - started) / 1000));

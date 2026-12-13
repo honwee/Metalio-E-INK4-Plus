@@ -82,6 +82,12 @@ static const char kGuide[] =
     "- Good: \"联发科方案的 Wi-Fi 路由器可绕过登录认证直接进后台，有这类设备的尽快查固件更新。\"\n"
     "- Bad: \"联发科路由器出现认证绕过漏洞，值得关注。\" (repeats the title, no fact)\n"
     "\n"
+    "Every item must say what it is, what it is for, and how it matters to the user. Introduce a new tool or "
+    "project by its purpose in one sentence first.\n"
+    "- Bad: \"卡兹克开源 khazix-skills，共 7 个 Skill\"\n"
+    "- Good: \"khazix-skills 是一组给 Claude Code/Codex 用的工作流插件（7 个），比如 neat-freak 能自动整理 "
+    "CLAUDE.md 和记忆文件\"\n"
+    "\n"
     "Example item: {\"title\":\"OpenAI 营收吃紧\",\"summary\":\"GPT-6.3 Astra 被推出来救场\",\"detail\":"
     "\"WSJ 转述：11 月企业营收比目标低 42%，大客户在上一代的花费少了约 95%。\",\"body\":\"转述《华尔街日报》"
     "称……\",\"sources\":[\"X\"]}\n"
@@ -118,14 +124,19 @@ static std::atomic<int> s_keep_online_pending{-1};     // 待落盘的值；-1 =
 static std::atomic<int64_t> s_last_network_kick_us{0};
 
 // 整数偏好（与「保持在线」同一个命名空间）：内存里立即生效，落盘在存储任务里做
-enum IntPref : uint8_t { kPrefStandbyBrief, kPrefBriefOrient, kPrefCarousel, kPrefCount };
-static constexpr const char* const kIntPrefKeys[kPrefCount] = {"standby_brief", "brief_orient", "brief_carousel"};
-// 待机简报：未设置；方向：自动；待机轮播：每 5 分钟
-static constexpr int kIntPrefDefaults[kPrefCount] = {-1, -1, kMuseCarouselDefaultMinutes};
+// 待机方向沿用旧的单一「简报方向」键 brief_orient：老用户升级后待机方向继承旧值；
+// 应用内方向是新键 app_orient，没设过一律竖屏（旧值不迁移过来）。
+enum IntPref : uint8_t { kPrefStandbyBrief, kPrefStandbyOrient, kPrefCarousel, kPrefAppOrient, kPrefCount };
+static constexpr const char* const kIntPrefKeys[kPrefCount] = {"standby_brief", "brief_orient", "brief_carousel",
+                                                               "app_orient"};
+// 待机简报：未设置；待机方向：自动；待机轮播：每 5 分钟；应用内方向：竖屏
+static constexpr int kIntPrefDefaults[kPrefCount] = {-1, kMuseBriefOrientAuto, kMuseCarouselDefaultMinutes,
+                                                     kMuseBriefOrientPortrait};
 static constexpr int kNoPending = INT32_MIN;
-static std::atomic<int> s_int_pref[kPrefCount] = {{-1}, {-1}, {kMuseCarouselDefaultMinutes}};
+static std::atomic<int> s_int_pref[kPrefCount] = {
+    {-1}, {kMuseBriefOrientAuto}, {kMuseCarouselDefaultMinutes}, {kMuseBriefOrientPortrait}};
 static std::atomic<bool> s_int_pref_touched[kPrefCount] = {};
-static std::atomic<int> s_int_pref_pending[kPrefCount] = {{kNoPending}, {kNoPending}, {kNoPending}};
+static std::atomic<int> s_int_pref_pending[kPrefCount] = {{kNoPending}, {kNoPending}, {kNoPending}, {kNoPending}};
 static std::atomic<int> s_brief_last_orient{0};  // 自动方向最近一次确认的方向（只在内存里）
 
 // Muse 的名字（GET /identity 的 name）：注册成功后取一次，缓存到 NVS 供离线显示
@@ -279,7 +290,7 @@ static void HandleInkSetLocation(const char* params_json, muse_link_reply_t* rep
     while (!name.empty() && name.front() == ' ') {
         name.erase(0, 1);
     }
-    if (!WeatherSetLocation(name.c_str(), latitude->valuedouble, longitude->valuedouble)) {
+    if (!WeatherSetLocation(name.c_str(), latitude->valuedouble, longitude->valuedouble, WeatherSource::kMuse)) {
         muse_link_reply_error(reply,
                               "invalid location: city must be 1-24 characters without quotes, latitude -90..90, "
                               "longitude -180..180");
@@ -459,9 +470,9 @@ static void LoadPrefs() {
             s_muse_name = std::move(name);
         }
     }
-    ESP_LOGI(kTag, "operation=load_prefs keep_online=%d standby_brief=%d brief_orient=%d carousel=%d",
-             s_keep_online.load(), s_int_pref[kPrefStandbyBrief].load(), s_int_pref[kPrefBriefOrient].load(),
-             s_int_pref[kPrefCarousel].load());
+    ESP_LOGI(kTag, "operation=load_prefs keep_online=%d standby_brief=%d standby_orient=%d app_orient=%d carousel=%d",
+             s_keep_online.load(), s_int_pref[kPrefStandbyBrief].load(), s_int_pref[kPrefStandbyOrient].load(),
+             s_int_pref[kPrefAppOrient].load(), s_int_pref[kPrefCarousel].load());
 }
 
 // ---- Muse 的名字 ------------------------------------------------------------------
@@ -825,14 +836,26 @@ void MuseSetStandbyBriefPref(bool enabled) {
     SetIntPref(kPrefStandbyBrief, enabled ? 1 : 0);
 }
 
-int MuseBriefOrientPref() {
-    const int value = s_int_pref[kPrefBriefOrient].load();
-    return value >= kMuseBriefOrientAuto && value <= kMuseBriefOrientLandRight ? value : kMuseBriefOrientAuto;
+static bool OrientValid(int orient) {
+    return orient >= kMuseBriefOrientAuto && orient <= kMuseBriefOrientLandRight;
 }
 
-void MuseSetBriefOrientPref(int orient) {
-    SetIntPref(kPrefBriefOrient,
-               orient >= kMuseBriefOrientAuto && orient <= kMuseBriefOrientLandRight ? orient : kMuseBriefOrientAuto);
+int MuseStandbyOrientPref() {
+    const int value = s_int_pref[kPrefStandbyOrient].load();
+    return OrientValid(value) ? value : kMuseBriefOrientAuto;
+}
+
+void MuseSetStandbyOrientPref(int orient) {
+    SetIntPref(kPrefStandbyOrient, OrientValid(orient) ? orient : kMuseBriefOrientAuto);
+}
+
+int MuseAppBriefOrientPref() {
+    const int value = s_int_pref[kPrefAppOrient].load();
+    return OrientValid(value) ? value : kMuseBriefOrientPortrait;
+}
+
+void MuseSetAppBriefOrientPref(int orient) {
+    SetIntPref(kPrefAppOrient, OrientValid(orient) ? orient : kMuseBriefOrientPortrait);
 }
 
 static bool CarouselMinutesValid(int minutes) {

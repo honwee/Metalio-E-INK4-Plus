@@ -70,6 +70,8 @@ extern const char* LangString_MUSE_BRIEF_ORIENT_PORTRAIT;
 extern const char* LangString_MUSE_BRIEF_ORIENT_LANDSCAPE;
 extern const char* LangString_MUSE_BRIEF_ORIENT_LANDSCAPE_FLIPPED;
 extern const char* LangString_MUSE_BRIEF_ORIENT_HINT;
+extern const char* LangString_MUSE_STANDBY_ORIENT;
+extern const char* LangString_MUSE_STANDBY_ORIENT_HINT;
 extern const char* LangString_MUSE_DESK_MASTHEAD_FMT;
 extern const char* LangString_MUSE_DESK_DATE_FMT;
 extern const char* LangString_MUSE_DESK_CAROUSEL_FMT;
