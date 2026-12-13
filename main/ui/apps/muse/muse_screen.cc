@@ -1,4 +1,5 @@
-// Muse 页面：阅读（简报看板或纯文本）、历史列表、蓝牙配对、设置四个视图共用一个屏幕（页面名 muse）。
+// Muse 页面：对话（默认首页，见 muse_chat_view.h）、阅读（简报看板或纯文本）、历史列表、蓝牙配对、设置
+// 几个视图共用一个屏幕（页面名 muse）。
 // 全部在 UI 任务里运行；业务数据只读内存快照，NVS、SD、蓝牙都在业务层的后台任务里。
 //
 // 方向：只有简报看板会横屏（按「简报方向」设置，自动时看重力方向），其余视图一律竖屏。
@@ -22,6 +23,7 @@
 #include "assets/lang_screen.h"
 #include "boards/common/sensor/sc7a20h/accelerometer.h"
 #include "business/muse/muse_briefs.h"
+#include "business/muse/muse_chat.h"
 #include "business/muse/muse_inbox.h"
 #include "business/muse/muse_pairing.h"
 #include "business/muse/muse_service.h"
@@ -29,6 +31,7 @@
 #include "infra/storage/sd_paths.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "sysmgmt/power/standby_presentation.h"
+#include "ui/apps/muse/muse_chat_view.h"
 #include "ui/apps/settings/settings_common.h"
 #include "ui/apps/standby/standby_muse.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
@@ -62,7 +65,9 @@ enum class MuseView : uint8_t {
     History,  // 最近的推送列表
     Pairing,  // 蓝牙配对
     About,    // 设备信息与解除配对
+    Chat,     // 对话（已配对时的默认首页）：会话列表 / 对话 / 语音模式
 };
+static constexpr int kFooterCells = 4;  // 底栏：对话 · 简报 · 消息 · 设置
 
 // 阅读视图当前显示的内容种类，用来判断是否需要重建
 enum class ReaderKind : uint8_t {
@@ -80,7 +85,8 @@ struct MuseUi {
     lv_obj_t* title_status = nullptr;  // 标题行右侧的连接状态
     lv_obj_t* status = nullptr;        // 当前显示连接状态的标签：标题行右侧，或看板刊头左侧
     lv_obj_t* content = nullptr;       // 当前视图的容器
-    lv_obj_t* footer = nullptr;        // 阅读视图的底栏（历史、设置）
+    lv_obj_t* footer = nullptr;        // 对话与阅读视图的底栏（对话、简报、消息、设置）
+    lv_obj_t* footer_cells[kFooterCells] = {};
     lv_obj_t* scroll = nullptr;        // 当前视图里可分页滚动的视口，没有则为空
     lv_obj_t* pair_dynamic = nullptr;  // 配对视图里随状态重建的部分
     lv_obj_t* empty_status = nullptr;  // 空收件箱视图里的连接状态，随状态只改这一个标签
@@ -156,6 +162,13 @@ static int s_orient_candidate = kUnknownOrient;
 static int64_t s_orient_candidate_since_us = 0;
 
 static void ShowView(MuseView view);
+static void SyncFooter(MuseView view);
+
+// 首页：已配对是对话，未配对是阅读视图（显示配对引导）
+static MuseView HomeView() {
+    const MuseStoreInfo info = MuseStoreGetInfo();
+    return info.loaded && !info.paired && !info.read_failed ? MuseView::Reader : MuseView::Chat;
+}
 
 // 推迟到下一轮 UI 再切视图，避免在按钮自己的事件里删除它
 static void RequestView(MuseView view) {
@@ -1113,6 +1126,18 @@ static void BuildAbout() {
     s_ui.keep_online = SettingsCreateToggle(SettingsCreateListGroup(power), LangString_MUSE_KEEP_ONLINE, OnKeepOnlineChanged);
     lv_obj_set_state(s_ui.keep_online, LV_STATE_CHECKED, MuseKeepOnlineEnabled());
     SettingsCreateSectionHint(power, LangString_MUSE_KEEP_ONLINE_HINT);
+
+    // Muse 对话：回复完成后朗读（以 voice 模态请求回复；语音模式里总是朗读）
+    const bool zh = std::strncmp(LangCurrent(), "zh", 2) == 0;
+    lv_obj_t* chat = SettingsCreateSection(column);
+    lv_obj_t* tts = SettingsCreateToggle(SettingsCreateListGroup(chat), zh ? "朗读回复" : "Read replies aloud",
+                                         [](lv_event_t* event) {
+                                             MuseChatSetTtsEnabled(lv_obj_has_state(
+                                                 lv_event_get_current_target_obj(event), LV_STATE_CHECKED));
+                                         });
+    lv_obj_set_state(tts, LV_STATE_CHECKED, MuseChatTtsEnabled());
+    SettingsCreateSectionHint(chat, zh ? "打开后，对话里的回复完成时用喇叭读出来。语音模式里总是朗读。"
+                                       : "Speak each reply when it finishes. Voice mode always speaks.");
 }
 
 // ---- 视图切换与页面外壳 -----------------------------------------------------------
@@ -1125,6 +1150,8 @@ static const char* ViewTitle(MuseView view) {
             return LangString_MUSE_PAIR_TITLE;
         case MuseView::About:
             return LangString_MUSE_SETTINGS;
+        case MuseView::Chat:
+            return MuseChatViewTitle();
         case MuseView::Reader:
         default:
             return LangString_HOME_APP_MUSE;
@@ -1150,6 +1177,7 @@ static void ShowView(MuseView view) try {
         ReloadPage();
         return;
     }
+    MuseChatViewDetach();  // 对话视图的控件随内容区一起清掉
     lv_obj_clean(s_ui.content);
     s_ui.scroll = nullptr;
     s_ui.pair_dynamic = nullptr;
@@ -1164,10 +1192,12 @@ static void ShowView(MuseView view) try {
     lv_label_set_text(s_ui.title_status, s_status_text.c_str());
     // 看板自带刊头与底部状态行（含「历史 / 设置」），占满状态栏以下的全部区域
     const bool board = view == MuseView::Reader && target.kind == ReaderKind::Brief;
-    const bool footer = view == MuseView::Reader && !board;
-    lv_obj_set_flag(s_ui.title_row, LV_OBJ_FLAG_HIDDEN, board);
+    const bool chat_full = view == MuseView::Chat && MuseChatViewFullscreen();  // 语音模式全屏
+    const bool footer = (view == MuseView::Reader && !board) || (view == MuseView::Chat && !chat_full);
+    lv_obj_set_flag(s_ui.title_row, LV_OBJ_FLAG_HIDDEN, board || chat_full);
     lv_obj_set_flag(s_ui.footer, LV_OBJ_FLAG_HIDDEN, !footer);
-    const lv_coord_t top = board ? s_ui.status_bar_h : s_ui.content_top;
+    SyncFooter(view);
+    const lv_coord_t top = board || chat_full ? s_ui.status_bar_h : s_ui.content_top;
     s_ui.view_h = LV_VER_RES - top - (footer ? kFooterH : 0);
     lv_obj_set_pos(s_ui.content, 0, top);
     lv_obj_set_height(s_ui.content, s_ui.view_h);
@@ -1180,6 +1210,9 @@ static void ShowView(MuseView view) try {
             break;
         case MuseView::About:
             BuildAbout();
+            break;
+        case MuseView::Chat:
+            MuseChatViewBuild(s_ui.content, LV_HOR_RES, s_ui.view_h);
             break;
         case MuseView::Reader:
         default:
@@ -1220,10 +1253,18 @@ static bool ReaderBack() {
 }
 
 static void OnBackClicked(lv_event_t*) {
-    if (s_view != MuseView::Reader) {
-        RequestView(MuseView::Reader);
+    if (s_view == MuseView::Chat) {
+        if (!MuseChatViewBack()) {
+            ScreenNavigateBack();
+        }
+    } else if (s_view != MuseView::Reader) {
+        RequestView(HomeView());
     } else if (!ReaderBack()) {
-        ScreenNavigateBack();
+        if (HomeView() == MuseView::Chat) {
+            RequestView(MuseView::Chat);
+        } else {
+            ScreenNavigateBack();
+        }
     }
 }
 
@@ -1232,6 +1273,8 @@ static void Poll() try {
         return;
     }
     SyncPowerHolds();  // 开关的开机读盘晚于进页面时，在这里补齐
+    MuseChatSetForeground(!s_power_paused);  // 页面在前台时保持当前会话的订阅
+    MuseChatViewPoll(s_view == MuseView::Chat);  // 对话视图的局部刷新；也取走调试通道的界面请求
     // 只持有联网需求不够：策略没停过网时它不会去恢复网络（开机拉网失败、蜂窝中途掉线）。这里限频主动拉一把。
     MuseServiceEnsureNetwork();
     const MuseServiceStatus status = MuseServiceGetStatus();
@@ -1281,6 +1324,8 @@ static void Poll() try {
         case MuseView::Pairing:
             PollPairing();
             break;
+        case MuseView::Chat:
+            break;  // 已在轮询开头调用 MuseChatViewPoll
         case MuseView::About: {
             if (MuseStoreGetInfo().paired != s_about_paired) {
                 ShowView(MuseView::About);  // 可用的操作变了（多出或少了「解除配对」），需要重建
@@ -1317,6 +1362,8 @@ static void Poll() try {
 static void OnPower(UiPagePowerEvent event) {
     if (event == UiPagePowerEvent::PauseApplications) {
         MuseSetPageForeground(false);
+        MuseChatViewLeave();  // 停录音、退出语音模式
+        MuseChatSetForeground(false);
         s_power_paused = true;
         StopAutoOrient();  // 待机期间不采样、不旋转
         SyncPowerHolds();  // 进待机：归还联网与禁待机需求（电源键手动待机也走这里）
@@ -1335,6 +1382,9 @@ static void OnPower(UiPagePowerEvent event) {
             }
         }
         SyncAutoOrient();
+        if (s_ui.screen != nullptr && s_view == MuseView::Chat) {
+            RequestView(MuseView::Chat);  // 待机时对话视图放掉了控件：重搭
+        }
     }
 }
 
@@ -1345,6 +1395,8 @@ static void OnLeave() {
     }
     StopAutoOrient();
     MuseSetPageForeground(false);
+    MuseChatViewLeave();
+    MuseChatSetForeground(false);
     s_ui = {};
     s_restore = {};
     s_brief.reset();
@@ -1354,6 +1406,9 @@ static void OnLeave() {
 
 // 往前或往后翻一整页；翻不动返回 false
 static bool PageBy(int delta) {
+    if (s_view == MuseView::Chat) {
+        return MuseChatViewPage(delta);
+    }
     if (s_view == MuseView::Reader) {
         if (InBoard()) {
             return BoardStep(delta);
@@ -1374,12 +1429,18 @@ static bool PageBy(int delta) {
 
 static bool OnVkKey(const char* key) {
     if (std::strcmp(key, "vk_home") == 0) {
-        if (s_view != MuseView::Reader) {
-            RequestView(MuseView::Reader);
+        if (s_view == MuseView::Chat) {
+            return MuseChatViewBack();  // 对话 → 会话列表；已在会话列表交给默认的返回
+        }
+        // 看板的详情与分栏先回上一层，历史里选中的一条先回最新一期
+        if (s_view == MuseView::Reader && ReaderBack()) {
             return true;
         }
-        // 看板的详情与分栏先回上一层，历史里选中的一条先回最新一期；否则交给默认的返回上一页
-        return ReaderBack();
+        if (s_view != HomeView()) {
+            RequestView(HomeView());
+            return true;
+        }
+        return false;
     }
     const bool prev = std::strcmp(key, "vk_prev") == 0;
     const bool next = std::strcmp(key, "vk_next") == 0;
@@ -1392,12 +1453,12 @@ static bool OnVkKey(const char* key) {
         }
         return true;
     }
-    if (PageBy(prev ? -1 : 1) || next) {
-        return true;
+    if (PageBy(prev ? -1 : 1) || next || s_view == MuseView::Chat) {
+        return true;  // 对话里翻到头也算已消费，不离开页面
     }
-    // 已在顶部再按上一页：子视图回到阅读视图，阅读视图交给默认的返回
+    // 已在顶部再按上一页：子视图回到首页，阅读视图交给默认的返回
     if (s_view != MuseView::Reader) {
-        RequestView(MuseView::Reader);
+        RequestView(HomeView());
         return true;
     }
     return false;
@@ -1414,7 +1475,8 @@ static bool OnPageKey(const char* key, bool long_press) {
 }
 
 static bool VolumeKeysTurnPages() {
-    return s_ui.screen != nullptr && (s_view == MuseView::Reader || s_view == MuseView::History);
+    return s_ui.screen != nullptr && (s_view == MuseView::Reader || s_view == MuseView::History ||
+                                      (s_view == MuseView::Chat && !MuseChatViewInVoice()));
 }
 
 static void CreateFooter(lv_obj_t* screen) {
@@ -1430,9 +1492,14 @@ static void CreateFooter(lv_obj_t* screen) {
         const char* text;
         MuseView view;
     };
-    const Item items[] = {{LangString_MUSE_HISTORY, MuseView::History}, {LangString_MUSE_SETTINGS, MuseView::About}};
-    const lv_coord_t cell_w = LV_HOR_RES / 2;
-    for (int i = 0; i < 2; ++i) {
+    // 对话 · 简报 · 消息 · 设置（简报 = 阅读视图的默认内容）
+    const bool zh = std::strncmp(LangCurrent(), "zh", 2) == 0;
+    const Item items[kFooterCells] = {{zh ? "对话" : "Chat", MuseView::Chat},
+                                      {zh ? "简报" : "Briefs", MuseView::Reader},
+                                      {zh ? "消息" : "Messages", MuseView::History},
+                                      {LangString_MUSE_SETTINGS, MuseView::About}};
+    const lv_coord_t cell_w = LV_HOR_RES / kFooterCells;
+    for (int i = 0; i < kFooterCells; ++i) {
         lv_obj_t* cell = lv_obj_create(footer);
         lv_obj_remove_style_all(cell);
         lv_obj_set_size(cell, cell_w, kFooterH);
@@ -1443,15 +1510,39 @@ static void CreateFooter(lv_obj_t* screen) {
         lv_obj_add_event_cb(
             cell,
             [](lv_event_t* event) {
-                RequestView(static_cast<MuseView>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(event))));
+                const auto view = static_cast<MuseView>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(event)));
+                if (view == MuseView::Reader) {
+                    s_current_id = 0;  // 简报：最新一期
+                }
+                RequestView(view);
             },
             LV_EVENT_CLICKED, reinterpret_cast<void*>(static_cast<uintptr_t>(items[i].view)));
         lv_obj_t* label = lv_label_create(cell);
         lv_label_set_text(label, items[i].text);
         lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_center(label);
+        s_ui.footer_cells[i] = cell;
     }
     s_ui.footer = footer;
+}
+
+// 底栏里当前视图那一格反色
+static void SyncFooter(MuseView view) {
+    static constexpr MuseView kCells[kFooterCells] = {MuseView::Chat, MuseView::Reader, MuseView::History,
+                                                      MuseView::About};
+    for (int i = 0; i < kFooterCells; ++i) {
+        lv_obj_t* cell = s_ui.footer_cells[i];
+        if (cell == nullptr) {
+            continue;
+        }
+        const bool current = kCells[i] == view;
+        lv_obj_set_style_bg_color(cell, current ? UiColorForeground() : UiColorBackground(), 0);
+        lv_obj_set_style_bg_opa(cell, current ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        if (lv_obj_t* label = lv_obj_get_child(cell, 0)) {
+            lv_obj_set_style_text_color(label, current ? UiColorBackground() : UiColorForeground(), 0);
+            lv_obj_set_style_text_font(label, UiFont(current ? UiFontRole::Emphasis : UiFontRole::Body), 0);
+        }
+    }
 }
 
 bool MuseScreen::IsActive() {
@@ -1459,8 +1550,8 @@ bool MuseScreen::IsActive() {
 }
 
 void MuseScreen::OnTalkKey(bool pressed) {
-    // TODO(Muse 对话)：按下开始录音，抬起结束并上传。音频接口见 sysmgmt/audio/audio_runtime.h 的 Pcm* 系列。
-    ESP_LOGD(kTag, "talk key %s", pressed ? "down" : "up");
+    // 对话里按住即录语音便签；语音模式里按住说话、朗读时按下打断；其余视图长按进语音模式
+    MuseChatViewTalkKey(pressed, s_ui.screen != nullptr && s_view == MuseView::Chat);
 }
 
 void MuseScreen::PrepareLeave() {
@@ -1482,7 +1573,7 @@ lv_obj_t* MuseScreen::Create() {
     s_restore = {};
     StopAutoOrient();
     s_ui = {};
-    s_view = restore.valid ? restore.view : MuseView::Reader;
+    s_view = restore.valid ? restore.view : HomeView();
     s_current_id = restore.valid ? restore.current_id : 0;
     s_board_mode = restore.valid ? restore.mode : MuseBoardMode::Overview;
     s_detail_from = restore.valid ? restore.detail_from : MuseBoardMode::Overview;
@@ -1500,6 +1591,7 @@ lv_obj_t* MuseScreen::Create() {
     s_pair_wanted = false;
     s_status_text.clear();
     ScreenSetIsHome(false);
+    MuseChatViewSetHost({[] { RequestView(MuseView::Chat); }, [] { RequestView(MuseView::Chat); }});
 
     // 先定方向再搭页面：后面的尺寸都取自当前逻辑分辨率（做法同阅读器）
     ReaderTarget target;
