@@ -37,6 +37,9 @@ class Service : public SessionHost {
   void GetStatus(muse_link_status_t* out);
   muse_link_err_t Request(const muse_link_request_t* req, int* status_out, char* resp,
                           size_t resp_cap, size_t* resp_len);
+  muse_link_err_t StreamOpen(const muse_link_request_t* req, const muse_link_stream_handlers_t* handlers,
+                             muse_link_stream_t* out);
+  void StreamClose(muse_link_stream_t id);
 
   // SessionHost
   Control PollControl() override { return stop_ ? kStop : kick_ ? kKick : kContinue; }
@@ -70,6 +73,7 @@ class Service : public SessionHost {
   Endpoint endpoint_;
   muse_link_tokens_t* tokens_ = nullptr;
   RequestSlot slot_;
+  StreamTable streams_;
 
   std::atomic<bool> running_{false};
   std::atomic<bool> stop_{false};
@@ -271,6 +275,7 @@ void Service::Loop() {
     params.vm_token = vm->auth_token;
     params.cfg = cfg_;
     params.slot = &slot_;
+    params.streams = &streams_;
     params.host = this;
     vms.clear();  // 其余 VM 的 token 不必留在内存里
     ML_LOGI("connecting");
@@ -417,6 +422,54 @@ muse_link_err_t Service::Request(const muse_link_request_t* req, int* status_out
   }
 }
 
+muse_link_err_t Service::StreamOpen(const muse_link_request_t* req,
+                                    const muse_link_stream_handlers_t* handlers,
+                                    muse_link_stream_t* out) {
+  if (out) *out = 0;
+  if (!req || !req->method || !*req->method || !req->path || req->path[0] != '/' ||
+      (req->body_len && !req->body) || !handlers || !handlers->on_end || !out) {
+    return MUSE_LINK_ERR_FAILED;
+  }
+  if (!running_) return MUSE_LINK_ERR_NOT_CONNECTED;
+  std::lock_guard<std::mutex> lock(streams_.mu);
+  if (!streams_.ready) return MUSE_LINK_ERR_NOT_CONNECTED;
+  for (StreamSlot& slot : streams_.slots) {
+    if (slot.state != StreamSlot::kFree) continue;
+    // 拷走请求：调用方返回后即可释放自己的缓冲。内存不足时 std::string 抛异常，这里接住。
+    try {
+      slot.method = req->method;
+      slot.path = req->path;
+      slot.content_type = req->content_type ? req->content_type : "";
+      slot.accept = req->accept ? req->accept : "";
+      slot.body.assign(static_cast<const char*>(req->body ? req->body : ""), req->body_len);
+    } catch (...) {
+      std::string().swap(slot.body);
+      return MUSE_LINK_ERR_NO_MEM;
+    }
+    slot.gadget_api = req->gadget_api;
+    slot.head_timeout_ms = req->timeout_ms ? req->timeout_ms : kDefaultRequestTimeoutMs;
+    slot.handlers = *handlers;
+    slot.stream_id = 0;
+    slot.head_seen = false;
+    slot.id = streams_.next_id++;
+    if (streams_.next_id == 0) streams_.next_id = 1;
+    slot.state = StreamSlot::kPending;
+    *out = slot.id;
+    return MUSE_LINK_OK;
+  }
+  return MUSE_LINK_ERR_BUSY;
+}
+
+void Service::StreamClose(muse_link_stream_t id) {
+  if (!id) return;
+  std::lock_guard<std::mutex> lock(streams_.mu);
+  for (StreamSlot& slot : streams_.slots) {
+    if (slot.id == id && (slot.state == StreamSlot::kPending || slot.state == StreamSlot::kOpen)) {
+      slot.state = StreamSlot::kClosing;
+    }
+  }
+}
+
 }  // namespace
 }  // namespace ml
 
@@ -453,3 +506,11 @@ extern "C" muse_link_err_t muse_link_request(const muse_link_request_t* request,
                                              char* resp, size_t resp_cap, size_t* resp_len) {
   return ml::g_service.Request(request, status_out, resp, resp_cap, resp_len);
 }
+
+extern "C" muse_link_err_t muse_link_stream_open(const muse_link_request_t* request,
+                                                 const muse_link_stream_handlers_t* handlers,
+                                                 muse_link_stream_t* out) {
+  return ml::g_service.StreamOpen(request, handlers, out);
+}
+
+extern "C" void muse_link_stream_close(muse_link_stream_t stream) { ml::g_service.StreamClose(stream); }

@@ -55,6 +55,34 @@ struct RequestSlot {
   void EndSession();
 };
 
+// muse_link_stream_open() 的流槽。调用方只在 mu 下改 state（打开、标记关闭）；
+// 其余字段在槽非空闲期间只由会话任务读写，槽由会话任务在 on_end 之后释放。
+struct StreamSlot {
+  enum State : uint8_t {
+    kFree,
+    kPending,  // 调用方已填好，等会话发出
+    kOpen,     // 已发出（或正在发），等响应头或正在收响应体
+    kClosing,  // 调用方要关：会话发 Reset（已发出时）后以 CLOSED 结束
+  };
+  State state = kFree;
+  muse_link_stream_t id = 0;
+  muse_link_stream_handlers_t handlers = {};
+  std::string method, path, content_type, accept, body;
+  bool gadget_api = false;
+  uint32_t head_timeout_ms = 0;
+  // 以下只由会话任务读写
+  int64_t stream_id = 0;   // 0 = 还没发出
+  uint64_t deadline_ms = 0;
+  bool head_seen = false;
+};
+
+struct StreamTable {
+  std::mutex mu;
+  bool ready = false;  // 当前有已注册的会话
+  uint32_t next_id = 1;
+  StreamSlot slots[MUSE_LINK_MAX_STREAMS];
+};
+
 // 会话向服务循环要的东西。
 class SessionHost {
  public:
@@ -71,6 +99,7 @@ struct SessionParams {
   std::string vm_token;  // 绝不能进日志
   const muse_link_config_t* cfg = nullptr;
   RequestSlot* slot = nullptr;
+  StreamTable* streams = nullptr;
   SessionHost* host = nullptr;
 };
 
