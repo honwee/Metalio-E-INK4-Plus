@@ -43,6 +43,7 @@
 #include "ui/common/runtime/input/vk_key_handler.h"
 #include "ui/common/runtime/dev_bridge_minutes.h"
 #include "ui/common/runtime/dev_bridge_sms.h"
+#include "ui/common/runtime/dev_bridge_esim.h"
 
 static const char* TAG = "DevBridge";
 
@@ -1136,6 +1137,8 @@ static bool HandleLine(const char* line) {
         // 听记：minutes_list / minutes_open / minutes_refresh，见 dev_bridge_minutes.cc
     } else if (DevBridgeSmsHandle(name, root, Reply)) {
         // 蜂窝 AT 透传与短信调试命令，见 dev_bridge_sms.cc
+    } else if (DevBridgeEsimHandle(name, root, Reply)) {
+        // eSIM 配置调试命令，见 dev_bridge_esim.cc
     } else {
         ReplyStatus(name, false, "unknown_cmd");
     }

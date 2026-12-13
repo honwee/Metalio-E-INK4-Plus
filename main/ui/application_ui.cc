@@ -7,6 +7,7 @@
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
 #include "ui/apps/cloud/cloud_screen.h"
 #include "ui/apps/settings/settings_screen.h"
+#include "ui/apps/settings/esim/esim_screen.h"
 #include "ui/application_ui.h"
 #include "ui/common/runtime/display_ui.h"
 #include "ui/common/runtime/dev_bridge.h"
@@ -42,6 +43,7 @@
 #include "business/telephony/phone_call.h"
 #include "business/telephony/sms_service.h"
 #include "assets/lang_sms.h"
+#include "assets/lang_esim.h"
 #include "ui/common/widgets/screen_common.h"
 
 static constexpr const char* TAG = "ApplicationUi";
@@ -63,13 +65,14 @@ static const UiApplicationEntry kApplications[] = {
     #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     {UiAppId::Phone, "A:ic_app_home_phone.spng", &LangString_HOME_APP_PHONE, PhoneScreen::Create},
     #endif
+    {UiAppId::Esim, "A:ic_app_home_esim.spng", &LangString_HOME_APP_ESIM, EsimScreen::Create},
 };
 static bool s_cellular_hardware = false; // 首次建屏传入的硬件能力，运行期不变
 static lv_obj_t* s_pending_origin = nullptr; // 请求来源，仅用于比较，不解引用
 static UiAppId s_pending_app = UiAppId::None; // 等待待机硬件及唤醒首帧完成的应用请求
 
 static const UiApplicationEntry* FindApplication(UiAppId id) {
-    if (id == UiAppId::Phone && !s_cellular_hardware) {
+    if ((id == UiAppId::Phone || id == UiAppId::Esim) && !s_cellular_hardware) {
         return nullptr;
     }
     for (const auto& entry : kApplications) {
@@ -201,6 +204,7 @@ void UiInitializeApplications() {
 #endif
     MuseScreen::InstallNotifications();
     MinutesScreen::InstallHooks();
+    EsimUiInstallNotifications();
     // 待机桌搭简报：登记「新简报到达」钩子并在后台打开 SD 大字体、预热字形（SD 还没挂好时等简报读入后再做）
     MuseDeskPrepare();
     // AI 键（默认 BOOT）：任何页面打开 Muse；在 Muse 页面时把按下/抬起交给页面（按住说话的预留入口）

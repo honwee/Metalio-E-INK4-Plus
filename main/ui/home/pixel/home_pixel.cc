@@ -293,10 +293,17 @@ void HomePixel_FillAppsPage() {
     while (lv_obj_get_child_count(s.root) > s_app_child_start) {
         lv_obj_delete(lv_obj_get_child(s.root, s_app_child_start));
     }
-    // 与 kBuiltinSlashApps 顺序一致：Muse、阅读、听记、设置（壁纸与传输已移入设置）。
-    const char* icons[] = {"A:ic_px_ai.spng", "A:ic_px_book.spng", "A:ic_px_minutes.spng",
-                           "A:ic_px_setting.spng"};
-    const int icon_count = static_cast<int>(sizeof(icons) / sizeof(icons[0]));
+    // 像素图标按应用标识取，不依赖首页顺序；电话等没有像素图标的应用沿用普通图标
+    auto pixel_icon_of = [](UiAppId id) -> const char* {
+        switch (id) {
+            case UiAppId::Muse: return "A:ic_px_ai.spng";
+            case UiAppId::Book: return "A:ic_px_book.spng";
+            case UiAppId::Minutes: return "A:ic_px_minutes.spng";
+            case UiAppId::Settings: return "A:ic_px_setting.spng";
+            case UiAppId::Esim: return "A:ic_px_esim.spng";
+            default: return nullptr;
+        }
+    };
     const int grid_left = X(64), grid_width = X(700);
     const int caption_height = TextFont()->line_height;
     const int row_gap = std::max<int>(Y(28), caption_height);
@@ -310,7 +317,8 @@ void HomePixel_FillAppsPage() {
                           kSlashApps[app]);
         auto* icon = lv_image_create(card);
         const int icon_edge = std::max<int>(1, std::min<int>(X(104), edge - X(16)));
-        Home_SetAppIcon(icon, kSlashApps[app], icon_edge, app < icon_count ? icons[app] : nullptr);
+        const char* pixel_icon = pixel_icon_of(kSlashApps[app].builtin_id);
+        Home_SetAppIcon(icon, kSlashApps[app], icon_edge, pixel_icon);
         lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
         lv_obj_set_style_image_recolor(icon, UiColorForeground(), 0);
         lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);

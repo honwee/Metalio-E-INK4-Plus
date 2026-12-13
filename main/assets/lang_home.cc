@@ -527,6 +527,69 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SETTINGS_NET_OWN_NUMBER_INPUT_HINT, "例如 +44 7700 900123", "e.g. +44 7700 900123") \
     X(SETTINGS_NET_OWN_NUMBER_INVALID, "号码格式不对", "Invalid number") \
     X(SETTINGS_NET_OWN_NUMBER_NO_SIM, "还没读到 SIM 卡标识，请等 4G 连上后再填", "SIM not identified yet. Try again after 4G connects.") \
+    X(HOME_APP_ESIM, "eSIM", "eSIM") \
+    X(ESIM_TITLE, "eSIM 配置", "eSIM profiles") \
+    X(ESIM_ENTRY_NEED_EXT, "需先切到外置卡", "Switch to external SIM") \
+    X(ESIM_NEED_EXTERNAL, "eSIM 配置只适用于插在外置卡槽里、可写入多个 eSIM 的卡。\n请先到 设置 → 蜂窝网络 切换到外置卡，并确认 4G 已开启。", "eSIM profiles work only with a multi-profile card in the external SIM slot.\nSwitch to the external SIM in Settings → Cellular and make sure 4G is on.") \
+    X(ESIM_GO_CELLULAR, "前往蜂窝网络设置", "Open cellular settings") \
+    X(ESIM_READING, "正在读取卡片…", "Reading card…") \
+    X(ESIM_RELOAD, "重新读取", "Reload") \
+    X(ESIM_CARD_SECTION, "卡片", "Card") \
+    X(ESIM_CARD_FMT, "卡片 %d（%s）", "Card %d (%s)") \
+    X(ESIM_EID, "EID", "EID") \
+    X(ESIM_EID_TAP_HINT, "点 EID 可显示完整号码", "Tap EID to show it in full") \
+    X(ESIM_FREE_SPACE, "剩余空间", "Free space") \
+    X(ESIM_FREE_FMT, "%u KB", "%u KB") \
+    X(ESIM_VERSION, "规范版本", "SGP.22 version") \
+    X(ESIM_PRODUCT, "卡片型号", "Card model") \
+    X(ESIM_PROFILES, "配置", "Profiles") \
+    X(ESIM_NO_PROFILES, "这张卡上还没有配置", "No profiles on this card yet") \
+    X(ESIM_PROFILES_FAILED, "读取配置列表失败", "Couldn't read the profile list") \
+    X(ESIM_STATE_ENABLED, "已启用", "Enabled") \
+    X(ESIM_STATE_DISABLED, "未启用", "Disabled") \
+    X(ESIM_CLASS_TEST, "测试", "Test") \
+    X(ESIM_CLASS_PROVISIONING, "预置", "Provisioning") \
+    X(ESIM_CLASS_OPERATIONAL, "运营", "Operational") \
+    X(ESIM_UNNAMED, "未命名配置", "Unnamed profile") \
+    X(ESIM_NOTIFICATIONS_FMT, "待发通知 %d 条（暂不发送）", "%d pending notification(s) (not sent yet)") \
+    X(ESIM_ACTION_ENABLE, "启用", "Enable") \
+    X(ESIM_ACTION_NICKNAME, "改昵称", "Rename") \
+    X(ESIM_ENABLE_CONFIRM_FMT, "启用「%s」？\n\n切换会断网约 30–60 秒，期间 Muse、短信、VoWiFi 暂停，完成后设备自动重启。\n%s", "Enable “%s”?\n\nThe connection drops for about 30–60 s; Muse, SMS and VoWiFi pause, then the device restarts.\n%s") \
+    X(ESIM_RULE_AUTO_FMT, "重启后 %d 秒内没联网会自动切回原配置。", "If there's no connection within %d s after restart, it switches back automatically.") \
+    X(ESIM_RULE_MANUAL_FMT, "重启后 %d 秒内没联网会提示你一键切回原配置。", "If there's no connection within %d s after restart, you'll be offered a one-tap switch back.") \
+    X(ESIM_ENABLING, "正在启用配置…", "Enabling profile…") \
+    X(ESIM_RADIO_OFF, "正在断开网络…", "Disconnecting…") \
+    X(ESIM_RADIO_ON, "正在重新连接…", "Reconnecting…") \
+    X(ESIM_REBOOT_FMT, "已切换，%d 秒后重启", "Switched. Restarting in %d s") \
+    X(ESIM_REBOOTING, "正在重启…", "Restarting…") \
+    X(ESIM_NICK_TITLE, "配置昵称", "Profile nickname") \
+    X(ESIM_NICK_HINT, "输入昵称，留空则清除", "Enter a nickname (empty to clear)") \
+    X(ESIM_NICK_SAVING, "正在保存昵称…", "Saving nickname…") \
+    X(ESIM_NICK_SAVED, "昵称已保存", "Nickname saved") \
+    X(ESIM_NICK_TOO_LONG, "昵称太长（最多 64 字节）", "Nickname too long (64 bytes max)") \
+    X(ESIM_AUTO_ROLLBACK, "自动切回", "Auto switch back") \
+    X(ESIM_AUTO_ROLLBACK_HINT_FMT, "切换配置后 %d 秒内没联网时，不再询问，直接切回原配置。", "If there's no connection within %d s after switching, switch back without asking.") \
+    X(ESIM_GUARD_WATCHING, "刚切换过配置，正在确认能否联网…", "Profile just switched; checking the connection…") \
+    X(ESIM_GUARD_OFFER, "新配置没能联网，可以切回原配置。", "The new profile couldn't connect. You can switch back.") \
+    X(ESIM_ROLLBACK_PROMPT_FMT, "切换 eSIM 配置后 %d 秒仍未联网。\n切回原来的配置？", "No connection %d s after switching eSIM profile.\nSwitch back to the previous profile?") \
+    X(ESIM_ROLLBACK, "切回原配置", "Switch back") \
+    X(ESIM_KEEP, "保留当前", "Keep current") \
+    X(ESIM_ROLLING_BACK, "正在切回原配置…", "Switching back…") \
+    X(ESIM_FAIL_NOT_CELLULAR, "当前不是 4G 模式", "Not in 4G mode") \
+    X(ESIM_FAIL_CELL_OFF, "4G 已关闭", "4G is off") \
+    X(ESIM_FAIL_INTERNAL, "当前用的是内置卡，请先切到外置卡", "Using the built-in SIM. Switch to the external SIM first.") \
+    X(ESIM_FAIL_MODEM, "4G 模块未就绪，请稍后重试", "4G module not ready. Try again later.") \
+    X(ESIM_FAIL_BUSY, "4G 模块忙，请稍后重试", "4G module busy. Try again later.") \
+    X(ESIM_FAIL_CALL, "通话中，暂不能操作", "Not available during a call") \
+    X(ESIM_FAIL_NO_SIM, "没有检测到外置卡", "No external SIM detected") \
+    X(ESIM_FAIL_NOT_EUICC, "这张卡不支持多 eSIM 管理（没找到 ISD-R）", "This card doesn't support eSIM management (no ISD-R found)") \
+    X(ESIM_FAIL_MODEM_REJECTED, "4G 模块拒绝访问卡片应用", "The 4G module refused access to the card") \
+    X(ESIM_FAIL_CHANNEL, "与卡片通信失败", "Card communication failed") \
+    X(ESIM_FAIL_NOT_FOUND, "卡上找不到这个配置", "Profile not found on the card") \
+    X(ESIM_FAIL_ALREADY, "这个配置已经在使用", "This profile is already in use") \
+    X(ESIM_FAIL_CARD_FMT, "卡片拒绝了操作（%s）", "The card refused (%s)") \
+    X(ESIM_FAIL_NO_PREVIOUS, "没有可以切回的原配置", "No previous profile to switch back to") \
+    X(ESIM_FAIL_RADIO, "网络重启失败，请稍后重试", "Couldn't restart the radio. Try again later.") \
     X(SETTINGS_TAB_INCOMING, "来电", "Incoming call") \
     X(SETTINGS_INCOMING_ALERT, "来电提醒", "Incoming call alerts") \
     X(SETTINGS_INCOMING_RINGTONE, "来电铃声", "Ringtone") \

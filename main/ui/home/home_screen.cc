@@ -44,14 +44,6 @@ void Home_OnAppNameDraw(lv_event_t* e) {
     lv_draw_label(lv_event_get_layer(e), &dsc, &area);
 }
 
-// Muse 排第一；像素主题按这个顺序给前五项配像素图标（见 HomePixel_FillAppsPage）。
-static constexpr UiAppId kBuiltinApps[] = {
-    UiAppId::Muse, UiAppId::Book, UiAppId::Minutes, UiAppId::Settings,
-};
-
-static constexpr UiAppId kBuiltinSlashApps[] = {
-    UiAppId::Muse, UiAppId::Book, UiAppId::Minutes, UiAppId::Settings,
-};
 
 static AppEntry BuiltinApp(UiAppId id) {
     const auto info = UiGetAppInfo(id);
@@ -98,18 +90,21 @@ void Home_SetAppIcon(lv_obj_t* image, const AppEntry& entry, int edge, const cha
 static void Home_BuildApps() {
     kApps.clear();
     kSlashApps.clear();
-    for (const auto id : kBuiltinApps) {
-        kApps.push_back(BuiltinApp(id));
-    }
-    for (const auto id : kBuiltinSlashApps) {
-        kSlashApps.push_back(BuiltinApp(id));
-    }
+    // 首页顺序：Muse、阅读、电话 / eSIM、听记、设置（无蜂窝硬件时没有电话）
+    auto add = [](UiAppId id) {
+        if (UiGetAppInfo(id).name != nullptr) {
+            kApps.push_back(BuiltinApp(id));
+            kSlashApps.push_back(BuiltinApp(id));
+        }
+    };
+    add(UiAppId::Muse);
+    add(UiAppId::Book);
     #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
-    if (UiGetAppInfo(UiAppId::Phone).name != nullptr) {
-        kApps.push_back(BuiltinApp(UiAppId::Phone));
-        kSlashApps.push_back(BuiltinApp(UiAppId::Phone));
-    }
+    add(UiAppId::Phone);
     #endif
+    add(UiAppId::Esim);
+    add(UiAppId::Minutes);
+    add(UiAppId::Settings);
     kTotalApps = static_cast<int>(kApps.size());
     kSlashAppCount = static_cast<int>(kSlashApps.size());
 }

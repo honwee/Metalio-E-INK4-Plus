@@ -672,6 +672,10 @@ lv_obj_t* SettingsScreen::CreateNetwork() {
     return CreateInternal();
 }
 
+lv_obj_t* SettingsScreen::CreateCellular() {
+    return CreateCellularSettings();
+}
+
 lv_obj_t* SettingsScreen::CreateBluetooth() {
     s_pending_tab = SettingsTab::kBluetooth;
     return CreateInternal();
