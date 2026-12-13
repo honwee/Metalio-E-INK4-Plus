@@ -301,6 +301,7 @@ void HomePixel_FillAppsPage() {
             case UiAppId::Minutes: return "A:ic_px_minutes.spng";
             case UiAppId::Settings: return "A:ic_px_setting.spng";
             case UiAppId::Esim: return "A:ic_px_esim.spng";
+            case UiAppId::Remote: return "A:ic_px_remote.spng";
             default: return nullptr;
         }
     };

@@ -510,6 +510,51 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(VOWIFI_BAD_CONFIG, "vowifi.txt 格式不对：第一行设备 ID，第二行十六进制令牌。", "vowifi.txt is invalid: line 1 device ID, line 2 hex token.") \
     X(VOWIFI_NO_SD, "读不到存储卡。", "Can't read the memory card.") \
     X(VOWIFI_NEED_4G_HINT, "SIM 卡在 4G 模组里：需切到 4G 模式并开启 4G。", "The SIM is in the 4G module: switch to 4G mode and turn 4G on.") \
+    X(HOME_APP_REMOTE, "遥控器", "Remote") \
+    X(REMOTE_TITLE, "Mac 遥控器", "Mac Remote") \
+    X(REMOTE_PRESENTER, "副屏", "Presenter") \
+    X(REMOTE_PAIR_NEW, "配对新设备", "Pair new Mac") \
+    X(REMOTE_FORGET, "清除配对", "Forget Macs") \
+    X(REMOTE_STATE_OFF, "蓝牙未开启", "Bluetooth off") \
+    X(REMOTE_STATE_STARTING, "正在打开蓝牙…", "Starting Bluetooth…") \
+    X(REMOTE_STATE_ADVERTISING, "等待 Mac 回连…", "Waiting for your Mac…") \
+    X(REMOTE_STATE_PAIRING, "可被发现：在 Mac 的蓝牙设置里连接「Metalio 遥控器」", "Discoverable: connect “Metalio 遥控器” in your Mac's Bluetooth settings") \
+    X(REMOTE_STATE_CONNECTED, "已连上，正在加密…", "Connected, securing…") \
+    X(REMOTE_STATE_READY_FMT, "已连接：%s", "Connected: %s") \
+    X(REMOTE_STATE_SUSPENDED, "蓝牙暂时让给 Muse 配对", "Bluetooth paused for Muse pairing") \
+    X(REMOTE_STATE_ERROR, "蓝牙启动失败，请返回重进", "Bluetooth failed. Leave and reopen.") \
+    X(REMOTE_HOST_UNKNOWN, "Mac", "Mac") \
+    X(REMOTE_LAST_HOST_FMT, "上次连接：%s", "Last: %s") \
+    X(REMOTE_BONDS_FMT, "已配对 %d 台", "%d paired") \
+    X(REMOTE_NO_BOND, "尚未配对", "Not paired") \
+    X(REMOTE_PREV, "上一页", "Previous") \
+    X(REMOTE_NEXT, "下一页", "Next") \
+    X(REMOTE_BLACK, "黑屏", "Black") \
+    X(REMOTE_START, "开始放映", "Start show") \
+    X(REMOTE_STOP, "退出放映", "End show") \
+    X(REMOTE_TOUCHPAD_HINT, "触控板\n拖动移动指针 · 轻点单击", "Touchpad\nDrag to move · Tap to click") \
+    X(REMOTE_NOT_CONNECTED, "Mac 未连接，按键未发送", "Mac not connected. Key not sent.") \
+    X(REMOTE_TIMER, "计时", "Timer") \
+    X(REMOTE_COUNTDOWN_OFF, "倒计时 关", "Countdown off") \
+    X(REMOTE_COUNTDOWN_FMT, "倒计时 %d 分", "Countdown %d min") \
+    X(REMOTE_COUNTDOWN_MAC_FMT, "倒计时 %d 分 (Mac)", "Countdown %d min (Mac)") \
+    X(REMOTE_RESET, "重置", "Reset") \
+    X(REMOTE_VIEW_SCRIPT, "口播稿", "Script") \
+    X(REMOTE_VIEW_SLIDES, "缩略图", "Slides") \
+    X(REMOTE_VIEW_REMOTE, "遥控", "Remote") \
+    X(REMOTE_NEXT_TITLE_FMT, "下一页：%s", "Next: %s") \
+    X(REMOTE_NEXT_LABEL, "下一页", "Next") \
+    X(REMOTE_LAST_SLIDE, "（已是最后一页）", "(Last slide)") \
+    X(REMOTE_NO_NOTES, "（本页没有备注）", "(No notes on this slide)") \
+    X(REMOTE_NO_SCRIPT, "（本页没有口播稿）", "(No script for this slide)") \
+    X(REMOTE_NO_IMAGE, "无预览", "No preview") \
+    X(REMOTE_COMPANION_OFF, "Mac 伴侣程序未连接。在 Mac 上打开 Metalio Presenter 后，这里会显示下一页预览、备注与口播稿；计时与翻页现在就能用。", "Mac companion not connected. Open Metalio Presenter on your Mac to see the next slide, notes and script here. Timer and page turning work now.") \
+    X(REMOTE_PAGE_FMT, "%d / %d", "%d / %d") \
+    X(REMOTE_PAGE_ONLY_FMT, "第 %d 页", "Slide %d") \
+    X(REMOTE_PAGE_UNKNOWN, "– / –", "– / –") \
+    X(REMOTE_PAIRING_STARTED, "已打开配对 3 分钟：在 Mac 的蓝牙设置里连接", "Pairing open for 3 minutes. Connect from your Mac's Bluetooth settings.") \
+    X(REMOTE_FORGOT, "已清除配对；Mac 上也请「忘记此设备」", "Forgot all. Also remove this device on your Mac.") \
+    X(REMOTE_FORGET_CONFIRM, "清除全部已配对的 Mac？", "Forget all paired Macs?") \
     X(SETTINGS_TAB_INCOMING, "来电", "Incoming call") \
     X(SETTINGS_INCOMING_ALERT, "来电提醒", "Incoming call alerts") \
     X(SETTINGS_INCOMING_RINGTONE, "来电铃声", "Ringtone") \

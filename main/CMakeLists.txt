@@ -321,6 +321,7 @@ file(GLOB PHONE_SRCS ${APP_SOURCE_GLOB_FLAGS}
 file(GLOB MUSE_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/muse/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/minutes/*.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/remote/*.cc"
 )
 
 file(GLOB READER_SRCS ${APP_SOURCE_GLOB_FLAGS}
@@ -344,6 +345,7 @@ file(GLOB FEATURE_SERVICE_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/business/ime/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/muse/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/minutes/*.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/business/remote/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/wallpaper/*.cc"
 )
 
