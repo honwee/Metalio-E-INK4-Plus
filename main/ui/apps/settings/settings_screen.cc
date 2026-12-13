@@ -25,6 +25,7 @@
 #include "ui/apps/settings/settings_weather_tab.h"
 #include "ui/apps/settings/settings_test/settings_test_tab.h"
 #include "ui/apps/settings/settings_screen.h"
+#include "ui/application_ui.h"
 #include "ui/apps/settings/settings_keys.h"
 #include "assets/lang_charging.h"
 #include "assets/lang_config.h"
@@ -429,6 +430,28 @@ static void CreateHomeRow(lv_obj_t* parent, SettingsTab id) {
     lv_obj_move_to_index(icon, 0);
 }
 
+// 首页移走的应用（壁纸、文件传输）在设置首页里作为入口行，点进去打开原应用页面
+static void OnAppRowClicked(lv_event_t* event) {
+    const auto id = static_cast<UiAppId>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
+    s_ui.home_offset = lv_obj_get_scroll_y(s_ui.content_page);
+    lv_async_call([](void* data) { UiOpenApp(static_cast<UiAppId>(reinterpret_cast<intptr_t>(data))); },
+                  reinterpret_cast<void*>(static_cast<intptr_t>(id)));
+}
+
+static void CreateAppRow(lv_obj_t* parent, UiAppId id, const char* icon_text) {
+    const auto info = UiGetAppInfo(id);
+    if (info.name == nullptr) {
+        return;
+    }
+    auto* row = SettingsCreateListRow(parent, info.name, "", OnAppRowClicked, static_cast<int>(id));
+    auto* icon = lv_label_create(row);
+    lv_label_set_text(icon, icon_text);
+    lv_obj_set_style_text_font(icon, &font_awesome_30_1, 0);
+    lv_obj_set_width(icon, UiSx(24));
+    lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_move_to_index(icon, 0);
+}
+
 static void ShowHome() {
     TearDownActiveTab();
     lv_obj_clean(s_ui.content_page);
@@ -446,6 +469,7 @@ static void ShowHome() {
     for (auto id : {SettingsTab::kTheme, SettingsTab::kFont, SettingsTab::kFrontlight, SettingsTab::kScreen}) {
         CreateHomeRow(display, id);
     }
+    CreateAppRow(display, UiAppId::Wallpaper, FONT_AWESOME_IMAGE);
     SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_PREFERENCES);
     auto* preferences = SettingsCreateListGroup(s_ui.content_page);
     for (auto id : {
@@ -458,6 +482,7 @@ static void ShowHome() {
     }
     SettingsCreateSectionTitle(s_ui.content_page, LangString_SETTINGS_SYSTEM);
     auto* system = SettingsCreateListGroup(s_ui.content_page);
+    CreateAppRow(system, UiAppId::Cloud, FONT_AWESOME_CLOUD_ARROW_UP);
     for (auto id : {SettingsTab::kDateTime, SettingsTab::kTest, SettingsTab::kLog, SettingsTab::kAbout}) {
         CreateHomeRow(system, id);
     }
