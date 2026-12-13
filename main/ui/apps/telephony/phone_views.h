@@ -3,6 +3,7 @@
 #include <string>
 #include <string_view>
 #include <lvgl.h>
+#include "business/telephony/phone_call.h"
 #include "business/telephony/phone_contacts.h"
 #include "ui/common/drawing/ui_scale.h"
 
@@ -262,3 +263,6 @@ void SmsComposeViewDestroy();
 
 /** @brief 短信页显示用的对方名称：联系人姓名优先，否则格式化号码或原样的字母数字名称。 */
 std::string SmsDisplayName(const PhoneContactList& contacts, const std::string& address);
+
+// 通话结束原因的提示文字（无需提示时返回空串）
+const char* PhoneEndText(PhoneCallEnd end);

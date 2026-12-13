@@ -39,7 +39,7 @@ static void RefreshNumber() {
     lv_label_set_text(s_ui.number_lbl, PhoneFormatNumber(s_number).c_str());
 }
 
-static const char* EndText(PhoneCallEnd end) {
+const char* PhoneEndText(PhoneCallEnd end) {
     switch (end) {
         case PhoneCallEnd::LocalHangup:
             return LangString_PHONE_ENDED;
@@ -87,7 +87,7 @@ static void ApplySnapshot(const PhoneCallSnapshot& snap) {
     }
     const char* status = snap.incoming && snap.last_end == PhoneCallEnd::AudioRouteFailed
                              ? LangString_PHONE_ANSWER_FAILED
-                             : EndText(snap.last_end);
+                             : PhoneEndText(snap.last_end);
     lv_label_set_text(s_ui.status_lbl, status);
 }
 

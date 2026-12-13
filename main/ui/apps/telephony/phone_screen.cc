@@ -331,6 +331,15 @@ static void PollViews() try {
     const PhoneCallSnapshot snap = PhoneCallGetSnapshot();
     if (snap.sequence != s_seen_call_sequence) {
         s_seen_call_sequence = snap.sequence;
+        // 去电未接通就结束（VoLTE 未注册、拨号失败、无 4G 等）：拨号键盘已收起，结束原因改用提示条显示
+        if (snap.phase == PhoneCallPhase::Idle && !snap.incoming && snap.last_end != PhoneCallEnd::None &&
+            snap.last_end != PhoneCallEnd::AudioRouteFailed && snap.last_end != PhoneCallEnd::LocalHangup &&
+            snap.last_end != PhoneCallEnd::RemoteHangup) {
+            const char* text = PhoneEndText(snap.last_end);
+            if (text != nullptr && text[0] != '\0') {
+                ScreenShowToast(text);
+            }
+        }
         if (snap.phase == PhoneCallPhase::Idle && snap.last_end == PhoneCallEnd::AudioRouteFailed && !snap.incoming) {
             const char* reason = LangString_PHONE_AUDIO_IO;
             switch (snap.audio_route_error) {
