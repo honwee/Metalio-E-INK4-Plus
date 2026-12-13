@@ -648,6 +648,101 @@ static size_t CharsToBytes(const std::string& text, size_t chars) {
     return at;
 }
 
+// 句末标点：全角 。！？；（含半角句点形式的「．」），后面紧跟的右引号、右括号算在这一句里
+static size_t SentenceMarkAt(const std::string& text, size_t at) {
+    static const char* const kWide[] = {"\xE3\x80\x82", "\xEF\xBC\x81", "\xEF\xBC\x9F", "\xEF\xBC\x9B", "\xEF\xBC\x8E"};
+    for (const char* mark : kWide) {
+        if (text.compare(at, 3, mark) == 0) {
+            return 3;
+        }
+    }
+    // 半角 . ! ? ; 只在后面是空白、结尾或非 ASCII（中文）时算句末，「6.2」「v1.0」里的点不算
+    const char c = text[at];
+    if (c == '.' || c == '!' || c == '?' || c == ';') {
+        if (at + 1 >= text.size()) {
+            return 1;
+        }
+        const auto next = static_cast<unsigned char>(text[at + 1]);
+        if (next == ' ' || next == '\t' || next >= 0x80) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+std::vector<size_t> MuseSentenceEnds(const std::string& text) {
+    static const char* const kClosers[] = {"\xE2\x80\x9D", "\xE2\x80\x99", "\xE3\x80\x8D", "\xE3\x80\x8F",
+                                           "\xEF\xBC\x89", "\xE3\x80\x8B", ")", "\"", "'"};
+    std::vector<size_t> ends;
+    for (size_t at = 0; at < text.size();) {
+        size_t n = SentenceMarkAt(text, at);
+        if (n == 0) {
+            at += Utf8Step(text, at);
+            continue;
+        }
+        at += n;
+        for (bool more = true; more && at < text.size();) {
+            more = false;
+            for (const char* closer : kClosers) {
+                const size_t len = std::strlen(closer);
+                if (text.compare(at, len, closer) == 0) {
+                    at += len;
+                    more = true;
+                    break;
+                }
+            }
+        }
+        if (ends.empty() || ends.back() != at) {
+            ends.push_back(at);
+        }
+    }
+    return ends;
+}
+
+static bool IsWordByte(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+}
+
+// 单词内部的连接符（6.2、e-ink、don't）：前后都是单词字符时不在这里断
+static bool IsWordJoin(const std::string& text, size_t at) {
+    const char c = text[at];
+    return (c == '.' || c == '-' || c == '\'' || c == ',') && at > 0 && at + 1 < text.size() &&
+           IsWordByte(text[at - 1]) && IsWordByte(text[at + 1]);
+}
+
+std::string MuseClipAtWord(const std::string& text, size_t limit_bytes) {
+    if (limit_bytes >= text.size()) {
+        return text;
+    }
+    const size_t hard = MuseUtf8Prefix(text, limit_bytes);
+    size_t cut = hard;
+    // 断点落在英文单词 / 数字串中间：退到这个词的开头
+    if (cut > 0 && (IsWordByte(text[cut]) || IsWordJoin(text, cut)) &&
+        (IsWordByte(text[cut - 1]) || IsWordJoin(text, cut - 1))) {
+        while (cut > 0 && (IsWordByte(text[cut - 1]) || IsWordJoin(text, cut - 1))) {
+            --cut;
+        }
+    }
+    std::string head = text.substr(0, cut);
+    // 去掉末尾的逗号、句号、顿号、分号、冒号与空格再补省略号
+    static const char* const kTrailing[] = {"\xEF\xBC\x8C", "\xE3\x80\x82", "\xE3\x80\x81", "\xEF\xBC\x9B",
+                                            "\xEF\xBC\x9A", " ", ",", ";", ":", "-", "("};
+    for (bool trimmed = true; trimmed && !head.empty();) {
+        trimmed = false;
+        for (const char* mark : kTrailing) {
+            if (EndsWith(head, mark)) {
+                head.resize(head.size() - std::strlen(mark));
+                trimmed = true;
+            }
+        }
+    }
+    if (head.empty()) {
+        // 一个词就超过了预算（很长的英文串）：只好按字符截
+        head = text.substr(0, hard);
+    }
+    return head + "\xE2\x80\xA6";
+}
+
 std::string MuseDeskHeroBody(const MuseBriefItem& item, size_t limit_chars) {
     std::string body;
     for (const char c : item.body.empty() ? item.detail : item.body) {
@@ -660,30 +755,20 @@ std::string MuseDeskHeroBody(const MuseBriefItem& item, size_t limit_chars) {
         return body;
     }
     const size_t limit = CharsToBytes(body, limit_chars);
-    // 在限额内找最后一个句末标点（。；），它之后截断
+    // 在限额内找最后一个句末（。！？；及半角句末），它之后截断；太靠前（不到三分之一）就不用
     size_t cut = std::string::npos;
-    for (const char* mark : {kPeriodWide, "\xEF\xBC\x9B"}) {
-        const size_t at = body.rfind(mark, limit >= 3 ? limit - 3 : 0);
-        if (at != std::string::npos && at + 3 <= limit && (cut == std::string::npos || at > cut)) {
-            cut = at;
+    for (const size_t end : MuseSentenceEnds(body)) {
+        if (end <= limit) {
+            cut = end;
         }
     }
     if (cut != std::string::npos && MuseUtf8Chars(body.substr(0, cut)) > limit_chars / 3) {
-        return body.substr(0, cut + 3);
+        std::string head = body.substr(0, cut);
+        Trim(head);
+        return head;
     }
-    std::string head = body.substr(0, limit);
-    // 去掉末尾的逗号、句号、顿号、分号、冒号与空格再补省略号
-    static const char* const kTrailing[] = {"\xEF\xBC\x8C", kPeriodWide, "\xE3\x80\x81", "\xEF\xBC\x9B", kColonWide, " "};
-    for (bool trimmed = true; trimmed && !head.empty();) {
-        trimmed = false;
-        for (const char* mark : kTrailing) {
-            if (EndsWith(head, mark)) {
-                head.resize(head.size() - std::strlen(mark));
-                trimmed = true;
-            }
-        }
-    }
-    return head + "\xE2\x80\xA6";
+    // 没有合适的句末：在词边界截断补「…」，不切断英文单词
+    return MuseClipAtWord(body, limit);
 }
 
 std::string MuseDeskDetail(const MuseBriefItem& item) {

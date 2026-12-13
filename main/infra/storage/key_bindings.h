@@ -93,6 +93,15 @@ bool KeyBindingsPollStorage();
 /** @brief 返回实体按键是否需要作为硬件唤醒输入。 */
 bool KeyBindingsNeedsWake(BindingKey key);
 
+/**
+ * @brief 待机期间另外要能唤醒浅睡的实体键（位序同 BindingKey），例如待机简报用音量键翻页。
+ *        不改绑定、不持久化，只供板级准备唤醒输入；由待机任务在浅睡循环前后设置与清零。
+ */
+void KeyBindingsSetStandbyExtraWake(uint32_t key_mask);
+
+/** @brief 查询该实体键是否在 KeyBindingsSetStandbyExtraWake 的集合里。 */
+bool KeyBindingsStandbyExtraWake(BindingKey key);
+
 /** @brief 查询所选板型是否具备该功能的硬件能力。 */
 bool KeyBindingsActionSupported(BindingAction action);
 

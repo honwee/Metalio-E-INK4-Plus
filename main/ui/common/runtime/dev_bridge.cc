@@ -23,6 +23,7 @@
 #include <freertos/FreeRTOS.h>
 #include "lvgl.h"
 #include "boards/common/input/input.h"
+#include "boards/common/sensor/sc7a20h/accelerometer.h"
 #include "boards/common/storage/sd_access.h"
 #include "business/diagnostics/panel_vcom.h"
 #include "business/muse/muse_briefs.h"
@@ -441,6 +442,66 @@ static void HandleMuseStandbyPreview(const cJSON* root) {
     Reply(s_json);
 }
 
+// {"cmd":"standby_orient_sim","orient":0|1|2|3}
+// 在 muse_standby_preview 打开的预览里模拟重力方向变成 orient（0 竖 / 1 横 / 2 横反 / 3 倒置竖）：
+// 目标方向族已有这一页的位图时走待机转向的同一条路径（解压、同族反向时整体旋转 180°、上墨）。
+static std::atomic<uint32_t> s_orient_sim_seq{0};
+static std::atomic<uint32_t> s_orient_sim_done{0};
+static StandbyPresentation::MuseOrientSimInfo s_orient_sim_info;
+static int s_orient_sim_target = 0;
+
+static void HandleStandbyOrientSim(const cJSON* root) {
+    const cJSON* orient = cJSON_GetObjectItemCaseSensitive(root, "orient");
+    if (!cJSON_IsNumber(orient) || orient->valueint < 0 || orient->valueint > 3) {
+        ReplyStatus("standby_orient_sim", false, "need_orient_0_3");
+        return;
+    }
+    s_orient_sim_target = orient->valueint;
+    const uint32_t seq = s_orient_sim_seq.fetch_add(1) + 1;
+    const bool queued = ScreenLvAsync(
+        [](void* arg) {
+            s_orient_sim_info = StandbyPresentation::MuseOrientSim(s_orient_sim_target);
+            s_orient_sim_done.store(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arg)));
+        },
+        reinterpret_cast<void*>(static_cast<uintptr_t>(seq)));
+    if (!queued) {
+        ReplyStatus("standby_orient_sim", false, "queue_full");
+        return;
+    }
+    const int64_t until = esp_timer_get_time() + 20000000;
+    while (s_orient_sim_done.load() != seq && esp_timer_get_time() < until) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (s_orient_sim_done.load() != seq) {
+        ReplyStatus("standby_orient_sim", false, "timeout");
+        return;
+    }
+    const StandbyPresentation::MuseOrientSimInfo info = s_orient_sim_info;
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"standby_orient_sim\",\"ok\":%s,\"path\":\"%s\",\"from\":%d,\"orient\":%d,\"shown\":%d,"
+             "\"page\":%d,\"ms\":%u,\"frame_bytes_total\":%u,\"psram_free\":%u}",
+             info.ok ? "true" : "false", info.path, info.from, info.orient, info.shown, info.page + 1, info.ms,
+             info.bytes, static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+    Reply(s_json);
+}
+
+// {"cmd":"accel"}：读一次加速度原始值（mg）与按待机转向同一套阈值判定的方向
+static void HandleAccel() {
+    int x = 0, y = 0, z = 0;
+    const bool ok = Accelerometer_ReadNow(&x, &y, &z);
+    static const char* const kNames[] = {"portrait", "landscape", "landscape_rev", "portrait_rev"};
+    const AccelerometerOrientation orient = ok ? Accelerometer_ClassifyOrientation(x, y, true)
+                                               : AccelerometerOrientationUnknown;
+    const char* name = orient >= 0 && orient <= 3 ? kNames[orient] : "unknown";
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"accel\",\"ok\":%s,\"x\":%d,\"y\":%d,\"z\":%d,\"orient\":\"%s\",\"orient_code\":%d,"
+             "\"portrait_up_sign_x\":%d,\"standby_orient\":%s,\"standby_wake_int\":%s}",
+             ok ? "true" : "false", x, y, z, name, static_cast<int>(orient), Accelerometer_PortraitUpSignX(),
+             Accelerometer_StandbyOrientActive() ? "true" : "false",
+             Accelerometer_StandbyOrientWakeArmed() ? "true" : "false");
+    Reply(s_json);
+}
+
 // ---- 天气 ---------------------------------------------------------------------------
 
 static void ReplyWeather(const char* cmd, bool ok, const char* detail) {
@@ -835,6 +896,10 @@ static bool HandleLine(const char* line) {
 #endif
     } else if (!strcmp(name, "muse_standby_preview")) {
         HandleMuseStandbyPreview(root);
+    } else if (!strcmp(name, "standby_orient_sim")) {
+        HandleStandbyOrientSim(root);
+    } else if (!strcmp(name, "accel")) {
+        HandleAccel();
     } else if (!strcmp(name, "weather_set")) {
         HandleWeatherSet(root);
     } else if (!strcmp(name, "weather_refresh")) {

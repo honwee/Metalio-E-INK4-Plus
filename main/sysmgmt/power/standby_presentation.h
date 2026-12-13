@@ -55,6 +55,23 @@ public:
     /** @brief 这次不换页，把下次换页顺延一个间隔（面板电源轨没恢复时用）。任意任务可调。 */
     static void MuseCarouselPostpone();
 
+    /** @brief 简报待机已存好的页数（当前方向族）；0 = 不能翻页。任意任务可调。 */
+    static int MuseReadyPages();
+
+    /** @brief 简报待机可按重力转向（方向设为自动且两个方向族都预渲染成功）。任意任务可调。 */
+    static bool MuseAutoOrient();
+
+    /** @brief 简报待机屏上画面的方向（display_orient.h 取值）。任意任务可调。 */
+    static int MuseShownOrient();
+
+    /**
+     * @brief 待机期间翻页（delta，可为负）和/或换方向（orient，<0 = 不变）：与 MuseCarouselStep 一样在 LVGL 线程
+     *        解压位图上墨并等物理刷新；调用方须已恢复面板电源轨。不能在 LVGL 线程调用。
+     *        restart_carousel：成功后从现在起重新计轮播间隔（手动翻页用）。
+     * @return 刷新成功返回 true；失败时屏上维持原画面
+     */
+    static bool MusePresent(int delta, int orient, bool restart_carousel);
+
     struct MusePreviewInfo {
         bool ok = false;
         int page = 0;
@@ -72,6 +89,23 @@ public:
      * @param orient -1 = 按「简报方向」设置；0 竖屏；1 横屏；2 横屏反向
      */
     static MusePreviewInfo MusePreview(int page, int orient);
+
+    struct MuseOrientSimInfo {
+        bool ok = false;
+        const char* path = "";  // same / bitmap / bitmap_rotated / render / no_preview
+        int from = 0;           // 模拟前屏上的方向
+        int orient = 0;         // 请求的方向
+        int shown = 0;          // 模拟后屏上的方向
+        int page = 0;
+        unsigned ms = 0;
+        unsigned bytes = 0;     // 目前存着的全部位图字节数
+    };
+
+    /**
+     * @brief 调试：在 MusePreview 打开的预览里模拟重力方向变成 orient（0 竖 / 1 横 / 2 横反 / 3 倒置竖），
+     *        验证待机转向的重绘路径。须在 LVGL 线程调用。
+     */
+    static MuseOrientSimInfo MuseOrientSim(int orient);
 
     /** @brief 关闭调试预览并恢复原页面与方向；没有预览时为空操作。须在 LVGL 线程调用。 */
     static void MusePreviewClose();

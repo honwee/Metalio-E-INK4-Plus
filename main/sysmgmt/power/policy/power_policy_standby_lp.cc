@@ -10,6 +10,7 @@
 #include "sysmgmt/audio/audio_runtime.h"
 #include "boards/common/input/input.h"
 #include "boards/common/power/power_hw.h"
+#include "boards/common/sensor/sc7a20h/accelerometer.h"
 #include "boards/common/storage/sd_access.h"
 #include "power_policy_priv.h"
 #include "sysmgmt/power/power_lifecycle.h"
@@ -19,6 +20,66 @@
 constexpr const char* TAG = "PowerPolicy";
 
 static uint32_t s_standby_consumed = 0;
+
+// ---- 待机简报：音量键翻页 -----------------------------------------------------------
+// 底部「上一页 / 下一页」是盖板上的触摸键：待机时触控采样暂停、触摸 INT 也不是浅睡唤醒源，按了不会醒，
+// 所以待机翻页借用两个实体音量键（与阅读页「音量键翻页」一致：音量+ 上一页，音量- 下一页）。
+// 只接管待机下没有绑定动作的音量键（绑定了退出待机 / 关机的照旧）；电源键始终按原绑定唤醒。
+static uint32_t s_page_keys = 0;       // 本次待机接管翻页的键（位序同 InputKey）
+static uint32_t s_page_keys_armed = 0;  // 上一片浅睡实际设成唤醒输入的翻页键（只有它们的唤醒锁存可信）
+static int s_page_delta = 0;           // 已按下、还没上墨的翻页数（只在待机任务读写）
+static bool s_gpio_wake_unclaimed = false;  // 这次共享 INT 唤醒没有找到按键（可能是加速度计方向中断）
+
+static constexpr uint32_t PageKeyBit(BindingKey key) {
+    return 1u << static_cast<unsigned>(key);
+}
+
+static uint32_t StandbyPageKeysFor() {
+    if (StandbyPresentation::MuseReadyPages() < 2) {
+        return 0;
+    }
+    uint32_t mask = 0;
+    for (BindingKey key : {BindingKey::VolumeUp, BindingKey::VolumeDown}) {
+        if (!KeyBindingsNeedsWake(key) && KeyBindingsStandbyAction(key, false) == BindingAction::None &&
+            KeyBindingsStandbyAction(key, true) == BindingAction::None) {
+            mask |= PageKeyBit(key);
+        }
+    }
+    return mask;
+}
+
+// 入睡前只把松开着的翻页键设成唤醒输入：被压住的键（比如在包里）不能让每一片浅睡都因按键未松而取消
+static void ArmPageKeyWake() {
+    uint32_t mask = 0;
+    for (BindingKey key : {BindingKey::VolumeUp, BindingKey::VolumeDown}) {
+        if ((s_page_keys & PageKeyBit(key)) && !InputKeyIsDown(static_cast<InputKey>(key))) {
+            mask |= PageKeyBit(key);
+        }
+    }
+    s_page_keys_armed = mask;
+    KeyBindingsSetStandbyExtraWake(mask);
+}
+
+// 记下翻页键的按下（唤醒锁存或当前按着）；松开前不重复计数
+static void PollStandbyPageKeys(uint32_t latch) {
+    for (BindingKey key : {BindingKey::VolumeUp, BindingKey::VolumeDown}) {
+        const uint32_t bit = PageKeyBit(key);
+        if (!(s_page_keys & bit)) {
+            continue;
+        }
+        const bool down = InputKeyIsDown(static_cast<InputKey>(key));
+        if (s_standby_consumed & bit) {
+            if (!down) s_standby_consumed &= ~bit;
+            continue;
+        }
+        if (!(latch & s_page_keys_armed & bit) && !down) {
+            continue;
+        }
+        s_standby_consumed |= bit;
+        s_page_delta += key == BindingKey::VolumeUp ? -1 : 1;
+        s_gpio_wake_unclaimed = false;
+    }
+}
 
 static bool DispatchStandbyBinding(BindingKey key, bool long_press) {
     const BindingAction action = KeyBindingsStandbyAction(key, long_press);
@@ -52,6 +113,10 @@ static bool PollStandbyPhysicalKeys() {
         if (DispatchStandbyBinding(BindingKey::Power, power_long)) return true;
     }
     const uint32_t latch = power_hw_take_key_wake_latch();
+    if (latch & ~s_page_keys) {
+        s_gpio_wake_unclaimed = false;
+    }
+    PollStandbyPageKeys(latch);
     for (unsigned key = 0; key < 4; ++key) {
         const auto binding = static_cast<BindingKey>(key);
         if (!KeyBindingsNeedsWake(binding)) continue;
@@ -190,6 +255,86 @@ static uint64_t CapSliceForCarousel(uint64_t slice) {
     return slice < cap ? slice : cap;
 }
 
+// ---- 待机简报：按重力转向 -------------------------------------------------------------
+static constexpr uint32_t kOrientSampleMs = 200;             // 确认期间的采样间隔
+static constexpr int64_t kOrientStableUs = 1200000;          // 新方向连续稳定这么久才转（与 Muse 页面的去抖同思路）
+static constexpr uint64_t kOrientPollSliceUs = 10ULL * 1000 * 1000;  // 方向中断不可用时的定时读间隔
+static constexpr int kOrientSpuriousMax = 30;                // 一次待机里「共享 INT 唤醒、没按键、方向也没变」的上限
+static constexpr int kOrientMaxPerHour = 60;                 // 每小时最多转向次数（防揣在包里反复刷屏耗电）
+static int s_orient_spurious = 0;
+static int s_orient_count = 0;
+static int64_t s_orient_window_us = 0;
+static bool s_orient_on = false;  // 本次待机开着方向检测
+
+// 读一次方向；读不到或不明确返回 -1。可选区分倒置竖屏（需板型标定，见 Accelerometer_PortraitUpSignX）
+static int ReadStandbyOrient() {
+    int x = 0, y = 0, z = 0;
+    if (!Accelerometer_ReadNow(&x, &y, &z)) {
+        return -1;
+    }
+    switch (Accelerometer_ClassifyOrientation(x, y, true)) {
+        case AccelerometerOrientationPortrait:
+            return 0;  // kDisplayUiPortrait
+        case AccelerometerOrientationLeft:
+            return 1;  // kDisplayUiLandLeft
+        case AccelerometerOrientationRight:
+            return 2;  // kDisplayUiLandRight
+        case AccelerometerOrientationPortraitDown:
+            return 3;  // kDisplayUiPortraitDown
+        default:
+            return -1;
+    }
+}
+
+static void StartStandbyOrient() {
+    s_orient_on = false;
+    s_orient_spurious = 0;
+    s_orient_count = 0;
+    s_orient_window_us = esp_timer_get_time();
+    if (!StandbyPresentation::MuseAutoOrient()) {
+        return;
+    }
+    s_orient_on = Accelerometer_SetStandbyOrient(true);
+    ESP_LOGI(TAG, "standby orient on=%d wake_int=%d", s_orient_on, Accelerometer_StandbyOrientWakeArmed());
+    if (s_orient_on) {
+        vTaskDelay(pdMS_TO_TICKS(150));  // 10Hz：等出第一个样本
+    }
+}
+
+static void StopStandbyOrient() {
+    if (s_orient_on) {
+        Accelerometer_SetStandbyOrient(false);
+        s_orient_on = false;
+    }
+}
+
+static bool OrientActive() {
+    return s_orient_on && Accelerometer_StandbyOrientActive() && StandbyPresentation::MuseAutoOrient();
+}
+
+// hw_wake：这一片是真浅睡（方向中断能把它叫醒）；延时片没有硬件唤醒，只能定时读
+static uint64_t CapSliceForOrient(uint64_t slice, bool hw_wake) {
+    if (!OrientActive() || (hw_wake && Accelerometer_StandbyOrientWakeArmed())) {
+        return slice;
+    }
+    return slice < kOrientPollSliceUs ? slice : kOrientPollSliceUs;
+}
+
+// 恢复面板电源轨（翻页、转向、轮播共用）。返回 ESP_OK 才能上墨；期间有按键要唤醒时 *wake = true
+static esp_err_t RestoreRailsForPaint(bool* wake) {
+    *wake = false;
+    const int64_t deadline = esp_timer_get_time() + 3000000;
+    esp_err_t rails = power_hw_standby_rails_restore();
+    while (rails != ESP_OK && esp_timer_get_time() < deadline) {
+        if (DelayMsWithStandbyKeyPoll(200)) {
+            *wake = true;
+            return ESP_FAIL;
+        }
+        rails = power_hw_standby_rails_restore();
+    }
+    return rails;
+}
+
 static bool RunLightSleepSlice() {
     const int64_t deadline = esp_timer_get_time() + 5000000;
     while (power_hw_standby_rails_park() != ESP_OK) {
@@ -213,6 +358,9 @@ static bool RunLightSleepSlice() {
         slice = 1000;
     }
     slice = CapSliceForCarousel(slice);
+    slice = CapSliceForOrient(slice, true);
+    ArmPageKeyWake();
+    s_gpio_wake_unclaimed = false;
 
     xSemaphoreTake(power_policy_mu, portMAX_DELAY);
     CloseStandbyAwakeSegmentLocked();
@@ -232,6 +380,7 @@ static bool RunLightSleepSlice() {
     const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
     if (IsKeyWakeCause(cause)) {
         ESP_LOGI(TAG, "key wake cause=%d", static_cast<int>(cause));
+        s_gpio_wake_unclaimed = true;  // 下面认出按键（含翻页键）时清掉
         // GPIO2 为共享中断，不能仅凭 EXT1 原因合成电源键短按。
         if (HandleGpioWakeFromLightSleep()) {
             return true;
@@ -273,6 +422,7 @@ static bool RunDelaySlice() {
         slice = 1000;
     }
     slice = CapSliceForCarousel(slice);
+    slice = CapSliceForOrient(slice, false);
     const uint32_t delay_ms = static_cast<uint32_t>(slice / 1000 > 0 ? slice / 1000 : 1);
     ESP_LOGI(TAG, "LP slice delay %lu ms (light sleep off, elapsed %ld s)", static_cast<unsigned long>(delay_ms),
              static_cast<long>(elapsed_s));
@@ -287,15 +437,11 @@ static bool RunMuseCarouselIfDue() {
     if (due == 0 || esp_timer_get_time() < due) {
         return false;
     }
-    const int64_t deadline = esp_timer_get_time() + 3000000;
-    esp_err_t rails = power_hw_standby_rails_restore();
-    while (rails != ESP_OK && esp_timer_get_time() < deadline) {
-        if (DelayMsWithStandbyKeyPoll(200)) {
+    bool wake = false;
+    if (RestoreRailsForPaint(&wake) != ESP_OK) {
+        if (wake) {
             return true;
         }
-        rails = power_hw_standby_rails_restore();
-    }
-    if (rails != ESP_OK) {
         // 面板没电就不刷，只把下次换页顺延一个间隔
         ESP_LOGW(TAG, "standby carousel: rail restore failed, skip this page");
         StandbyPresentation::MuseCarouselPostpone();
@@ -307,6 +453,87 @@ static bool RunMuseCarouselIfDue() {
     const bool ok = StandbyPresentation::MuseCarouselStep();
     ESP_LOGI(TAG, "LP phase carousel ok=%d next_in_s=%ld", ok,
              static_cast<long>((StandbyPresentation::MuseCarouselDueUs() - esp_timer_get_time()) / 1000000));
+    return PollStandbyPhysicalKeys();
+}
+
+// 音量键翻页：按下即恢复电源轨、换页上墨（不等松手），并从现在起重新计轮播间隔。不记作用户活动。
+// 失败（电源轨、位图、刷新）时屏上维持原画面，这次按键作废。
+static bool RunMusePageKeyIfPending() {
+    if (s_page_delta == 0) {
+        return false;
+    }
+    bool wake = false;
+    if (RestoreRailsForPaint(&wake) != ESP_OK) {
+        s_page_delta = 0;
+        if (wake) {
+            return true;
+        }
+        ESP_LOGW(TAG, "standby page key: rail restore failed, ignore");
+        return PollStandbyPhysicalKeys();
+    }
+    if (PollStandbyPhysicalKeys()) {
+        return true;
+    }
+    const int delta = s_page_delta;
+    s_page_delta = 0;
+    const int64_t started = esp_timer_get_time();
+    const bool ok = StandbyPresentation::MusePresent(delta, -1, true);
+    ESP_LOGI(TAG, "LP phase page_key delta=%d ok=%d ms=%d", delta, ok,
+             static_cast<int>((esp_timer_get_time() - started) / 1000));
+    return PollStandbyPhysicalKeys();
+}
+
+// 按重力转向：方向变了且连续稳定 kOrientStableUs 才换（期间照常轮询按键），换的是当前页。
+// 不明确（平放、斜着）或读不到时什么都不做；任何失败都维持原画面。不记作用户活动。
+static bool RunMuseOrientIfChanged() {
+    const bool gpio_unclaimed = s_gpio_wake_unclaimed;
+    s_gpio_wake_unclaimed = false;
+    if (!OrientActive()) {
+        return false;
+    }
+    const int orient = ReadStandbyOrient();
+    if (orient < 0 || orient == StandbyPresentation::MuseShownOrient()) {
+        // 被共享 INT 叫醒却没有按键、方向也没变：多半是方向中断在边界上抖。次数多了撤下中断，改为定时读
+        if (gpio_unclaimed && Accelerometer_StandbyOrientWakeArmed() && ++s_orient_spurious > kOrientSpuriousMax) {
+            Accelerometer_DisarmStandbyOrientWake();
+            ESP_LOGW(TAG, "standby orient: too many idle wakes, fall back to %llus polling",
+                     static_cast<unsigned long long>(kOrientPollSliceUs / 1000000));
+        }
+        return false;
+    }
+    const int64_t now = esp_timer_get_time();
+    if (now - s_orient_window_us >= 3600LL * 1000000) {
+        s_orient_window_us = now;
+        s_orient_count = 0;
+    }
+    if (s_orient_count >= kOrientMaxPerHour) {
+        return false;
+    }
+    for (int64_t start = esp_timer_get_time(); esp_timer_get_time() - start < kOrientStableUs;) {
+        if (DelayMsWithStandbyKeyPoll(kOrientSampleMs)) {
+            return true;
+        }
+        if (ReadStandbyOrient() != orient) {
+            return false;  // 还在转或抖：这次不换，下次唤醒再看
+        }
+    }
+    bool wake = false;
+    if (RestoreRailsForPaint(&wake) != ESP_OK) {
+        if (wake) {
+            return true;
+        }
+        ESP_LOGW(TAG, "standby orient: rail restore failed, keep current");
+        return PollStandbyPhysicalKeys();
+    }
+    if (PollStandbyPhysicalKeys()) {
+        return true;
+    }
+    ++s_orient_count;
+    const int from = StandbyPresentation::MuseShownOrient();
+    const int64_t started = esp_timer_get_time();
+    const bool ok = StandbyPresentation::MusePresent(0, orient, false);
+    ESP_LOGI(TAG, "LP phase orient %d->%d ok=%d ms=%d", from, orient, ok,
+             static_cast<int>((esp_timer_get_time() - started) / 1000));
     return PollStandbyPhysicalKeys();
 }
 
@@ -341,6 +568,12 @@ static bool RunStandbyLpMainLoop() {
         xSemaphoreGive(power_policy_mu);
 
         if (PollStandbyPhysicalKeys()) {
+            return true;
+        }
+        if (RunMusePageKeyIfPending()) {
+            return true;
+        }
+        if (RunMuseOrientIfChanged()) {
             return true;
         }
         if (RunMuseCarouselIfDue()) {
@@ -405,7 +638,18 @@ static void StandbyLpTask(void* /*arg*/) {
             }
             if (!key_in_settle) {
                 ESP_LOGI(TAG, "LP phase lp_loop");
+                // 简报待机的音量键翻页与重力转向只在浅睡循环里生效，退出循环即撤下
+                s_page_keys = StandbyPageKeysFor();
+                s_page_delta = 0;
+                StartStandbyOrient();
+                ESP_LOGI(TAG, "standby muse page_keys=0x%x pages=%d auto_orient=%d", static_cast<unsigned>(s_page_keys),
+                         StandbyPresentation::MuseReadyPages(), StandbyPresentation::MuseAutoOrient());
                 RunStandbyLpMainLoop();
+                s_page_keys = 0;
+                s_page_keys_armed = 0;
+                s_page_delta = 0;
+                KeyBindingsSetStandbyExtraWake(0);
+                StopStandbyOrient();
             }
         } else {
             ESP_LOGI(TAG, "LP phase skip park/loop (key in settle)");

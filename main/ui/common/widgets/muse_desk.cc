@@ -198,11 +198,14 @@ void FitTitle(lv_obj_t* parent, const std::string& title, const Geometry& g, con
     Line(parent, text, font, ink.fg, x, top, pitch);
 }
 
-// 「02 | 社区」
+// 「02 | 社区」。x 是这一栏的左边（父容器内的绝对坐标），width 是栏宽
 void Kicker(lv_obj_t* parent, int number, const std::string& section, const Geometry& g, const Ink& ink, lv_coord_t x,
             lv_coord_t top, lv_coord_t pitch, lv_coord_t width) {
     const lv_font_t* bold = MuseUiFont(MuseFontRole::MetaBold, g.scene);
     const lv_font_t* meta = MuseUiFont(MuseFontRole::Meta, g.scene);
+    // 栏的右边界。原来拿栏宽直接减绝对 x：横屏右栏从 x≈674 起、栏宽只有 246，剩余宽度算成负数，
+    // 分栏名整段变成「…」；竖屏也少算了一个左边距
+    const lv_coord_t right = x + width;
     char text[8];
     std::snprintf(text, sizeof(text), "%02d", number);
     Line(parent, text, bold, ink.fg, x, top, pitch);
@@ -210,7 +213,7 @@ void Kicker(lv_obj_t* parent, int number, const std::string& section, const Geom
     const lv_coord_t bar_h = std::min<lv_coord_t>(pitch - 6, meta->line_height);
     Rect(parent, x, top + (pitch - bar_h) / 2, 2, bar_h, ink.fg);
     x += 2 + 12;
-    Line(parent, ScreenEllipsizeText(section, meta, std::max<lv_coord_t>(1, width - x)), meta, ink.fg, x, top, pitch);
+    Line(parent, ScreenEllipsizeText(section, meta, std::max<lv_coord_t>(1, right - x)), meta, ink.fg, x, top, pitch);
 }
 
 struct Rest {
@@ -276,6 +279,38 @@ void DrawItems(lv_obj_t* root, const std::vector<Rest>& rest, const Geometry& g,
     }
 }
 
+// 头条正文收进 max_lines 行：整段放得下就整段；否则取最长的、以句末标点（。！？；）结束且放得下的前缀；
+// 一句都放不下时在词边界截断补「…」（不切断英文单词、数字串）。返回已断好行的文本。
+std::string FitHeroBody(const std::string& body, const lv_font_t* font, lv_coord_t width, int max_lines) {
+    int lines = 0;
+    std::string wrapped = TextFlowWrap(body.c_str(), font, width, 0, &lines);
+    if (max_lines <= 0 || lines <= max_lines) {
+        return wrapped;
+    }
+    // 句末：从长到短试
+    std::vector<size_t> ends = MuseSentenceEnds(body);
+    for (auto it = ends.rbegin(); it != ends.rend(); ++it) {
+        const std::string head = body.substr(0, *it);
+        wrapped = TextFlowWrap(head.c_str(), font, width, 0, &lines);
+        if (lines <= max_lines) {
+            return wrapped;
+        }
+    }
+    // 词边界：逐字缩短，直到「前缀 + …」放得下
+    for (size_t limit = body.size(); limit > 0;) {
+        const std::string head = MuseClipAtWord(body, limit);
+        wrapped = TextFlowWrap(head.c_str(), font, width, 0, &lines);
+        if (lines <= max_lines) {
+            return wrapped;
+        }
+        // 往前退一个 UTF-8 字符
+        do {
+            --limit;
+        } while (limit > 0 && (static_cast<uint8_t>(body[limit]) & 0xC0) == 0x80);
+    }
+    return TextFlowWrap(body.c_str(), font, width, max_lines);
+}
+
 // 头条：黑底白字分栏标签 + 大标题 + 正文；返回实际占用的高度
 lv_coord_t DrawHero(lv_obj_t* root, const MuseBriefItem& item, const std::string& section, const Geometry& g,
                     const Ink& ink, lv_coord_t x, lv_coord_t top, const Wrapped& title, int body_lines,
@@ -293,7 +328,7 @@ lv_coord_t DrawHero(lv_obj_t* root, const MuseBriefItem& item, const std::string
         const lv_coord_t bp = MuseUiLinePitch(MuseFontRole::Body, g.scene);
         y += g.body_gap;
         const std::string body = MuseDeskHeroBody(item, g.body_chars);
-        Lines(root, TextFlowWrap(body.c_str(), body_font, width, body_lines), body_font, ink.fg, x, y, bp);
+        Lines(root, FitHeroBody(body, body_font, width, body_lines), body_font, ink.fg, x, y, bp);
         y += body_lines * bp;
     }
     return y + g.hero_bottom - top;
@@ -604,6 +639,30 @@ std::atomic<unsigned> s_warm_glyphs{0};
 std::atomic<unsigned> s_warm_ms{0};
 std::atomic<bool> s_warm_ok{false};
 
+// 挂载代次监视：SD 重新挂载（退出 U 盘模式、换卡、待机唤醒后恢复 SD）后，旧的字体实例按代次作废，
+// 以前要等有人取字体或来新简报才会重开，Muse 页面与下次待机就一直用内置字体。这里每 3 秒看一眼代次，
+// 变了且 SD 可用就重新打开字体并预热最新一期。
+constexpr int64_t kWatchPeriodUs = 3 * 1000000;
+constexpr int kOpenRetries = 3;                      // 同一代次里打开失败（非文件缺失）的重试次数
+esp_timer_handle_t s_watch_timer = nullptr;
+std::atomic<unsigned> s_tried_generation{UINT32_MAX};  // 已为哪一代次做过准备
+std::atomic<unsigned> s_retry_generation{UINT32_MAX};
+std::atomic<int> s_retries{0};
+
+void WatchMount(void*) {
+    // 待机停放、U 盘模式（介质交给电脑）、没卡：等挂好再说
+    if (SdAccessIsQuiescing() || static_cast<bool>(SdAccessStatus())) {
+        return;
+    }
+    const unsigned generation = SdAccessMountGeneration();
+    if (s_tried_generation.load() == generation) {
+        return;
+    }
+    s_tried_generation.store(generation);
+    ESP_LOGI(kTag, "operation=prepare trigger=remount generation=%u", generation);
+    MuseDeskPrepare();
+}
+
 void Collect(std::set<uint32_t>& out, const std::string& text) {
     const auto* bytes = reinterpret_cast<const uint8_t*>(text.data());
     size_t at = 0;
@@ -636,12 +695,24 @@ bool Warm(MuseFontRole role, MuseScene scene, const std::set<uint32_t>& codepoin
 
 void RunPrepare() {
     const int64_t started = esp_timer_get_time();
+    const unsigned generation = SdAccessMountGeneration();
+    s_tried_generation.store(generation);
     MuseFontsOpen();
     const MuseBriefPtr brief = MuseBriefsLatest();
-    if (!MuseFontsUsable() || !brief) {
+    if (!MuseFontsUsable()) {
+        // 文件确实不在：这一代次不再试（等换卡 / 退出 U 盘后代次变了再试）；否则多半是介质正忙，过一会儿再试
+        const MuseFontsStatus fonts = MuseFontsGetStatus();
+        if (s_retry_generation.exchange(generation) != generation) {
+            s_retries.store(0);
+        }
+        if (!fonts.bold_missing && !fonts.serif_missing && s_retries.fetch_add(1) < kOpenRetries) {
+            s_tried_generation.store(UINT32_MAX);
+        }
         return;
     }
-    const unsigned generation = SdAccessMountGeneration();
+    if (!brief) {
+        return;
+    }
     if (s_warm_brief.load() == brief->id && s_warm_generation.load() == generation && s_warm_ok.load()) {
         return;  // 这一期在这张卡上已经预热过
     }
@@ -700,6 +771,19 @@ void PrepareTask(void*) {
 void MuseDeskPrepare() {
     if (!s_hooked.exchange(true)) {
         MuseBriefsSetLatestHook(MuseDeskPrepare);
+        const esp_timer_create_args_t args = {
+            .callback = WatchMount,
+            .arg = nullptr,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "muse_font_watch",
+            .skip_unhandled_events = true,
+        };
+        if (esp_timer_create(&args, &s_watch_timer) == ESP_OK) {
+            esp_timer_start_periodic(s_watch_timer, kWatchPeriodUs);
+        } else {
+            s_watch_timer = nullptr;
+            ESP_LOGW(kTag, "operation=prepare stage=watch_timer result=failed");
+        }
     }
     if (s_running.exchange(true)) {
         s_again.store(true);

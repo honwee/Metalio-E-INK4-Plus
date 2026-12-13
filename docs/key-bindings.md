@@ -16,6 +16,8 @@ Open AI app alone only opens the app. Combined with Hold to record, a long press
 
 Keep a physical key assigned to Exit standby and a key assigned to Power off. Exit standby requires a short press on a physical key; it cannot be assigned to bottom touch keys or any long press. Hold to record requires a long press on a non-power key. Assign a replacement before removing a required function. Options unsupported by the hardware or gesture have dashed borders. Removing the last required binding prompts you to assign another key first. Duplicate assignments can be shared after confirmation. Hardware power-on and forced shutdown remain fixed.
 
+When standby shows a multi-page Muse brief, volume keys with no standby binding turn pages: Volume up goes to the previous page and Volume down to the next, without waking the device or counting as user activity; the carousel timer restarts after a manual turn. The bottom Previous and Next keys are touch keys and do not work in standby. Keys bound to Exit standby or Power off keep their bindings.
+
 Functions depend on the board. The 3.97-inch board has no frontlight, so frontlight toggle and brightness options are omitted from the menu and help. The 4.7-inch board provides these functions.
 
 Domestic cellular voice devices support the page action Decline incoming call, initially combined with the standby key short press and freely reassignable. Stay awake after rejecting is enabled by default in Incoming call settings; disabling it keeps rejection active but enters standby after cleanup. Outside ringing, the same key uses its original global action. During incoming calls, actions such as Back, Home and standby reject before continuing; volume, frontlight and full refresh retain their normal behavior.

@@ -429,7 +429,8 @@ static void TestDesk(const std::string& dir) {
     CHECK_EQ(MuseDeskHeroTitle(bare), "只有标题");
     // 头条正文：优先在句末截断（与原型 body_of 一致）
     const std::string body = MuseDeskHeroBody(brief.sections[0].items[0], 72);
-    CHECK_EQ(body, "转述《华尔街日报》称，OpenAI 11 月企业营收比 Q4 目标低 42%，GitHub、Jane Street 等大客户在 6.2 Astr…");
+    // 72 字内没有句末：在词边界截断，不切断「Astra」，也不把「6.2」拆开
+    CHECK_EQ(body, "转述《华尔街日报》称，OpenAI 11 月企业营收比 Q4 目标低 42%，GitHub、Jane Street 等大客户在 6.2…");
     CHECK_EQ(MuseDeskHeroBody(brief.sections[0].items[0], 96),
              "转述《华尔街日报》称，OpenAI 11 月企业营收比 Q4 目标低 42%，GitHub、Jane Street 等大客户在 6.2 Astra 高级版上的花费比上一代少了约 95%。");
     MuseBriefItem sentences;
@@ -437,6 +438,17 @@ static void TestDesk(const std::string& dir) {
     CHECK_EQ(MuseDeskHeroBody(sentences, 12), "第一句话说完了。");
     sentences.body = "短。后面是一句很长很长很长很长很长很长很长很长的话，";
     CHECK_EQ(MuseDeskHeroBody(sentences, 12), "短。后面是一句很长很长很…");  // 句末太靠前：硬截
+    sentences.body = "第一句结束！第二句问号？第三句还要继续写很长很长很长很长很长";
+    CHECK_EQ(MuseDeskHeroBody(sentences, 14), "第一句结束！第二句问号？");  // 感叹号、问号也算句末
+    sentences.body = "The quick brown fox jumps over the lazy dog again and again";
+    CHECK_EQ(MuseDeskHeroBody(sentences, 22), "The quick brown fox…");  // 不切断 jumps
+    sentences.body = "Version 6.2 is out. Then more text follows here for a while";
+    CHECK_EQ(MuseDeskHeroBody(sentences, 30), "Version 6.2 is out.");  // 半角句点后跟空格才算句末，6.2 不算
+    sentences.body = "Supercalifragilisticexpialidocious";
+    CHECK_EQ(MuseDeskHeroBody(sentences, 10), "Supercalif…");  // 一个词就超预算：只好按字符截
+    CHECK(MuseSentenceEnds("甲。乙」丙") == (std::vector<size_t>{6}));  // 「乙」后的」不跟在句末后，不算
+    CHECK(MuseSentenceEnds("他说「好。」然后") == (std::vector<size_t>{std::string("他说「好。」").size()}));
+    CHECK_EQ(MuseClipAtWord("在 6.2 Astra 上", std::string("在 6.2 Ast").size()), "在 6.2…");
     sentences.body.clear();
     sentences.detail = "没有正文时用说明。";
     CHECK_EQ(MuseDeskHeroBody(sentences, 40), "没有正文时用说明。");

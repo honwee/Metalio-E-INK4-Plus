@@ -500,6 +500,18 @@ bool KeyBindingsNeedsWake(BindingKey key) {
            KeyBindingsHasStandbyAction(key, true, BindingAction::Shutdown);
 }
 
+static std::atomic<uint32_t> s_standby_extra_wake{0};
+
+void KeyBindingsSetStandbyExtraWake(uint32_t key_mask) {
+    // 只收实体键（触摸键没有唤醒通路）
+    s_standby_extra_wake.store(key_mask & ((1u << static_cast<unsigned>(BindingKey::Previous)) - 1u));
+}
+
+bool KeyBindingsStandbyExtraWake(BindingKey key) {
+    return static_cast<unsigned>(key) < static_cast<unsigned>(BindingKey::Previous) &&
+           (s_standby_extra_wake.load() & (1u << static_cast<unsigned>(key))) != 0;
+}
+
 bool KeyBindingsActionSupported(BindingAction action) {
     if (action == BindingAction::RejectCall) {
         #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL

@@ -342,15 +342,24 @@ esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
 
     uint8_t wake_inputs = 0;
     if (KeyBindingsNeedsWake(BindingKey::Power)) wake_inputs |= 1u << (EPD_IO_POWER & 7);
-    if (KeyBindingsNeedsWake(BindingKey::VolumeUp)) wake_inputs |= 1u << (EPD_IO_VOL_UP & 7);
-    if (KeyBindingsNeedsWake(BindingKey::VolumeDown)) wake_inputs |= 1u << (EPD_IO_VOL_DOWN & 7);
+    // 音量键：绑定了退出待机/关机，或待机简报借来翻页（KeyBindingsStandbyExtraWake）
+    if (KeyBindingsNeedsWake(BindingKey::VolumeUp) || KeyBindingsStandbyExtraWake(BindingKey::VolumeUp)) {
+        wake_inputs |= 1u << (EPD_IO_VOL_UP & 7);
+    }
+    if (KeyBindingsNeedsWake(BindingKey::VolumeDown) || KeyBindingsStandbyExtraWake(BindingKey::VolumeDown)) {
+        wake_inputs |= 1u << (EPD_IO_VOL_DOWN & 7);
+    }
     if (!epd_board_adapter_ioexp_enable_key_wake_pins(wake_inputs)) {
         SleepAbort("abort light sleep: key inputs failed", applied);
         return ESP_ERR_INVALID_STATE;
     }
     if (!WaitIntLineHigh()) {
-        SleepAbort("abort light sleep: GPIO2 low", applied);
-        return ESP_ERR_INVALID_STATE;
+        // 待机方向中断可能正占着共享线：撤下（本次待机改为定时读方向）后再确认一次；仍低则照旧取消入睡
+        if (!Accelerometer_DisarmStandbyOrientWake() || !WaitIntLineHigh()) {
+            SleepAbort("abort light sleep: GPIO2 low", applied);
+            return ESP_ERR_INVALID_STATE;
+        }
+        ESP_LOGW(TAG, "GPIO2 released after disarming orient wake");
     }
 
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);

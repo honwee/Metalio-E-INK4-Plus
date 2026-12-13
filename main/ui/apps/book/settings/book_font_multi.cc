@@ -48,7 +48,7 @@ static lv_timer_t* s_font_scan_timer = nullptr;
 static bool FontDirectoryFilter(const char* path, bool directory) {
     const bool source = std::strncmp(path, SD_PATH_FONT_SRC "/", std::strlen(SD_PATH_FONT_SRC) + 1) == 0;
     const char* relative = path + std::strlen(source ? SD_PATH_FONT_SRC : SD_PATH_FONTS) + 1;
-    if (directory || !SdIsValidFileName(relative)) {
+    if (directory || relative[0] == '.' || !SdIsValidFileName(relative)) {  // 隐藏文件（含 macOS「._」）不是字体
         return false;
     }
     const char* extension = std::strrchr(relative, '.');

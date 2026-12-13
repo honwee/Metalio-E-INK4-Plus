@@ -22,6 +22,13 @@ static int s_gravity_x = 0;
 static int s_gravity_y = 0;
 static int s_gravity_z = 0;
 static int64_t s_sample_us = 0;
+static std::atomic<bool> s_standby_orient{false};      // 待机方向检测开着
+static std::atomic<bool> s_standby_wake_armed{false};  // 6D 方向变化中断布置着
+static std::atomic<bool> s_standby_wake_blocked{false};  // 本次待机已撤下中断，不再布置
+
+// 竖屏正向（设备正着竖拿）时 X 轴读数的符号。板上安装方向没有在真机上标定过，先填 0：
+// X 轴两个方向都算竖屏（与阅读页一致），不做倒置竖屏。用调试命令 accel 在正着竖拿时读 x 的符号后填 +1 或 -1。
+static constexpr int kPortraitUpSignX = 0;
 
 static bool Tracking() {
     return s_reading_tracking.load() || s_app_tracking.load();
@@ -96,9 +103,34 @@ void Accelerometer_Init(const power_i2c_t* configured_bus, void (*subscribe_irq)
     }
 }
 
+// 待机方向模式：确保采样开着；需要时布置方向中断。返回采样是否可用
+static bool EnsureStandbyOrient() {
+    auto& accel = Sc7a20h::GetInstance();
+    const bool want_int = s_subscribe_irq != nullptr && !s_standby_wake_blocked.load();
+    if (accel.IsReady() && accel.InStandbyOrient() && s_standby_wake_armed.load() == want_int) {
+        return true;
+    }
+    power_i2c_t bus = s_bus;
+    if (!accel.ConfigureStandbyOrient(&bus, want_int)) {
+        s_standby_wake_armed.store(false);
+        ESP_LOGW(TAG, "standby orient config failed");
+        return false;
+    }
+    s_standby_wake_armed.store(want_int);
+    ESP_LOGI(TAG, "standby orient on (wake_int=%d)", want_int ? 1 : 0);
+    return true;
+}
+
 void Accelerometer_ReleaseIntLine(void) {
     Accelerometer_SetReadingTracking(false, false);
     Accelerometer_SetAppTracking(false);
+    if (s_standby_orient.load()) {
+        if (EnsureStandbyOrient()) {
+            return;
+        }
+        // 方向模式配不上：本次待机放弃方向检测，按原来的方式静默
+        s_standby_orient.store(false);
+    }
     if (Sc7a20h::GetInstance().IsReady()) {
         Sc7a20h::GetInstance().Deinit();
         ESP_LOGI(TAG, "INT released (was ready)");
@@ -170,6 +202,14 @@ AccelerometerOrientation Accelerometer_GetReadingOrientation() {
     if (!Accelerometer_GetReadingGravity(&x, &y, nullptr)) {
         return AccelerometerOrientationUnknown;
     }
+    return Accelerometer_ClassifyOrientation(x, y, false);
+}
+
+int Accelerometer_PortraitUpSignX(void) {
+    return kPortraitUpSignX;
+}
+
+AccelerometerOrientation Accelerometer_ClassifyOrientation(int x, int y, bool portrait_down) {
     constexpr int kGravityThresholdMg = 550;
     constexpr int kAxisDominanceMg = 150;
     const int ax = x < 0 ? -x : x;
@@ -179,7 +219,72 @@ AccelerometerOrientation Accelerometer_GetReadingOrientation() {
         return y > 0 ? AccelerometerOrientationLeft : AccelerometerOrientationRight;
     }
     if (ax >= kGravityThresholdMg && ax >= ay + kAxisDominanceMg) {
+        if (portrait_down && kPortraitUpSignX != 0 && (x > 0 ? 1 : -1) != kPortraitUpSignX) {
+            return AccelerometerOrientationPortraitDown;
+        }
         return AccelerometerOrientationPortrait;
     }
     return AccelerometerOrientationUnknown;
+}
+
+bool Accelerometer_ReadNow(int* x, int* y, int* z) {
+    if (x == nullptr || y == nullptr) {
+        return false;
+    }
+    auto& accel = Sc7a20h::GetInstance();
+    if (!accel.IsReady()) {
+        power_i2c_t bus = s_bus;
+        if (!accel.Begin(&bus, Sc7a20h::kDefaultAddr) && !accel.Begin(&bus, Sc7a20h::kAltAddr)) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(30));  // 常规模式 100Hz：等出一个新样本
+    }
+    int ax = 0, ay = 0, az = 0;
+    if (!accel.ReadAccelMg(ax, ay, az)) {
+        return false;
+    }
+    *x = ax;
+    *y = ay;
+    if (z != nullptr) {
+        *z = az;
+    }
+    return true;
+}
+
+bool Accelerometer_SetStandbyOrient(bool enabled) {
+    if (!enabled) {
+        const bool was = s_standby_orient.exchange(false);
+        s_standby_wake_armed.store(false);
+        s_standby_wake_blocked.store(false);
+        if (was && Sc7a20h::GetInstance().IsReady()) {
+            // 回到与入睡前相同的静默状态；之后阅读等订阅在采样任务里重新 Begin
+            Sc7a20h::GetInstance().Deinit();
+        }
+        return true;
+    }
+    s_standby_wake_blocked.store(false);
+    s_standby_orient.store(true);
+    if (!EnsureStandbyOrient()) {
+        s_standby_orient.store(false);
+        return false;
+    }
+    return true;
+}
+
+bool Accelerometer_StandbyOrientActive(void) {
+    return s_standby_orient.load() && Sc7a20h::GetInstance().IsReady() && Sc7a20h::GetInstance().InStandbyOrient();
+}
+
+bool Accelerometer_StandbyOrientWakeArmed(void) {
+    return Accelerometer_StandbyOrientActive() && s_standby_wake_armed.load();
+}
+
+bool Accelerometer_DisarmStandbyOrientWake(void) {
+    s_standby_wake_blocked.store(true);
+    if (!s_standby_wake_armed.exchange(false)) {
+        return false;
+    }
+    const bool ok = Sc7a20h::GetInstance().DisarmOrientInt();
+    ESP_LOGW(TAG, "standby orient wake disarmed ok=%d", ok ? 1 : 0);
+    return ok;
 }

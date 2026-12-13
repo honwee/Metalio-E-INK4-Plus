@@ -68,8 +68,11 @@ static void ShowFontList();
 static void ApplyFontPageResult(const SdDirectoryPage::Result& result);
 
 static bool FontFilter(const char* path, bool directory) {
-    const char* extension = std::strrchr(path, '.');
-    return !directory && extension &&
+    const char* slash = std::strrchr(path, '/');
+    const char* name = slash ? slash + 1 : path;
+    const char* extension = std::strrchr(name, '.');
+    // 「.」开头的隐藏文件（macOS 的「._xxx.otf」、.DS_Store）不是字体；目录扫描本身也会跳过，这里再挡一层
+    return !directory && name[0] != '.' && extension &&
            (strcasecmp(extension, ".ttf") == 0 || strcasecmp(extension, ".otf") == 0);
 }
 

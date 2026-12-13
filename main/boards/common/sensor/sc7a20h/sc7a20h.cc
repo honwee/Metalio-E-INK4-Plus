@@ -28,6 +28,15 @@ static constexpr uint8_t kAoi1CfgVal = 0x2A;  // OR：XHIE|YHIE|ZHIE
 static constexpr uint8_t kAoi1ThsVal = 0x10;  // ±2g 约 16mg/LSB → ~256mg
 static constexpr uint8_t kAoi1DurVal = 0x00;
 static constexpr uint8_t kAoi1IaMask = 0x40;  // AOI1_SRC.IA
+// 待机方向模式：CTRL_REG1=0x2F（ODR 10Hz、低功耗、XYZ 开）；CTRL_REG4=0x80（BDU，±2g，关 HR）
+static constexpr uint8_t kStandbyCtrlReg1Val = 0x2F;
+static constexpr uint8_t kStandbyCtrlReg4Val = 0x80;
+// INT1_CFG=0x7F：AOI=0 + 6D=1 = 6D 方向变化（从一个方向区间进入另一个时触发），六个方向都参与
+static constexpr uint8_t kStandbyAoi1CfgVal = 0x7F;
+// 6D 判定阈值：±2g 低功耗下约 16mg/LSB，0x2A ≈ 670mg（约 42°），比阅读页的 550mg 判定严一些，
+// 支架上竖放/横放（倾角 20～30°）仍落在明确区间，平放归入 Z 区间
+static constexpr uint8_t kStandbyAoi1ThsVal = 0x2A;
+static constexpr uint8_t kStandbyAoi1DurVal = 0x03;  // 新方向持续 3 个采样（10Hz 下约 0.3 秒）才触发，滤掉晃动
 static constexpr float kMgPerLsb = 1.0f;
 static constexpr int kI2cTimeoutMs = 100;
 static constexpr int kProbeTimeoutMs = 100;
@@ -37,6 +46,14 @@ bool Sc7a20h::Begin(const power_i2c_t* bus, uint8_t addr) {
     if (bus == nullptr) {
         ESP_LOGW(TAG, "Begin() null bus");
         return false;
+    }
+    if (ready_ && standby_orient_) {
+        // 待机方向模式留下的配置：沿用已探测到的地址改回常规模式
+        standby_orient_ = false;
+        if (!Configure()) {
+            ESP_LOGW(TAG, "SC7A20H 从待机方向模式恢复 Configure 失败，保留 ready");
+        }
+        return true;
     }
     bus_ = *bus;
     bus_valid_ = true;
@@ -105,6 +122,7 @@ void Sc7a20h::Deinit(void) {
     }
     WriteSilenceRegs();
     ready_ = false;
+    standby_orient_ = false;
     ESP_LOGI(TAG, "deinit (INT1 PP high)");
 }
 
@@ -121,8 +139,58 @@ bool Sc7a20h::SilenceSharedInt(const power_i2c_t* bus, uint8_t addr) {
     ready_ = true;  // 临时允许 WriteReg
     WriteSilenceRegs();
     ready_ = false;
+    standby_orient_ = false;
     ESP_LOGI(TAG, "SilenceSharedInt @0x%02X ok", addr_);
     return true;
+}
+
+bool Sc7a20h::ConfigureStandbyOrient(const power_i2c_t* bus, bool wake_int) {
+    if (bus == nullptr) {
+        return false;
+    }
+    if (!ready_) {
+        bus_ = *bus;
+        bus_valid_ = true;
+        if (power_i2c_probe(&bus_, addr_, kProbeTimeoutMs) != ESP_OK) {
+            const uint8_t other = addr_ == kDefaultAddr ? kAltAddr : kDefaultAddr;
+            if (power_i2c_probe(&bus_, other, kProbeTimeoutMs) != ESP_OK) {
+                return false;
+            }
+            addr_ = other;
+        }
+        ready_ = true;
+    }
+    // 先松开 INT1 再改采样参数，避免改配置的过程中误触发
+    bool ok = WriteReg(kRegAoi1Cfg, 0x00) && WriteReg(kRegCtrlReg3, 0x00) && WriteReg(kRegCtrlReg5, 0x00);
+    ReadAndClearAoi1();
+    ok = ok && WriteReg(kRegCtrlReg1, kStandbyCtrlReg1Val) && WriteReg(kRegCtrlReg2, 0x00) &&
+         WriteReg(kRegCtrlReg4, kStandbyCtrlReg4Val);
+    if (ok && wake_int) {
+        // 与常规模式相同的 INT1 电气配置：开漏低有效，空闲不钳住共享线
+        ok = WriteReg(kRegCtrlReg6, kCtrlReg6Val) && WriteReg(kRegAoi1Ths, kStandbyAoi1ThsVal) &&
+             WriteReg(kRegAoi1Dur, kStandbyAoi1DurVal) && WriteReg(kRegAoi1Cfg, kStandbyAoi1CfgVal);
+        ReadAndClearAoi1();
+        ok = ok && WriteReg(kRegCtrlReg3, kCtrlReg3Val);
+    } else if (ok) {
+        ok = WriteReg(kRegCtrlReg6, 0x00);  // 与 WriteSilenceRegs 相同的空闲电平
+    }
+    if (!ok) {
+        // 写一半失败：尽力回到静默（INT 不参与），由调用方放弃本次待机的方向检测
+        WriteSilenceRegs();
+        standby_orient_ = false;
+        return false;
+    }
+    standby_orient_ = true;
+    return true;
+}
+
+bool Sc7a20h::DisarmOrientInt(void) {
+    if (!ready_) {
+        return false;
+    }
+    const bool ok = WriteReg(kRegAoi1Cfg, 0x00) && WriteReg(kRegCtrlReg3, 0x00) && WriteReg(kRegCtrlReg5, 0x00);
+    ReadAndClearAoi1();
+    return WriteReg(kRegCtrlReg6, 0x00) && ok;
 }
 
 bool Sc7a20h::WriteReg(uint8_t reg, uint8_t value) {

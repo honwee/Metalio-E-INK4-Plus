@@ -1,4 +1,5 @@
 #include <atomic>
+#include <cstring>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
@@ -321,21 +322,47 @@ void StandbyPresentation::MuseCarouselPostpone() {
     StandbyMuse_CarouselPostpone();
 }
 
+int StandbyPresentation::MuseReadyPages() {
+    return StandbyMuse_ReadyPages();
+}
+
+bool StandbyPresentation::MuseAutoOrient() {
+    return StandbyMuse_AutoOrient();
+}
+
+int StandbyPresentation::MuseShownOrient() {
+    return StandbyMuse_ShownOrient();
+}
+
+// 轮播、按键翻页、按重力转向共用：参数经静态量交给 LVGL 线程（同一时间只有待机任务一个调用方）
+enum class MuseStepKind : uint8_t { Carousel, Present };
 static SemaphoreHandle_t s_carousel_done = nullptr;
 static std::atomic<bool> s_carousel_ok{false};
+static MuseStepKind s_step_kind = MuseStepKind::Carousel;
+static int s_step_delta = 0;
+static int s_step_orient = -1;
+static bool s_step_restart = false;
 
-static void CarouselStepAsync(void* /*arg*/) {
-    s_carousel_ok.store(PowerLifecycleIsStandby() && s_variant == StandbyVariant::MuseBrief &&
-                        StandbyMuse_CarouselStep());
+static void MuseStepAsync(void* /*arg*/) {
+    bool ok = false;
+    if (PowerLifecycleIsStandby() && s_variant == StandbyVariant::MuseBrief) {
+        if (s_step_kind == MuseStepKind::Carousel) {
+            ok = StandbyMuse_CarouselStep();
+        } else {
+            ok = StandbyMuse_Present(s_step_delta, s_step_orient);
+            if (ok && s_step_restart) {
+                StandbyMuse_CarouselRestart();
+            }
+        }
+    }
+    s_carousel_ok.store(ok);
     if (s_carousel_done != nullptr) {
         xSemaphoreGive(s_carousel_done);
     }
 }
 
-bool StandbyPresentation::MuseCarouselStep() {
-    if (!PowerLifecycleIsStandby() || StandbyMuse_CarouselDueUs() == 0) {
-        return false;
-    }
+// 排到 LVGL 线程（CPU1）上刷，调用方（standby_lp，CPU0）只等结果
+static bool RunMuseStep(MuseStepKind kind, int delta, int orient, bool restart) {
     if (s_carousel_done == nullptr) {
         s_carousel_done = xSemaphoreCreateBinary();
     }
@@ -345,23 +372,41 @@ bool StandbyPresentation::MuseCarouselStep() {
     while (xSemaphoreTake(s_carousel_done, 0) == pdTRUE) {
     }
     s_carousel_ok.store(false);
-    // 与 Park 一样放到 LVGL 线程（CPU1）上刷，调用方（standby_lp，CPU0）只等结果
+    s_step_kind = kind;
+    s_step_delta = delta;
+    s_step_orient = orient;
+    s_step_restart = restart;
     bool queued = false;
     for (int i = 0; i < 20 && !queued; ++i) {
-        queued = ScreenLvAsyncUrgent(CarouselStepAsync);
+        queued = ScreenLvAsyncUrgent(MuseStepAsync);
         if (!queued) {
             vTaskDelay(pdMS_TO_TICKS(50));
         }
     }
     if (!queued) {
-        ESP_LOGW(TAG, "carousel: async queue full, skip");
+        ESP_LOGW(TAG, "muse step: async queue full, skip");
         return false;
     }
     if (xSemaphoreTake(s_carousel_done, pdMS_TO_TICKS(30000)) != pdTRUE) {
-        ESP_LOGW(TAG, "carousel: step timeout");
+        // 回调最终仍会执行并 Give；下次调用前会先清掉信号量
+        ESP_LOGW(TAG, "muse step: timeout");
         return false;
     }
     return s_carousel_ok.load();
+}
+
+bool StandbyPresentation::MuseCarouselStep() {
+    if (!PowerLifecycleIsStandby() || StandbyMuse_CarouselDueUs() == 0) {
+        return false;
+    }
+    return RunMuseStep(MuseStepKind::Carousel, 1, -1, false);
+}
+
+bool StandbyPresentation::MusePresent(int delta, int orient, bool restart_carousel) {
+    if (!PowerLifecycleIsStandby() || StandbyMuse_ReadyPages() <= 0) {
+        return false;
+    }
+    return RunMuseStep(MuseStepKind::Present, delta, orient, restart_carousel);
 }
 
 // ---- 调试：不进待机预览桌搭简报 -------------------------------------------------------
@@ -369,10 +414,26 @@ bool StandbyPresentation::MuseCarouselStep() {
 static lv_obj_t* s_preview_root = nullptr;
 static int s_preview_restore_orient = -1;
 
+static bool s_preview_frozen = false;  // standby_orient_sim 走位图路径后冻结了 LVGL 绘制
+
+static void UnfreezePreview() {
+    if (!s_preview_frozen) {
+        return;
+    }
+    s_preview_frozen = false;
+    if (auto* disp = LVAdapterDisplay::Instance()) {
+        disp->FreezeFlush(false);
+        disp->RequestFullOnNextCommit();
+    }
+}
+
 static void OnPreviewDeleted(lv_event_t* /*e*/) {
     // 底层页面被整页重建时预览跟着被删：只清指针，方向与全屏在关闭时还原
     s_preview_root = nullptr;
     StandbyMuse_Teardown();
+    if (!PowerLifecycleIsStandby()) {
+        UnfreezePreview();
+    }
 }
 
 static void OnPreviewClicked(lv_event_t* /*e*/) {
@@ -426,6 +487,9 @@ void StandbyPresentation::MusePreviewClose() {
         StandbyMuse_Teardown();
         lv_obj_delete(overlay);
     }
+    if (!PowerLifecycleIsStandby()) {
+        UnfreezePreview();
+    }
     if (s_preview_restore_orient < 0) {
         return;
     }
@@ -443,6 +507,25 @@ void StandbyPresentation::MusePreviewClose() {
     if (lv_screen_active() != nullptr) {
         lv_obj_invalidate(lv_screen_active());
     }
+}
+
+StandbyPresentation::MuseOrientSimInfo StandbyPresentation::MuseOrientSim(int orient) {
+    MuseOrientSimInfo info;
+    info.orient = orient;
+    if (PowerLifecycleIsStandby() || s_preview_root == nullptr) {
+        info.path = "no_preview";
+        return info;
+    }
+    info = StandbyMuse_PreviewOrient(orient);
+    // 位图路径会冻结 LVGL 绘制（屏上是旋转后的位图，控件树仍是原方向）；重新排版路径已解冻
+    if (std::strncmp(info.path, "bitmap", 6) == 0) {
+        s_preview_frozen = true;
+    } else if (std::strcmp(info.path, "render") == 0) {
+        s_preview_frozen = false;
+    }
+    ESP_LOGI(TAG, "orient_sim from=%d to=%d shown=%d path=%s ok=%d ms=%u bytes=%u", info.from, info.orient, info.shown,
+             info.path, info.ok, info.ms, info.bytes);
+    return info;
 }
 
 void StandbyPresentation::NotifyFlushCompleted() {

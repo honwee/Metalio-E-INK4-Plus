@@ -159,7 +159,8 @@ static void TtfDirectoryTick(lv_timer_t*) {
 
 bool IsTtfFileName(const char* name) {
     const size_t n = std::strlen(name);
-    if (n < 5 || !SdIsValidFileName(name)) {
+    // 「.」开头的是隐藏文件：macOS 拷贝时留下的 AppleDouble「._xxx.otf」只有元数据，不是字体
+    if (n < 5 || name[0] == '.' || !SdIsValidFileName(name)) {
         return false;
     }
     return strcasecmp(name + n - 4, ".ttf") == 0 || strcasecmp(name + n - 4, ".otf") == 0;

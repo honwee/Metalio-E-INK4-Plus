@@ -50,6 +50,22 @@ public:
      */
     bool SilenceSharedInt(const power_i2c_t* bus, uint8_t addr);
 
+    /**
+     * @brief 待机方向模式：低功耗 10Hz 连续采样（XYZ 开、不用高通、±2g）；wake_int 为 true 时再打开
+     *        INT1 的 6D 方向变化中断（不锁存，开漏低有效，与 TCA INT 线与，方向区间变化时拉低约一个采样周期）。
+     *        未就绪时先探测。成功后 ready，可 ReadAccelMg。
+     * @return 寄存器全部写成功返回 true；失败时已尽力静默 INT1
+     */
+    bool ConfigureStandbyOrient(const power_i2c_t* bus, bool wake_int);
+
+    /** @brief 撤下 6D 中断、松开 INT1（同 WriteSilenceRegs 的 INT 部分），保留采样 */
+    bool DisarmOrientInt(void);
+
+    /** @brief 当前是否处于待机方向模式（ConfigureStandbyOrient 之后、Deinit 之前） */
+    bool InStandbyOrient() const {
+        return standby_orient_;
+    }
+
 private:
     Sc7a20h() = default;
     Sc7a20h(const Sc7a20h&) = delete;
@@ -63,6 +79,7 @@ private:
     power_i2c_t bus_{};
     bool bus_valid_ = false;
     bool ready_ = false;
+    bool standby_orient_ = false;  // 处于待机方向模式（采样开着；Begin 时要重配为常规模式）
     uint8_t addr_ = kDefaultAddr;
 };
 

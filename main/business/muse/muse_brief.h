@@ -110,10 +110,19 @@ MuseDeskPaging MuseDeskPaginate(size_t total);
 std::string MuseDeskHeroTitle(const MuseBriefItem& item);
 
 /**
- * @brief 头条正文：正文合成一段，超过 limit_chars 时优先在句末（。；）截断，
- *        找不到合适的句末才硬截并补「…」。没有正文时用 detail。
+ * @brief 头条正文：正文合成一段，超过 limit_chars 时优先在句末（。！？；及半角句末）截断，
+ *        找不到合适的句末时在词边界截断并补「…」（不切断英文单词、数字串）。没有正文时用 detail。
  */
 std::string MuseDeskHeroBody(const MuseBriefItem& item, size_t limit_chars);
+
+/** @brief 每个句末（。！？；，半角 .!?; 后跟空白/结尾/中文；连同紧跟的右引号、右括号）之后的字节偏移，升序。 */
+std::vector<size_t> MuseSentenceEnds(const std::string& text);
+
+/**
+ * @brief 在不超过 limit_bytes 的位置截断并补「…」：断点落在英文单词或数字串中间时退到词首，
+ *        去掉末尾的逗号、顿号、空格等；一个词就超预算时按字符截。没超预算时原样返回。
+ */
+std::string MuseClipAtWord(const std::string& text, size_t limit_bytes);
 
 /**
  * @brief 次要条目的说明：有 detail 用 detail；否则一句话太短（<16 字）或正文以标题开头时用正文，
