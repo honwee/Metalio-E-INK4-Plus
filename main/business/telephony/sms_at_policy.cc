@@ -180,9 +180,11 @@ std::string RedactCgla(const std::string& line) {
     const std::vector<std::string> parts = SplitComma(line.substr(colon + 1));
     const size_t quote = parts.size() == 2 ? parts[1].find('"') : std::string::npos;
     std::string data;
-    if (parts.size() == 2) {
-        // 兼容不带引号或带空白/回车的写法：只保留十六进制字符
-        const std::string& raw = quote != std::string::npos ? parts[1].substr(quote) : parts[1];
+    if (!parts.empty()) {
+        // 兼容不带引号、只有一个字段或带空白/回车的写法：取最后一个字段，只保留十六进制字符
+        const std::string& last = parts.back();
+        const size_t q = last.find('"');
+        const std::string raw = q != std::string::npos ? last.substr(q) : last;
         if (!Unquote(raw, data)) {
             data.clear();
             for (char c : raw) {
