@@ -23,6 +23,7 @@
 #include "phone_call.h"
 #include "phone_ringer.h"
 #include "sysmgmt/power/policy/power_policy.h"
+#include "sysmgmt/power/power_lifecycle.h"
 
 static constexpr const char* kTag = "PhoneCall";
 static constexpr int kSimSlotInternal = 1;          // 内置 SIM 的配置值，此卡槽不允许发起语音呼叫
@@ -545,6 +546,11 @@ static PhoneCallEnd RunIncoming(std::time_t start_epoch) {
             }
             if (listener != nullptr) {
                 listener();
+            }
+            // 待机保持信号时来电会在待机中到达：上面的界面回调已请求退出待机；铃声文件在 SD 上，
+            // 等退出待机（SD 恢复）再开始响铃与震动，最多等 4 秒，超时照常开始（铃声读不到时只震动）
+            for (int i = 0; i < 40 && PowerLifecycleIsStandby(); ++i) {
+                vTaskDelay(pdMS_TO_TICKS(100));
             }
             std::string resp;
             try {

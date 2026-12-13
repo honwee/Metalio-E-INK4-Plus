@@ -76,6 +76,31 @@ enum class PowerCpuState : uint8_t {
     Idle,        // 无工作引用且活动保持时间已结束
 };
 
+/** 「待机时保持信号」退回官方行为（待机关模组）的原因；本次开机内有效，重新打开开关即清除 */
+enum class StandbyKeepCellFallback : uint8_t {
+    None = 0,    // 未退回
+    WakeConfig,  // 浅睡唤醒源（模组握手线 SRDY）配置失败
+    WakeStorm,   // 模组唤醒过于频繁（多半是持续的数据流量），为保电量退回
+    LinkBusy,    // 模组串口链路长时间不空闲，无法安全浅睡
+};
+
+/** 最近一次（或进行中的）待机会话的功耗统计，供调试命令 power_current 在真机对比开关两种模式 */
+struct StandbyPowerStats {
+    bool valid = false;            // 至少进过一次浅睡循环
+    bool active = false;           // 仍在待机中
+    bool keep_cellular = false;    // 本次待机是否保持蜂窝（退回后为 false）
+    int64_t duration_ms = 0;       // 浅睡循环时长
+    uint32_t slices = 0;           // 进入浅睡的片数
+    uint32_t timer_wakes = 0;      // 定时唤醒
+    uint32_t key_wakes = 0;        // 共享 INT / BOOT 唤醒（按键、方向中断）
+    uint32_t modem_wakes = 0;      // 模组握手线唤醒
+    uint32_t aborted = 0;          // 入睡被取消（含模组忙）
+    int capacity_start_mah = -1;   // 进浅睡循环时的剩余容量，未知 -1
+    int capacity_end_mah = -1;     // 结束（或最近一次采样）时的剩余容量
+    int avg_current_sum_ma = 0;    // 定时唤醒瞬间读到的 AverageCurrent 之和
+    uint32_t avg_current_samples = 0;
+};
+
 class PowerPolicy {
 public:
     /**
@@ -182,6 +207,27 @@ public:
 
     /** @brief 设置自动关机时长并异步保存，接受板级配置的档位，其他值恢复板级默认值 */
     void SetStandbyToShutdownSec(int sec);
+
+    /** @brief 用户设置「待机时保持信号」（默认关） */
+    bool GetStandbyKeepCellular() const;
+
+    /** @brief 修改「待机时保持信号」并异步保存；同时清除上次的退回原因 */
+    void SetStandbyKeepCellular(bool on);
+
+    /**
+     * @brief 此刻待机（及空闲断网档）是否保持蜂窝：设置打开、本板支持、当前为 4G 且用户开着蜂窝、本次开机未退回
+     * @note 不取策略锁，可在持锁路径调用。
+     */
+    bool StandbyKeepsCellular() const;
+
+    /** @brief 本次开机「待机时保持信号」是否已退回官方行为及原因 */
+    StandbyKeepCellFallback GetStandbyKeepCellularFallback() const;
+
+    /** @brief 待机任务报告退回官方行为（关模组），并重算档位让策略按官方行为停网（由策略节拍执行） */
+    void ReportStandbyKeepCellularFallback(StandbyKeepCellFallback reason);
+
+    /** @brief 最近一次待机会话的功耗统计快照 */
+    StandbyPowerStats GetStandbyPowerStats() const;
 
     /**
      * @brief 电源键短按进待机：跳过断网暂留

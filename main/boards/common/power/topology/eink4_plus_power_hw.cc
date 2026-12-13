@@ -42,6 +42,10 @@ static bool s_sd_parked = false;
 static bool s_standby_rails_prepared = false;  // 首次断电尝试后登记，退出待机或关机绘图前恢复
 static bool s_network_parked = false;  // 本次待机已停蜂窝（PreparePowerOff），退出待机或关机绘图前才恢复
 static std::atomic<uint32_t> s_key_wake_latch{0};
+// 待机保持蜂窝（设置「待机时保持信号」）：只由待机浅睡任务写，停放电源轨与浅睡在同一任务里读
+static std::atomic<bool> s_keep_network{false};     // 停放电源轨时不停模组
+static std::atomic<bool> s_modem_wake_arm{false};   // 下一片浅睡加模组握手线（SRDY 低）唤醒
+static std::atomic<bool> s_modem_wake_latch{false}; // 最近一次浅睡由握手线唤醒
 static bool s_gpio_wake_boot_low = false;
 static bool s_gpio_wake_power_low = false;
 
@@ -175,12 +179,15 @@ static void ResetAudioRouteToBluetooth() {
 static esp_err_t CutStandbyRails(void) {
     if (!s_standby_rails_prepared) {
         Frontlight::GetInstance().ForceAllLow();
-        // 蜂窝只在本次待机第一次停放时停；临时上墨恢复电源轨不恢复蜂窝（见 RestoreStandbyRails），
-        // 之后每片浅睡再停放时不必重复 PreparePowerOff。
-        if (!s_network_parked) {
-            power_hw_network_prepare_off();
-            s_network_parked = true;
-        }
+    }
+    // 蜂窝只在本次待机第一次停放时停；临时上墨恢复电源轨不恢复蜂窝（见 RestoreStandbyRails），
+    // 之后每片浅睡再停放时不必重复 PreparePowerOff。
+    // 「待机时保持信号」生效时不停（模组共享的 P14 本就不断）；中途退回官方行为后，下一次停放照常停。
+    if (!s_network_parked && !s_keep_network.load()) {
+        power_hw_network_prepare_off();
+        s_network_parked = true;
+    }
+    if (!s_standby_rails_prepared) {
         // 写失败也可能已改变部分输出，首次尝试前即登记恢复责任。
         s_standby_rails_prepared = true;
     }
@@ -391,6 +398,22 @@ esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
         SleepAbort("abort light sleep: wake cfg fail", applied);
         return ESP_ERR_INVALID_STATE;
     }
+    // 待机保持蜂窝：模组有数据（来电 RING/+CLIP、新短信 +CMTI、IP 帧）要发时先拉低 SRDY 等主机就绪，
+    // UartEthModem 已对 SRDY 做了 gpio_wakeup_enable(低电平)（GPIO3 属 LP IO，走 LP IO 唤醒），这里只开 GPIO 唤醒总开关。
+    bool modem_wake_armed = false;
+#ifdef NT26_SRDY_PIN
+    if (s_keep_network.load() && s_modem_wake_arm.load()) {
+        if (gpio_get_level(NT26_SRDY_PIN) == 0) {
+            SleepAbort("abort light sleep: modem SRDY low", applied);
+            return ESP_ERR_INVALID_STATE;
+        }
+        if (esp_sleep_enable_gpio_wakeup() != ESP_OK) {
+            SleepAbort("abort light sleep: modem wake cfg", applied);
+            return ESP_ERR_NOT_SUPPORTED;  // 待机任务据此退回官方行为（关模组）
+        }
+        modem_wake_armed = true;
+    }
+#endif
     if (KeyBindingsNeedsWake(BindingKey::Boot)) {
         esp_err_t boot_error = gpio_wakeup_enable(BOOT_BUTTON_GPIO, GPIO_INTR_LOW_LEVEL);
         if (boot_error == ESP_OK) boot_error = esp_sleep_enable_gpio_wakeup();
@@ -430,6 +453,13 @@ esp_err_t power_hw_light_sleep_once(uint64_t max_sleep_us) {
 
     // 醒瞬间锁存 P17；此时 USJ 可能仍哑，用 ROM 打一行便于对照
     s_gpio_wake_boot_low = gpio_get_level(BOOT_BUTTON_GPIO) == 0;
+    // 模组握手线唤醒：GPIO 唤醒源只有 SRDY 与 BOOT。先于 I2C 读口锁存——模组任务一恢复就会处理并拉高 SRDY
+#ifdef NT26_SRDY_PIN
+    s_modem_wake_latch.store(modem_wake_armed && cause == ESP_SLEEP_WAKEUP_GPIO &&
+                             (gpio_get_level(NT26_SRDY_PIN) == 0 || !s_gpio_wake_boot_low));
+#else
+    (void)modem_wake_armed;
+#endif
     s_gpio_wake_power_low = false;
     uint32_t key_latch = s_gpio_wake_boot_low ? 1u : 0u;
     uint8_t wake_port = 0xFF;
@@ -495,4 +525,21 @@ void power_hw_gpio_wake_latch_get(bool* boot_low, bool* power_low) {
 
 uint32_t power_hw_take_key_wake_latch(void) {
     return s_key_wake_latch.exchange(0);
+}
+
+bool power_hw_standby_keep_network_supported(void) {
+#ifdef NT26_SRDY_PIN
+    return esp_sleep_is_valid_wakeup_gpio(NT26_SRDY_PIN);
+#else
+    return false;
+#endif
+}
+
+void power_hw_standby_network_mode_set(bool keep, bool arm_wake) {
+    s_keep_network.store(keep);
+    s_modem_wake_arm.store(keep && arm_wake);
+}
+
+bool power_hw_take_modem_wake_latch(void) {
+    return s_modem_wake_latch.exchange(false);
 }

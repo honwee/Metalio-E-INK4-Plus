@@ -107,6 +107,9 @@ public:
     /** @brief 查询当前供电周期的模块控制通道是否已完成初始化，不等待网络请求。 */
     bool IsModemReady();
 
+    /** @brief 模组串口链路是否空闲（无模组实例时视为空闲），待机浅睡前判断用，不发送 AT */
+    bool IsModemLinkIdle();
+
     /** @brief 关闭时发送 CFUN=0 并停止网络，开启时允许异步重建；成功后持久保存。 */
     esp_err_t SetUserEnabled(bool enabled);
 

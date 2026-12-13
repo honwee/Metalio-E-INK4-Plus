@@ -354,3 +354,14 @@ esp_err_t power_hw_bt_power_reset(void) {
 uint32_t power_hw_take_key_wake_latch(void) {
     return s_key_wake_latch.exchange(0);
 }
+
+// 397 待机会断模组共享电源轨，不支持待机保持蜂窝：始终按官方行为停模组。
+bool power_hw_standby_keep_network_supported(void) {
+    return false;
+}
+
+void power_hw_standby_network_mode_set(bool /*keep*/, bool /*arm_wake*/) {}
+
+bool power_hw_take_modem_wake_latch(void) {
+    return false;
+}

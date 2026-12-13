@@ -134,3 +134,22 @@ extern const char* LangString_SETTINGS_INCOMING_KEY_REJECT;
 extern const char* LangString_SETTINGS_KEYS_REJECT_CALL;
 extern const char* LangString_SETTINGS_KEYS_HELP_REJECT_CALL;
 extern const char* LangString_SWITCH_TO_WIFI_NETWORK;
+
+// 待机时保持信号与本机号码（定义在 assets/lang_home.cc 的 LANG_STRING_LIST，SMS_ 段之后）
+extern const char* LangString_SETTINGS_POWER_KEEP_CELL;
+extern const char* LangString_SETTINGS_POWER_KEEP_CELL_HINT;
+extern const char* LangString_SETTINGS_POWER_KEEP_CELL_INACTIVE;
+extern const char* LangString_SETTINGS_POWER_KEEP_CELL_FALLBACK_FMT;
+extern const char* LangString_SETTINGS_POWER_KEEP_CELL_FB_WAKE;
+extern const char* LangString_SETTINGS_POWER_KEEP_CELL_FB_STORM;
+extern const char* LangString_SETTINGS_POWER_KEEP_CELL_FB_BUSY;
+extern const char* LangString_SETTINGS_NET_KEEP_CELL_WHERE;
+extern const char* LangString_SETTINGS_NET_OWN_NUMBER;
+extern const char* LangString_SETTINGS_NET_OWN_NUMBER_UNKNOWN;
+extern const char* LangString_SETTINGS_NET_OWN_NUMBER_READING;
+extern const char* LangString_SETTINGS_NET_OWN_NUMBER_FILL;
+extern const char* LangString_SETTINGS_NET_OWN_NUMBER_EDIT;
+extern const char* LangString_SETTINGS_NET_OWN_NUMBER_HINT;
+extern const char* LangString_SETTINGS_NET_OWN_NUMBER_INPUT_HINT;
+extern const char* LangString_SETTINGS_NET_OWN_NUMBER_INVALID;
+extern const char* LangString_SETTINGS_NET_OWN_NUMBER_NO_SIM;

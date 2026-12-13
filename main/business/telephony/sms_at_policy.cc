@@ -77,7 +77,8 @@ AtCheck Allow() {
 // 显式拒绝的命令名（不论查询或设置形式）
 constexpr const char* kDenied[] = {"CFUN", "ECRST", "CLCK", "CPWD", "CMGD", "CMGS", "CMGW", "CMSS"};
 // 只能执行、不带参数即可放行的查询命令
-constexpr const char* kExecAllowed[] = {"CLAC", "CGMR", "CGMI", "CGMM", "CMGL"};
+// CNUM 回显里的本机号码经 RedactGenericLine 只留首尾
+constexpr const char* kExecAllowed[] = {"CLAC", "CGMR", "CGMI", "CGMM", "CMGL", "CNUM"};
 // 短信相关：允许带参数的设置/读取
 constexpr const char* kSmsSettable[] = {"CMGF", "CNMI", "CPMS", "CSMS", "CGSMS", "CMGL", "CMGR"};
 

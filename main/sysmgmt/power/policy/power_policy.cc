@@ -8,6 +8,7 @@
 #include "sysmgmt/tasks/task_executor.h"
 #include "power_policy.h"
 #include "boards/common/board/dual_network_board.h"
+#include "boards/common/board/nt26_board.h"
 #include "boards/common/power/power_hw.h"
 #include "config.h"
 #include "infra/storage/settings.h"
@@ -23,6 +24,7 @@ static constexpr const char* kPowerNvsNs = "power";
 static constexpr const char* kCpuModeNvsKey = "cpu_mode";
 static constexpr const char* kNetGraceNvsKey = "net_grace_s";
 static constexpr const char* kStandbyOffNvsKey = "standby_off_s";
+static constexpr const char* kKeepCellNvsKey = "stb_keep_cell";  // 待机时保持信号，默认 0
 
 Board* power_policy_board = nullptr;
 SemaphoreHandle_t power_policy_mu = nullptr;
@@ -53,6 +55,9 @@ bool power_policy_standby_wake_exit = false;
 static std::atomic<int> s_net_grace_pending{-1};
 static std::atomic<int> s_standby_off_pending{-1};
 static std::atomic<int> s_cpu_mode_pending{-1};
+static std::atomic<int> s_keep_cell_pending{-1};      // 待保存的「待机时保持信号」
+static std::atomic<bool> s_keep_cell_pref{false};     // 用户设置（策略持锁路径读，故用原子量不加锁）
+static std::atomic<uint8_t> s_keep_cell_fallback{0};  // StandbyKeepCellFallback；本次开机有效
 static std::atomic<bool> s_settings_writer_running{false};
 static std::atomic<int64_t> s_settings_retry_at{0}; // 存储或投递失败后的限频重试时刻
 static bool s_hw_flushing = false;  // 策略锁保护的硬件串行执行标记
@@ -290,6 +295,8 @@ static void LoadPowerPrefsFromNvs() {
     power_policy_net_grace_sec = NormalizeNetGraceSec(settings.GetInt(kNetGraceNvsKey, kPowerPolicyNetGraceSecDefault));
     power_policy_standby_to_shutdown_sec =
         NormalizeStandbyOffSec(settings.GetInt(kStandbyOffNvsKey, kPowerPolicyStandbyOffSecDefault));
+    s_keep_cell_pref.store(settings.GetInt(kKeepCellNvsKey, 0) != 0);
+    ESP_LOGI(TAG, "standby keep_cellular=%d", s_keep_cell_pref.load() ? 1 : 0);
     ESP_LOGI(TAG, "power config cpu_mode=%u idle_stb_s=%d net_grace_s=%d stb_off_s=%d",
              static_cast<unsigned>(cpu_mode),
              BOARD_IDLE_TO_STANDBY_SECONDS, power_policy_net_grace_sec, power_policy_standby_to_shutdown_sec);
@@ -300,9 +307,10 @@ static void PersistPowerSettings() {
         int net = -1; // 尚未成功提交的断网暂留时长
         int off = -1; // 尚未成功提交的自动关机时长
         int cpu_mode = -1; // 尚未成功提交的CPU模式
+        int keep_cell = -1; // 尚未成功提交的「待机时保持信号」
 
         ~PowerSettingsWriterGuard() {
-            if (net >= 0 || off >= 0 || cpu_mode >= 0) {
+            if (net >= 0 || off >= 0 || cpu_mode >= 0 || keep_cell >= 0) {
                 int empty = -1;
                 if (net >= 0) {
                     s_net_grace_pending.compare_exchange_strong(empty, net);
@@ -315,6 +323,10 @@ static void PersistPowerSettings() {
                 if (cpu_mode >= 0) {
                     s_cpu_mode_pending.compare_exchange_strong(empty, cpu_mode);
                 }
+                empty = -1;
+                if (keep_cell >= 0) {
+                    s_keep_cell_pending.compare_exchange_strong(empty, keep_cell);
+                }
                 s_settings_retry_at.store(esp_timer_get_time() + 5LL * 1000000);
             }
             s_settings_writer_running.store(false);
@@ -324,23 +336,27 @@ static void PersistPowerSettings() {
         guard.net = s_net_grace_pending.exchange(-1);
         guard.off = s_standby_off_pending.exchange(-1);
         guard.cpu_mode = s_cpu_mode_pending.exchange(-1);
-        if (guard.net < 0 && guard.off < 0 && guard.cpu_mode < 0) {
+        guard.keep_cell = s_keep_cell_pending.exchange(-1);
+        if (guard.net < 0 && guard.off < 0 && guard.cpu_mode < 0 && guard.keep_cell < 0) {
             return;
         }
         Settings settings(kPowerNvsNs, true);
         const bool net_ok = guard.net < 0 || settings.SetInt(kNetGraceNvsKey, guard.net);
         const bool off_ok = guard.off < 0 || settings.SetInt(kStandbyOffNvsKey, guard.off);
         const bool cpu_ok = guard.cpu_mode < 0 || settings.SetInt(kCpuModeNvsKey, guard.cpu_mode);
-        if (!net_ok || !off_ok || !cpu_ok || !settings.Commit()) {
+        const bool keep_ok = guard.keep_cell < 0 || settings.SetInt(kKeepCellNvsKey, guard.keep_cell);
+        if (!net_ok || !off_ok || !cpu_ok || !keep_ok || !settings.Commit()) {
             return;
         }
-        ESP_LOGI(TAG, "power settings saved net_grace_s=%d standby_off_s=%d cpu_mode=%d", guard.net, guard.off, guard.cpu_mode);
-        guard.net = guard.off = guard.cpu_mode = -1;
+        ESP_LOGI(TAG, "power settings saved net_grace_s=%d standby_off_s=%d cpu_mode=%d keep_cell=%d", guard.net,
+                 guard.off, guard.cpu_mode, guard.keep_cell);
+        guard.net = guard.off = guard.cpu_mode = guard.keep_cell = -1;
     }
 }
 
 static void StartPowerSettingsWriter() {
-    if ((s_net_grace_pending.load() < 0 && s_standby_off_pending.load() < 0 && s_cpu_mode_pending.load() < 0) ||
+    if ((s_net_grace_pending.load() < 0 && s_standby_off_pending.load() < 0 && s_cpu_mode_pending.load() < 0 &&
+         s_keep_cell_pending.load() < 0) ||
         esp_timer_get_time() < s_settings_retry_at.load() || s_settings_writer_running.exchange(true)) {
         return;
     }
@@ -563,9 +579,11 @@ void PowerPolicyApplyLocked(PowerPolicyMode next) {
     const bool want_main_rail_off =
         (next == PowerPolicyMode::AppIdle) || (next == PowerPolicyMode::StandbyUi && StandbyPresentation::IsActive());
 
+    // 「待机时保持信号」生效时，空闲断网档与待机都不停蜂窝（否则空闲 30 秒就 CFUN=0，待机时也就收不到来电）
+    const bool keep_cellular = !IsWifiBoard() && PowerPolicy::GetInstance().StandbyKeepsCellular();
     const bool want_network_off = (IsWifiBoard() && !WifiStation::GetInstance().IsUserEnabled()) ||
-                                  next == PowerPolicyMode::AppIdle ||
-                                  (next == PowerPolicyMode::StandbyUi && StandbyPresentation::IsActive());
+                                  (!keep_cellular && (next == PowerPolicyMode::AppIdle ||
+                                                      (next == PowerPolicyMode::StandbyUi && StandbyPresentation::IsActive())));
     if (want_network_off) {
         if (!power_policy_network_stopped_by_policy) {
             power_policy_network_stopped_by_policy = true;
@@ -915,6 +933,55 @@ void PowerPolicy::SetStandbyToShutdownSec(int sec) {
         xSemaphoreGive(power_policy_mu);
     }
     StartPowerSettingsWriter();
+}
+
+bool PowerPolicy::GetStandbyKeepCellular() const {
+    return s_keep_cell_pref.load();
+}
+
+void PowerPolicy::SetStandbyKeepCellular(bool on) {
+    s_keep_cell_fallback.store(static_cast<uint8_t>(StandbyKeepCellFallback::None));
+    if (s_keep_cell_pref.exchange(on) != on) {
+        s_keep_cell_pending.store(on ? 1 : 0);
+        ESP_LOGI(TAG, "standby keep_cellular -> %d", on ? 1 : 0);
+    }
+    if (power_policy_mu != nullptr) {
+        // 与断网暂留同：持锁重算，硬件动作（恢复/暂停蜂窝）由策略节拍在锁外执行，不阻塞界面
+        xSemaphoreTake(power_policy_mu, portMAX_DELAY);
+        PowerPolicyReevaluateLocked();
+        xSemaphoreGive(power_policy_mu);
+    }
+    StartPowerSettingsWriter();
+}
+
+bool PowerPolicy::StandbyKeepsCellular() const {
+    if (!s_keep_cell_pref.load() || s_keep_cell_fallback.load() != 0 || !power_hw_standby_keep_network_supported()) {
+        return false;
+    }
+    auto* dual = dynamic_cast<DualNetworkBoard*>(power_policy_board);
+    if (dual == nullptr || dual->GetNetworkType() != NetworkType::CELLULAR) {
+        return false;
+    }
+    auto* cell = dynamic_cast<Nt26Board*>(&dual->GetCurrentBoard());
+    return cell != nullptr && cell->IsUserEnabled();
+}
+
+StandbyKeepCellFallback PowerPolicy::GetStandbyKeepCellularFallback() const {
+    return static_cast<StandbyKeepCellFallback>(s_keep_cell_fallback.load());
+}
+
+void PowerPolicy::ReportStandbyKeepCellularFallback(StandbyKeepCellFallback reason) {
+    if (reason == StandbyKeepCellFallback::None) {
+        return;
+    }
+    s_keep_cell_fallback.store(static_cast<uint8_t>(reason));
+    ESP_LOGW(TAG, "standby keep_cellular fallback reason=%d; modem will be stopped as before", static_cast<int>(reason));
+    if (power_policy_mu != nullptr) {
+        // 只持锁重算（排上暂停蜂窝）；硬件动作由策略节拍执行，不占调用方（待机任务，栈小）
+        xSemaphoreTake(power_policy_mu, portMAX_DELAY);
+        PowerPolicyReevaluateLocked();
+        xSemaphoreGive(power_policy_mu);
+    }
 }
 
 void PowerPolicy::PreparePowerKeyStandby() {

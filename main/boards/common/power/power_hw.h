@@ -128,6 +128,20 @@ void power_hw_gpio_wake_latch_get(bool* boot_low, bool* power_low);
 /** @brief 领取实体按键唤醒锁存，位序与 InputKey 一致。 */
 uint32_t power_hw_take_key_wake_latch(void);
 
+/** @brief 本板是否支持「待机保持蜂窝」：模组握手线（SRDY）直连主控、可作浅睡唤醒源 */
+bool power_hw_standby_keep_network_supported(void);
+
+/**
+ * @brief 设置待机期间蜂窝的处理方式（默认 keep=false：首次停放电源轨时停模组，与官方行为一致）
+ * @param keep true 时停放电源轨不停模组（不 PreparePowerOff），模组保持驻网
+ * @param arm_wake keep 时下一片浅睡是否加「模组握手线拉低」唤醒；握手线持续为低时须传 false，否则一睡即醒
+ * @note 只由待机浅睡任务调用；keep 由 true 改 false 时，下次停放电源轨照官方行为停模组。
+ */
+void power_hw_standby_network_mode_set(bool keep, bool arm_wake);
+
+/** @brief 领取「最近一次浅睡由模组握手线唤醒」的锁存（读后清零） */
+bool power_hw_take_modem_wake_latch(void);
+
 #ifdef __cplusplus
 }
 

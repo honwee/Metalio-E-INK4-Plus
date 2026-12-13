@@ -1,6 +1,8 @@
 #include <cstdio>
 #include <cstring>
+#include "assets/lang_cellular.h"
 #include "assets/lang_charging.h"
+#include "business/network/network_settings.h"
 #include "boards/common/power/cx25601n/charger_control.h"
 #include "ui/apps/settings/settings_tabs.h"
 #include "assets/lang_config.h"
@@ -32,6 +34,7 @@ struct SettingsPowerTabPowerUi {
     lv_obj_t* cpu_mode_hint = nullptr;
     lv_obj_t* grace_rows[kNetGraceCount] = {};
     lv_obj_t* standby_off_rows[kStandbyOffCount] = {};
+    lv_obj_t* keep_cell_status = nullptr;  // 「待机时保持信号」未生效或已退回时的说明
 };
 
 static SettingsPowerTabPowerUi s_ui;
@@ -154,6 +157,44 @@ static void OnStandbyOffClicked(lv_event_t* e) {
     RefreshOptions();
 }
 
+// 「待机时保持信号」状态说明：已退回官方行为时写原因；打开了但当前不是 4G 时提示不生效
+static void RefreshKeepCellStatus() {
+    if (s_ui.keep_cell_status == nullptr) {
+        return;
+    }
+    auto& pp = PowerPolicy::GetInstance();
+    char text[192] = "";
+    const auto fallback = pp.GetStandbyKeepCellularFallback();
+    if (pp.GetStandbyKeepCellular() && fallback != StandbyKeepCellFallback::None) {
+        const char* reason = fallback == StandbyKeepCellFallback::WakeConfig  ? LangString_SETTINGS_POWER_KEEP_CELL_FB_WAKE
+                             : fallback == StandbyKeepCellFallback::WakeStorm ? LangString_SETTINGS_POWER_KEEP_CELL_FB_STORM
+                                                                              : LangString_SETTINGS_POWER_KEEP_CELL_FB_BUSY;
+        std::snprintf(text, sizeof(text), LangString_SETTINGS_POWER_KEEP_CELL_FALLBACK_FMT, reason);
+    } else if (pp.GetStandbyKeepCellular() && !pp.StandbyKeepsCellular()) {
+        std::snprintf(text, sizeof(text), "%s", LangString_SETTINGS_POWER_KEEP_CELL_INACTIVE);
+    }
+    lv_label_set_text(s_ui.keep_cell_status, text);
+    lv_obj_set_flag(s_ui.keep_cell_status, LV_OBJ_FLAG_HIDDEN, text[0] == '\0');
+}
+
+static void BuildKeepCellular(lv_obj_t* page) {
+    if (!NetworkSettingsSupportsCellular()) {
+        return;
+    }
+    auto* section = SettingsCreateSection(page, nullptr);
+    auto* toggle = SettingsCreateToggle(SettingsCreateListGroup(section), LangString_SETTINGS_POWER_KEEP_CELL,
+                                        [](lv_event_t* event) {
+                                            const bool on = lv_obj_has_state(lv_event_get_current_target_obj(event),
+                                                                             LV_STATE_CHECKED);
+                                            PowerPolicy::GetInstance().SetStandbyKeepCellular(on);
+                                            RefreshKeepCellStatus();
+                                        });
+    lv_obj_set_state(toggle, LV_STATE_CHECKED, PowerPolicy::GetInstance().GetStandbyKeepCellular());
+    SettingsCreateSectionHint(section, LangString_SETTINGS_POWER_KEEP_CELL_HINT);
+    s_ui.keep_cell_status = SettingsCreateSectionHint(section, "");
+    RefreshKeepCellStatus();
+}
+
 void SettingsPowerTab_Build(lv_obj_t* page) {
     s_ui = {};
     lv_obj_set_style_pad_row(page, kSettingsSectionGap, 0);
@@ -212,6 +253,7 @@ void SettingsPowerTab_Build(lv_obj_t* page) {
                                                });
     lv_obj_set_state(standby_brief, LV_STATE_CHECKED, StandbyMuse_Enabled());
     SettingsCreateSectionHint(standby, LangString_MUSE_STANDBY_BRIEF_HINT);
+    BuildKeepCellular(page);
     RefreshOptions();
 }
 

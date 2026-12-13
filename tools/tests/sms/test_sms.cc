@@ -320,6 +320,37 @@ static void TestRedaction() {
     CHECK(clip.find("13800138000") == std::string::npos);
 }
 
+static void TestOwnNumber() {
+    std::string n;
+    CHECK(sms::ParseCnum("\r\n+CNUM: \"\",\"+447700900123\",145\r\n\r\nOK\r\n", n));
+    CHECK(n == "+447700900123");
+    CHECK(sms::ParseCnum("+CNUM: \"Me\",\"447700900123\",145\r\nOK", n));
+    CHECK(n == "+447700900123");
+    CHECK(sms::ParseCnum("+CNUM: ,\"\",129\r\n+CNUM: \"Line2\",\"07700900123\",129\r\nOK", n));
+    CHECK(n == "07700900123");
+    CHECK(!sms::ParseCnum("\r\nOK\r\n", n));
+    CHECK(!sms::ParseCnum("+CNUM: \"\",\"\",129\r\nOK", n));
+    CHECK(!sms::ParseCnum("+CME ERROR: 10", n));
+    CHECK(sms::CountryCodeFromIccid("8944110012345678901") == "44");
+    CHECK(sms::CountryCodeFromIccid("89860012345678901234") == "86");
+    CHECK(sms::CountryCodeFromIccid("89852001234567890") == "852");
+    CHECK(sms::CountryCodeFromIccid("").empty());
+    CHECK(sms::NormalizeOwnNumber("07700 900123", "44", n) && n == "+447700900123");
+    CHECK(sms::NormalizeOwnNumber("0044 7700-900-123", "", n) && n == "+447700900123");
+    CHECK(!sms::NormalizeOwnNumber("+44abc", "44", n));
+    CHECK(!sms::NormalizeOwnNumber("123", "44", n));
+    CHECK(sms::NormalizeOwnNumber("13800138000", "86", n) && n == "13800138000");
+    CHECK(sms::FormatPhoneDisplay("+447700900123") == "+44 7700 900 123");
+    CHECK(sms::FormatPhoneDisplay("+8613800138000") == "+86 138 0013 8000");
+    CHECK(sms::FormatPhoneDisplay("+85291234567") == "+852 9123 4567");
+    CHECK(sms::FormatPhoneDisplay("+14155550123") == "+1 415 555 0123");
+    CHECK(sms::FormatPhoneDisplay("07700900123") == "07700900123");
+    CHECK(sms::CheckDebugAt("AT+CNUM").verdict == sms::AtVerdict::Allow);
+    const std::string cnum = sms::RedactAtText("AT+CNUM", "\r\n+CNUM: \"\",\"+447700900123\",145\r\n\r\nOK\r\n");
+    CHECK(cnum.find("7700900123") == std::string::npos);
+    CHECK(cnum.find("900") == std::string::npos);
+}
+
 int main() {
     TestDreamfabricDeliver();
     TestDreamfabricSubmit();
@@ -334,6 +365,7 @@ int main() {
     TestAtParsers();
     TestAtPolicy();
     TestRedaction();
+    TestOwnNumber();
     std::printf("%d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

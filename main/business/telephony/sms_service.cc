@@ -21,6 +21,7 @@
 #include "sms_pdu.h"
 #include "sms_store.h"
 #include "sysmgmt/power/policy/power_policy.h"
+#include "sysmgmt/power/power_lifecycle.h"
 
 static constexpr const char* kTag = "Sms";
 static constexpr uint32_t kStackBytes = 10 * 1024;      // PSRAM 栈：cJSON 与 PDU 字符串
@@ -444,6 +445,12 @@ static void Worker(void*) {
     while (true) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms));
         wait_ms = 30000;
+        // 待机保持信号：待机期间 SD 已停放、主机大多在浅睡，不读短信也不发 AT（免得反复唤醒模组与主机）；
+        // +CMTI 留在队列里，短信留在模组/SIM 上，退出待机后几秒内照常收取、落盘并提示
+        if (PowerLifecycleIsStandby() && PowerPolicy::GetInstance().StandbyKeepsCellular()) {
+            wait_ms = 3000;
+            continue;
+        }
         try {
             const bool index_ready = SmsStoreIndexLoaded() || SmsStoreLoadIndex();
             if (!index_ready) {

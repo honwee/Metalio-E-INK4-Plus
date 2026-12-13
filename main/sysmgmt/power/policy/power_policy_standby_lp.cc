@@ -9,9 +9,11 @@
 #include "sysmgmt/system_state.h"
 #include "sysmgmt/audio/audio_runtime.h"
 #include "boards/common/input/input.h"
+#include "boards/common/power/bq27220/bq27220_gauge.h"
 #include "boards/common/power/power_hw.h"
 #include "boards/common/sensor/sc7a20h/accelerometer.h"
 #include "boards/common/storage/sd_access.h"
+#include "business/telephony/phone_call.h"
 #include "power_policy_priv.h"
 #include "sysmgmt/power/power_lifecycle.h"
 #include "sysmgmt/power/standby_presentation.h"
@@ -345,6 +347,183 @@ static esp_err_t RestoreRailsForPaint(bool* wake) {
     return rails;
 }
 
+// ---- 待机时保持信号（模组保持驻网） ---------------------------------------------------
+// 开关打开时：停放电源轨不停模组（P14 本就不断），浅睡多加一个唤醒源——模组握手线 SRDY（GPIO3，直连主控）。
+// 模组要上报 RING/+CLIP、+CMTI 或转发 IP 帧时先拉低 SRDY 等主机就绪（UartEthModem 的 MRDY/SRDY 握手），
+// 主机被唤醒后保持清醒，直到链路回到空闲、且来电任务不在运行再睡。
+// 来电：来电任务经界面 UiOpenApp(Phone) 请求退出待机（见 application_ui OnIncomingCall），本循环轮询到唤醒请求即退出。
+// 短信：+CMTI 只入短信任务队列，待机期间不读不落盘（SD 已停放），退出待机后照常收取。
+// 任何异常（唤醒源配置失败、唤醒过频、链路长时间忙）都退回官方行为：本次开机内待机关模组。
+static constexpr int64_t kKeepCellBusyAwakeMaxUs = 15LL * 1000000;       // 连续忙这么久仍醒着等，之后改小睡
+static constexpr uint64_t kKeepCellBusyNapUs = 2ULL * 1000000;           // 忙太久时只用定时唤醒睡这么久
+static constexpr int64_t kKeepCellBusyFallbackUs = 10LL * 60 * 1000000;  // 连续忙超过此时长退回官方行为
+static constexpr uint64_t kKeepCellSliceMaxUs = 30ULL * 1000000;         // 保持信号时浅睡一片的上限（握手线唤醒失灵时的兜底轮询）
+static constexpr int64_t kKeepCellStormWindowUs = 10LL * 60 * 1000000;   // 唤醒过频统计窗口
+static constexpr uint32_t kKeepCellStormMax = 60;                        // 窗口内模组唤醒超过此数退回官方行为
+static bool s_keep_cell = false;           // 本次待机保持蜂窝
+static int64_t s_keep_busy_since_us = 0;   // 链路连续忙的起点；0=空闲
+static bool s_keep_nap = false;            // 下一片只用定时唤醒小睡
+static int64_t s_keep_storm_start_us = 0;
+static uint32_t s_keep_storm_count = 0;
+static int64_t s_keep_fallback_us = 0;     // 退回官方行为的时刻；等策略暂停蜂窝完成后再停放电源轨（停模组）
+static constexpr int64_t kKeepCellFallbackWaitUs = 10LL * 1000000;
+
+static portMUX_TYPE s_stats_mux = portMUX_INITIALIZER_UNLOCKED;
+static StandbyPowerStats s_stats;
+static int64_t s_stats_start_us = 0;
+
+template <typename F>
+static void UpdateStats(F&& f) {
+    portENTER_CRITICAL(&s_stats_mux);
+    f(s_stats);
+    portEXIT_CRITICAL(&s_stats_mux);
+}
+
+static int ReadCapacityMah() {
+    uint16_t mah = 0;
+    return Bq27220Gauge::GetInstance().ReadRemainingCapacityMah(mah) ? static_cast<int>(mah) : -1;
+}
+
+// 来电任务在跑（振铃前要等模组占用、再经界面请求退出待机）：这段时间不能睡，否则任务被冻结、错过来电
+static bool PhoneCallInProgress() {
+    return PhoneCallGetSnapshot().phase != PhoneCallPhase::Idle;
+}
+
+static void KeepCellFallback(StandbyKeepCellFallback reason) {
+    if (!s_keep_cell) {
+        return;
+    }
+    s_keep_cell = false;
+    s_keep_nap = false;
+    s_keep_fallback_us = esp_timer_get_time();
+    // 下一次停放电源轨照官方行为停模组；策略重算后也会照常暂停蜂窝
+    power_hw_standby_network_mode_set(false, false);
+    UpdateStats([](StandbyPowerStats& st) { st.keep_cellular = false; });
+    PowerPolicy::GetInstance().ReportStandbyKeepCellularFallback(reason);
+}
+
+static void StartStandbyKeepCellular() {
+    s_keep_cell = PowerPolicy::GetInstance().StandbyKeepsCellular();
+    s_keep_busy_since_us = 0;
+    s_keep_nap = false;
+    s_keep_storm_start_us = esp_timer_get_time();
+    s_keep_storm_count = 0;
+    s_keep_fallback_us = 0;
+    power_hw_standby_network_mode_set(s_keep_cell, s_keep_cell);
+    s_stats_start_us = esp_timer_get_time();
+    const int capacity = ReadCapacityMah();
+    UpdateStats([capacity](StandbyPowerStats& st) {
+        st = {};
+        st.valid = true;
+        st.active = true;
+        st.keep_cellular = s_keep_cell;
+        st.capacity_start_mah = capacity;
+        st.capacity_end_mah = capacity;
+    });
+    ESP_LOGI(TAG, "standby keep_cellular=%d", s_keep_cell ? 1 : 0);
+}
+
+static void StopStandbyKeepCellular() {
+    s_keep_cell = false;
+    s_keep_nap = false;
+    power_hw_standby_network_mode_set(false, false);
+    const int capacity = ReadCapacityMah();
+    const int64_t duration_ms = (esp_timer_get_time() - s_stats_start_us) / 1000;
+    UpdateStats([capacity, duration_ms](StandbyPowerStats& st) {
+        st.active = false;
+        st.duration_ms = duration_ms;
+        if (capacity >= 0) {
+            st.capacity_end_mah = capacity;
+        }
+    });
+}
+
+// 入睡前：链路忙或来电任务在跑时保持清醒。返回 true 表示期间有按键要唤醒；*stay_awake 为 true 时本轮不睡
+static bool KeepCellBeforeSleep(bool* stay_awake) {
+    *stay_awake = false;
+    if (s_keep_fallback_us != 0) {
+        // 刚退回官方行为：策略节拍（约 1 秒）会暂停蜂窝（CFUN=0），等它做完再停放电源轨，免得两边同时拆模组
+        if (PowerPolicy::GetInstance().HasPendingHardwareWork() &&
+            esp_timer_get_time() - s_keep_fallback_us < kKeepCellFallbackWaitUs) {
+            *stay_awake = true;
+            return DelayMsWithStandbyKeyPoll(100);
+        }
+        s_keep_fallback_us = 0;
+    }
+    if (!s_keep_cell) {
+        return false;
+    }
+    const bool busy = !PowerLifecycleCellularLinkIdle() || PhoneCallInProgress();
+    const int64_t now = esp_timer_get_time();
+    if (!busy) {
+        s_keep_busy_since_us = 0;
+        s_keep_nap = false;
+        power_hw_standby_network_mode_set(true, true);
+        return false;
+    }
+    if (s_keep_busy_since_us == 0) {
+        s_keep_busy_since_us = now;
+    }
+    if (now - s_keep_busy_since_us >= kKeepCellBusyFallbackUs) {
+        ESP_LOGW(TAG, "standby keep_cellular: link busy %lld s, fall back",
+                 static_cast<long long>((now - s_keep_busy_since_us) / 1000000));
+        KeepCellFallback(StandbyKeepCellFallback::LinkBusy);
+        return false;
+    }
+    if (now - s_keep_busy_since_us < kKeepCellBusyAwakeMaxUs) {
+        *stay_awake = true;
+        return DelayMsWithStandbyKeyPoll(50);
+    }
+    // 忙太久：握手线可能一直为低，用它唤醒会一睡即醒；这一片只用定时唤醒小睡，醒来再看
+    s_keep_nap = true;
+    power_hw_standby_network_mode_set(true, false);
+    return false;
+}
+
+static uint64_t CapSliceForKeepCell(uint64_t slice) {
+    if (!s_keep_cell) {
+        return slice;
+    }
+    const uint64_t cap = s_keep_nap ? kKeepCellBusyNapUs : kKeepCellSliceMaxUs;
+    return slice < cap ? slice : cap;
+}
+
+static void NoteModemWake() {
+    UpdateStats([](StandbyPowerStats& st) { ++st.modem_wakes; });
+    const int64_t now = esp_timer_get_time();
+    if (now - s_keep_storm_start_us >= kKeepCellStormWindowUs) {
+        s_keep_storm_start_us = now;
+        s_keep_storm_count = 0;
+    }
+    if (++s_keep_storm_count > kKeepCellStormMax) {
+        ESP_LOGW(TAG, "standby keep_cellular: %u modem wakes in %lld s, fall back",
+                 static_cast<unsigned>(s_keep_storm_count), static_cast<long long>(kKeepCellStormWindowUs / 1000000));
+        KeepCellFallback(StandbyKeepCellFallback::WakeStorm);
+    }
+}
+
+static void SampleStandbyCurrent() {
+    int16_t avg = 0;
+    if (!Bq27220Gauge::GetInstance().ReadAverageCurrentMa(avg)) {
+        return;
+    }
+    UpdateStats([avg](StandbyPowerStats& st) {
+        st.avg_current_sum_ma += avg;
+        ++st.avg_current_samples;
+    });
+}
+
+StandbyPowerStats PowerPolicy::GetStandbyPowerStats() const {
+    StandbyPowerStats copy;
+    portENTER_CRITICAL(&s_stats_mux);
+    copy = s_stats;
+    portEXIT_CRITICAL(&s_stats_mux);
+    if (copy.active) {
+        copy.duration_ms = (esp_timer_get_time() - s_stats_start_us) / 1000;
+    }
+    return copy;
+}
+
 static bool RunLightSleepSlice() {
     const int64_t deadline = esp_timer_get_time() + 5000000;
     while (power_hw_standby_rails_park() != ESP_OK) {
@@ -369,6 +548,7 @@ static bool RunLightSleepSlice() {
     }
     slice = CapSliceForCarousel(slice);
     slice = CapSliceForOrient(slice, true);
+    slice = CapSliceForKeepCell(slice);
     ArmPageKeyWake();
     s_gpio_wake_unclaimed = false;
 
@@ -377,9 +557,22 @@ static bool RunLightSleepSlice() {
     xSemaphoreGive(power_policy_mu);
 
     ESP_LOGI(TAG, "LP phase pre_sleep max_us=%llu", static_cast<unsigned long long>(slice));
+    const int64_t sleep_started_us = esp_timer_get_time();
     const esp_err_t sleep_result = power_hw_light_sleep_once(slice);
     ESP_LOGI(TAG, "LP phase post_sleep");
+    const bool modem_wake = power_hw_take_modem_wake_latch();
+    if (s_keep_nap) {
+        s_keep_nap = false;
+        if (s_keep_cell) {
+            power_hw_standby_network_mode_set(true, true);
+        }
+    }
     if (sleep_result != ESP_OK) {
+        UpdateStats([](StandbyPowerStats& st) { ++st.aborted; });
+        if (sleep_result == ESP_ERR_NOT_SUPPORTED && s_keep_cell) {
+            ESP_LOGW(TAG, "standby keep_cellular: modem wake source unavailable, fall back");
+            KeepCellFallback(StandbyKeepCellFallback::WakeConfig);
+        }
         xSemaphoreTake(power_policy_mu, portMAX_DELAY);
         OpenStandbyAwakeSegmentLocked();
         xSemaphoreGive(power_policy_mu);
@@ -389,9 +582,25 @@ static bool RunLightSleepSlice() {
 
     const esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
     s_last_wake_us = esp_timer_get_time();
+    UpdateStats([](StandbyPowerStats& st) { ++st.slices; });
+    if (modem_wake) {
+        // 模组握手线唤醒（GPIO 唤醒且 SRDY 为低）：不是按键也不是方向中断，醒着等链路处理完（见 KeepCellBeforeSleep）
+        ESP_LOGI(TAG, "modem wake cause=%d", static_cast<int>(cause));
+        s_last_wake_int = false;
+        NoteModemWake();
+        if (HandleGpioWakeFromLightSleep()) {
+            return true;
+        }
+        xSemaphoreTake(power_policy_mu, portMAX_DELAY);
+        power_policy_standby_elapsed_us += s_last_wake_us - sleep_started_us;  // 睡着的时长照样计入自动关机
+        OpenStandbyAwakeSegmentLocked();
+        xSemaphoreGive(power_policy_mu);
+        return false;
+    }
     s_last_wake_int = IsKeyWakeCause(cause);
     if (IsKeyWakeCause(cause)) {
         ESP_LOGI(TAG, "key wake cause=%d", static_cast<int>(cause));
+        UpdateStats([](StandbyPowerStats& st) { ++st.key_wakes; });
         s_gpio_wake_unclaimed = true;  // 下面认出按键（含翻页键）时清掉
         // GPIO2 为共享中断，不能仅凭 EXT1 原因合成电源键短按。
         if (HandleGpioWakeFromLightSleep()) {
@@ -403,6 +612,8 @@ static bool RunLightSleepSlice() {
         return false;
     }
     if (cause == ESP_SLEEP_WAKEUP_TIMER) {
+        UpdateStats([](StandbyPowerStats& st) { ++st.timer_wakes; });
+        SampleStandbyCurrent();
         xSemaphoreTake(power_policy_mu, portMAX_DELAY);
         power_policy_standby_elapsed_us += static_cast<int64_t>(slice);
         OpenStandbyAwakeSegmentLocked();
@@ -624,6 +835,13 @@ static bool RunStandbyLpMainLoop() {
         if (RunMuseCarouselIfDue()) {
             return true;
         }
+        bool stay_awake = false;
+        if (KeepCellBeforeSleep(&stay_awake)) {
+            return true;
+        }
+        if (stay_awake) {
+            continue;
+        }
 
         const bool key_done = kPowerPolicyStandbyLpUseLightSleep ? RunLightSleepSlice() : RunDelaySlice();
         if (key_done) {
@@ -687,6 +905,7 @@ static void StandbyLpTask(void* /*arg*/) {
                 s_page_keys = StandbyPageKeysFor();
                 s_page_delta = 0;
                 StartStandbyOrient();
+                StartStandbyKeepCellular();
                 ESP_LOGI(TAG, "standby muse page_keys=0x%x pages=%d auto_orient=%d", static_cast<unsigned>(s_page_keys),
                          StandbyPresentation::MuseReadyPages(), StandbyPresentation::MuseAutoOrient());
                 RunStandbyLpMainLoop();
@@ -695,6 +914,7 @@ static void StandbyLpTask(void* /*arg*/) {
                 s_page_delta = 0;
                 KeyBindingsSetStandbyExtraWake(0);
                 StopStandbyOrient();
+                StopStandbyKeepCellular();
             }
         } else {
             ESP_LOGI(TAG, "LP phase skip park/loop (key in settle)");

@@ -1,6 +1,6 @@
 #pragma once
 
-// 调试通道的蜂窝/短信命令（at、urc_tap、sms_send、sms_status、sms_poll）。
+// 调试通道的蜂窝/短信命令（at、urc_tap、sms_send、sms_status、sms_poll）与待机耗电对比用的 power_current。
 // 仅 CONFIG_METALIO_DEV_BRIDGE 构建可用；回显在设备侧脱敏，号码与正文不原样输出。
 
 struct cJSON;

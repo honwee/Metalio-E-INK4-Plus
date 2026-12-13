@@ -36,6 +36,12 @@ public:
     /** @brief 读取电池电流，单位 mA，正值为充电 */
     bool ReadCurrentMa(int16_t& current_ma);
 
+    /** @brief 读取电量计的平均电流（AverageCurrent），单位 mA，正值为充电；调试对比待机功耗用 */
+    bool ReadAverageCurrentMa(int16_t& current_ma);
+
+    /** @brief 读取剩余容量（RemainingCapacity），单位 mAh；调试对比待机功耗用 */
+    bool ReadRemainingCapacityMah(uint16_t& mah);
+
     /** @brief 读取电池电压，单位为 mV，底层读取失败时返回 false */
     bool GetVoltageMv(uint16_t& mv) {
         return ReadVoltageMv(mv);

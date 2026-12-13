@@ -24,6 +24,8 @@
 #include "business/telephony/sms_pdu.h"
 #include "business/telephony/sms_service.h"
 #include "business/telephony/sms_store.h"
+#include "boards/common/power/bq27220/bq27220_gauge.h"
+#include "sysmgmt/power/policy/power_policy.h"
 
 static constexpr const char* kTag = "DevBridgeSms";
 static constexpr int kCglaLimitPerBoot = 10;  // AT+CGLA（鉴权相关）每次开机的放行上限
@@ -283,7 +285,61 @@ static void HandleSmsStatus(const char* cmd, void (*reply)(const char*)) {
     ReplyObject(obj, reply);
 }
 
+// {"cmd":"power_current"}：电量计当前电流（正值充电）与最近一次待机会话统计，用于对比「待机时保持信号」开/关的待机耗电。
+// 接着 USB 时读到的是充电电流；待机统计是待机期间（电池供电）采的，待机结束后再接 USB 读即可。
+static void HandlePowerCurrent(void (*reply)(const char*)) {
+    auto& gauge = Bq27220Gauge::GetInstance();
+    int16_t current = 0;
+    int16_t average = 0;
+    uint16_t capacity = 0;
+    uint16_t mv = 0;
+    const bool has_current = gauge.ReadCurrentMa(current);
+    const bool has_average = gauge.ReadAverageCurrentMa(average);
+    const bool has_capacity = gauge.ReadRemainingCapacityMah(capacity);
+    const bool has_voltage = gauge.ReadVoltageMv(mv);
+    auto& pp = PowerPolicy::GetInstance();
+    const StandbyPowerStats st = pp.GetStandbyPowerStats();
+    cJSON* obj = cJSON_CreateObject();
+    cJSON_AddStringToObject(obj, "cmd", "power_current");
+    cJSON_AddBoolToObject(obj, "ok", has_current || has_average);
+    if (has_current) cJSON_AddNumberToObject(obj, "current_ma", current);
+    if (has_average) cJSON_AddNumberToObject(obj, "avg_current_ma", average);
+    if (has_capacity) cJSON_AddNumberToObject(obj, "remaining_mah", capacity);
+    if (has_voltage) cJSON_AddNumberToObject(obj, "voltage_mv", mv);
+    cJSON_AddBoolToObject(obj, "keep_signal_pref", pp.GetStandbyKeepCellular());
+    cJSON_AddBoolToObject(obj, "keep_signal_effective", pp.StandbyKeepsCellular());
+    cJSON_AddNumberToObject(obj, "keep_signal_fallback", static_cast<int>(pp.GetStandbyKeepCellularFallback()));
+    cJSON* sb = cJSON_AddObjectToObject(obj, "standby");
+    if (sb != nullptr && st.valid) {
+        cJSON_AddBoolToObject(sb, "active", st.active);
+        cJSON_AddBoolToObject(sb, "keep_signal", st.keep_cellular);
+        cJSON_AddNumberToObject(sb, "duration_s", static_cast<double>(st.duration_ms) / 1000.0);
+        cJSON_AddNumberToObject(sb, "slices", st.slices);
+        cJSON_AddNumberToObject(sb, "timer_wakes", st.timer_wakes);
+        cJSON_AddNumberToObject(sb, "key_wakes", st.key_wakes);
+        cJSON_AddNumberToObject(sb, "modem_wakes", st.modem_wakes);
+        cJSON_AddNumberToObject(sb, "aborted", st.aborted);
+        cJSON_AddNumberToObject(sb, "capacity_start_mah", st.capacity_start_mah);
+        cJSON_AddNumberToObject(sb, "capacity_end_mah", st.capacity_end_mah);
+        if (st.capacity_start_mah >= 0 && st.capacity_end_mah >= 0 && st.duration_ms >= 60000) {
+            // 剩余容量差折算平均电流（分辨率 1 mAh，待机越久越准）
+            const double used = st.capacity_start_mah - st.capacity_end_mah;
+            cJSON_AddNumberToObject(sb, "est_avg_ma_from_capacity", used * 3600000.0 / static_cast<double>(st.duration_ms));
+        }
+        if (st.avg_current_samples > 0) {
+            cJSON_AddNumberToObject(sb, "avg_current_ma_at_timer_wakes",
+                                    static_cast<double>(st.avg_current_sum_ma) / st.avg_current_samples);
+            cJSON_AddNumberToObject(sb, "avg_current_samples", st.avg_current_samples);
+        }
+    }
+    ReplyObject(obj, reply);
+}
+
 bool DevBridgeSmsHandle(const char* name, const cJSON* root, void (*reply)(const char* json)) {
+    if (!std::strcmp(name, "power_current")) {
+        HandlePowerCurrent(reply);
+        return true;
+    }
     if (!std::strcmp(name, "at")) {
         HandleAt(root, reply);
     } else if (!std::strcmp(name, "urc_tap")) {

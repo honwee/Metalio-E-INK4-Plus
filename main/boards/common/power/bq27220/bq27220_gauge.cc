@@ -8,6 +8,8 @@
 
 static constexpr uint8_t kRegVoltage = 0x08;
 static constexpr uint8_t kRegCurrent = 0x0C;
+static constexpr uint8_t kRegRemainingCapacity = 0x10;  // RemainingCapacity()，mAh
+static constexpr uint8_t kRegAverageCurrent = 0x14;     // AverageCurrent()，mA，有符号
 static constexpr int kI2cTimeoutMs = 200;  // 含时钟拉伸
 static constexpr int kProbeTimeoutMs = 100;
 static constexpr uint16_t kBatteryEmptyMv = 3300;
@@ -99,6 +101,25 @@ bool Bq27220Gauge::ReadCurrentMa(int16_t& current_ma) {
     }
     current_ma = static_cast<int16_t>(raw);
     return true;
+}
+
+bool Bq27220Gauge::ReadAverageCurrentMa(int16_t& current_ma) {
+    if (!bus_valid_ || (!ready_ && !Begin(&bus_, addr_))) {
+        return false;
+    }
+    uint16_t raw = 0;
+    if (!ReadU16(kRegAverageCurrent, &raw)) {
+        return false;
+    }
+    current_ma = static_cast<int16_t>(raw);
+    return true;
+}
+
+bool Bq27220Gauge::ReadRemainingCapacityMah(uint16_t& mah) {
+    if (!bus_valid_ || (!ready_ && !Begin(&bus_, addr_))) {
+        return false;
+    }
+    return ReadU16(kRegRemainingCapacity, &mah);
 }
 
 int Bq27220Gauge::ApplyMonoStep(int target_pct, bool charging) {

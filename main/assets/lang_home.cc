@@ -509,6 +509,23 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(SMS_NEW_TOAST_FMT, "收到 %u 条新短信", "%u new text message(s)") \
     X(SMS_DELETE_THREAD, "删除会话", "Delete") \
     X(SMS_LOADING, "正在读取…", "Loading…") \
+    X(SETTINGS_POWER_KEEP_CELL, "待机时保持信号", "Keep signal in standby") \
+    X(SETTINGS_POWER_KEEP_CELL_HINT, "开启后待机期间 4G 保持驻网，可接来电和收短信（短信在唤醒后显示），耗电明显增加。仅 4G 模式有效；空闲时也不再断开 4G；到自动关机时间后仍会关机。", "Keeps 4G registered in standby so calls and texts still arrive (texts appear after wake). Uses noticeably more battery. 4G mode only; 4G also stays on when idle. Auto power-off still applies.") \
+    X(SETTINGS_POWER_KEEP_CELL_INACTIVE, "当前不是 4G 模式或 4G 已关闭，此设置暂不生效。", "Not in effect: not in 4G mode or 4G is off.") \
+    X(SETTINGS_POWER_KEEP_CELL_FALLBACK_FMT, "本次开机已退回「待机关闭 4G」：%s。关掉再打开开关可重试。", "Fell back to turning 4G off in standby: %s. Toggle the switch to retry.") \
+    X(SETTINGS_POWER_KEEP_CELL_FB_WAKE, "4G 唤醒源配置失败", "4G wake-up source unavailable") \
+    X(SETTINGS_POWER_KEEP_CELL_FB_STORM, "4G 唤醒过于频繁", "4G woke the device too often") \
+    X(SETTINGS_POWER_KEEP_CELL_FB_BUSY, "4G 链路长时间忙", "4G link stayed busy too long") \
+    X(SETTINGS_NET_KEEP_CELL_WHERE, "在「设置 › 电源」中修改", "Change it in Settings › Power") \
+    X(SETTINGS_NET_OWN_NUMBER, "本机号码", "My number") \
+    X(SETTINGS_NET_OWN_NUMBER_UNKNOWN, "未知", "Unknown") \
+    X(SETTINGS_NET_OWN_NUMBER_READING, "读取中…", "Reading…") \
+    X(SETTINGS_NET_OWN_NUMBER_FILL, "手动填写", "Enter manually") \
+    X(SETTINGS_NET_OWN_NUMBER_EDIT, "修改", "Edit") \
+    X(SETTINGS_NET_OWN_NUMBER_HINT, "SIM 卡里没有存号码时可手动填写；只保存在本机，并只对当前这张卡显示。", "If the SIM card does not store its number, enter it here. Saved on this device for the current SIM only.") \
+    X(SETTINGS_NET_OWN_NUMBER_INPUT_HINT, "例如 +44 7700 900123", "e.g. +44 7700 900123") \
+    X(SETTINGS_NET_OWN_NUMBER_INVALID, "号码格式不对", "Invalid number") \
+    X(SETTINGS_NET_OWN_NUMBER_NO_SIM, "还没读到 SIM 卡标识，请等 4G 连上后再填", "SIM not identified yet. Try again after 4G connects.") \
     X(SETTINGS_TAB_INCOMING, "来电", "Incoming call") \
     X(SETTINGS_INCOMING_ALERT, "来电提醒", "Incoming call alerts") \
     X(SETTINGS_INCOMING_RINGTONE, "来电铃声", "Ringtone") \

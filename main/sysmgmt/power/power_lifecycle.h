@@ -8,6 +8,9 @@ void PowerLifecycleInit();
 /** @brief 实际退出待机后恢复蜂窝联网，定时唤醒不调用。 */
 void PowerLifecycleResumeCellular();
 
+/** @brief 蜂窝模组串口链路是否空闲（非 4G 模式或无模组时为真），待机保持信号时浅睡前判断用 */
+bool PowerLifecycleCellularLinkIdle();
+
 /** @brief 暂停当前联网射频，保留网络对象。 */
 esp_err_t PowerLifecyclePauseNetwork();
 

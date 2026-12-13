@@ -159,6 +159,11 @@ void PowerLifecycleResumeCellular() {
     }
 }
 
+bool PowerLifecycleCellularLinkIdle() {
+    auto* cell = CellularBoard();
+    return cell == nullptr || cell->IsModemLinkIdle();
+}
+
 esp_err_t PowerLifecyclePauseNetwork() {
     if (!WifiSetupIsClosed()) {
         WifiSetupCloseCurrent(false);

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 namespace sms {
 namespace {
@@ -845,6 +846,169 @@ std::string MaskNumber(const std::string& number) {
         out.push_back(seen <= 2 || seen > digits - 2 ? c : '*');
     }
     return out;
+}
+
+// ---- 本机号码 ----
+
+namespace {
+
+bool IsDigitString(const std::string& s, size_t start) {
+    if (s.size() <= start) {
+        return false;
+    }
+    for (size_t i = start; i < s.size(); ++i) {
+        if (s[i] < '0' || s[i] > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string TrimSpaces(const std::string& s) {
+    size_t a = 0;
+    size_t b = s.size();
+    while (a < b && (s[a] == ' ' || s[a] == '\t')) ++a;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t')) --b;
+    return s.substr(a, b - a);
+}
+
+// 按引号外的逗号切分
+std::vector<std::string> SplitFields(const std::string& s) {
+    std::vector<std::string> out;
+    std::string cur;
+    bool quoted = false;
+    for (char c : s) {
+        if (c == '"') {
+            quoted = !quoted;
+        } else if (c == ',' && !quoted) {
+            out.push_back(TrimSpaces(cur));
+            cur.clear();
+            continue;
+        }
+        cur.push_back(c);
+    }
+    out.push_back(TrimSpaces(cur));
+    return out;
+}
+
+std::string Group(const std::string& digits, std::initializer_list<size_t> sizes) {
+    std::string out;
+    size_t pos = 0;
+    for (size_t n : sizes) {
+        if (pos >= digits.size()) {
+            break;
+        }
+        if (!out.empty()) {
+            out.push_back(' ');
+        }
+        out += digits.substr(pos, n);
+        pos += n;
+    }
+    if (pos < digits.size()) {
+        out.push_back(' ');
+        out += digits.substr(pos);
+    }
+    return out;
+}
+
+}  // namespace
+
+bool ParseCnum(const std::string& response, std::string& number) {
+    size_t pos = 0;
+    while ((pos = response.find("+CNUM:", pos)) != std::string::npos) {
+        size_t end = response.find_first_of("\r\n", pos);
+        if (end == std::string::npos) {
+            end = response.size();
+        }
+        const std::vector<std::string> fields = SplitFields(response.substr(pos + 6, end - pos - 6));
+        pos = end;
+        if (fields.size() < 2) {
+            continue;
+        }
+        std::string value = fields[1];
+        if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+            value = value.substr(1, value.size() - 2);
+        }
+        value = TrimSpaces(value);
+        if (value.empty()) {
+            continue;
+        }
+        const bool international = fields.size() >= 3 && fields[2] == "145";
+        if (value[0] != '+' && international) {
+            value = "+" + value;
+        }
+        const size_t start = value[0] == '+' ? 1 : 0;
+        if (!IsDigitString(value, start) || value.size() - start < 3 || value.size() - start > 20) {
+            continue;
+        }
+        number = value;
+        return true;
+    }
+    return false;
+}
+
+bool NormalizeOwnNumber(const std::string& input, const std::string& country_code, std::string& out) {
+    std::string cleaned;
+    for (char c : input) {
+        if (c == ' ' || c == '-' || c == '(' || c == ')' || c == '.' || c == '\t') {
+            continue;
+        }
+        cleaned.push_back(c);
+    }
+    if (cleaned.size() > 2 && cleaned[0] == '0' && cleaned[1] == '0') {
+        cleaned = "+" + cleaned.substr(2);
+    } else if (cleaned.size() > 1 && cleaned[0] == '0' && !country_code.empty()) {
+        cleaned = "+" + country_code + cleaned.substr(1);
+    }
+    const size_t start = !cleaned.empty() && cleaned[0] == '+' ? 1 : 0;
+    if (!IsDigitString(cleaned, start)) {
+        return false;
+    }
+    const size_t digits = cleaned.size() - start;
+    if (digits < 6 || digits > 15) {
+        return false;
+    }
+    out = cleaned;
+    return true;
+}
+
+std::string CountryCodeFromIccid(const std::string& iccid) {
+    if (iccid.size() < 6 || iccid.compare(0, 2, "89") != 0) {
+        return {};
+    }
+    if (iccid.compare(2, 3, "852") == 0) {
+        return "852";
+    }
+    if (iccid.compare(2, 2, "44") == 0) {
+        return "44";
+    }
+    if (iccid.compare(2, 2, "86") == 0) {
+        return "86";
+    }
+    if (iccid.compare(2, 2, "01") == 0) {
+        return "1";
+    }
+    return {};
+}
+
+std::string FormatPhoneDisplay(const std::string& number) {
+    if (number.size() < 2 || number[0] != '+' || !IsDigitString(number, 1)) {
+        return number;
+    }
+    const std::string digits = number.substr(1);
+    if (digits.compare(0, 2, "44") == 0 && digits.size() > 2) {
+        return "+44 " + Group(digits.substr(2), {4, 3, 3});
+    }
+    if (digits.compare(0, 2, "86") == 0 && digits.size() > 2) {
+        return "+86 " + Group(digits.substr(2), {3, 4, 4});
+    }
+    if (digits.compare(0, 3, "852") == 0 && digits.size() > 3) {
+        return "+852 " + Group(digits.substr(3), {4, 4});
+    }
+    if (digits[0] == '1' && digits.size() == 11) {
+        return "+1 " + Group(digits.substr(1), {3, 3, 4});
+    }
+    return number;
 }
 
 }  // namespace sms

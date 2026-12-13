@@ -570,6 +570,15 @@ bool Nt26Board::IsModemReady() {
     return powered_.load() && user_enabled_.load() && modem_ && modem_->IsInitialized();
 }
 
+bool Nt26Board::IsModemLinkIdle() {
+    std::shared_ptr<UartEthModem> modem;
+    {
+        std::lock_guard<std::mutex> lock(lifecycle_mu_);
+        modem = modem_;
+    }
+    return !modem || modem->IsLinkIdle();
+}
+
 esp_err_t Nt26Board::DisableRadioLocked() {
     TearDownModem();
     if (!powered_.load()) {

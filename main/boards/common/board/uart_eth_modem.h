@@ -149,6 +149,14 @@ public:
      */
     void AddUrcSubscription(const char* const* prefixes, size_t count, UrcCallback callback);
 
+    /**
+     * @brief 串口链路是否空闲：主机侧处于 Idle（DMA 已停）且模组未拉低 SRDY
+     * @note 待机浅睡前判断用；为真时主机浅睡不会截断收发，模组要发数据会先拉低 SRDY 唤醒主机。
+     */
+    bool IsLinkIdle() const {
+        return working_state_.load() == WorkingState::Idle && gpio_get_level(config_.srdy_pin) != 0;
+    }
+
     /** @brief 查询网络初始化是否完成 */
     bool IsInitialized() const {
         return initialized_.load();

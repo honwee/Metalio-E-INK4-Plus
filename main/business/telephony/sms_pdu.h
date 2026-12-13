@@ -126,4 +126,26 @@ size_t Utf8Length(const std::string& text);
 /** @brief 把号码掩码为「前 3 位 + * + 末 2 位」，用于调试输出；字母数字名称原样返回 */
 std::string MaskNumber(const std::string& number);
 
+// ---- 本机号码（设置页显示；号码属敏感信息，调用方不得记日志） ----
+
+/**
+ * @brief 解析 AT+CNUM 应答，取第一条非空号码；type 为 145 而号码不带 + 时补上 +
+ * @return SIM 上没存 MSISDN（应答只有 OK、号码为空）或格式不对时返回 false
+ */
+bool ParseCnum(const std::string& response, std::string& number);
+
+/**
+ * @brief 规范化手动填写的本机号码：去掉空格、横线、括号，"00" 改 "+"；
+ *        以单个 0 开头的本国号码在已知国家码时改成国际格式（07700… → +447700…）
+ * @param country_code 不带 + 的国家码（见 CountryCodeFromIccid），未知传空
+ * @return 只含数字（可带开头 +）且 6–15 位时返回 true
+ */
+bool NormalizeOwnNumber(const std::string& input, const std::string& country_code, std::string& out);
+
+/** @brief 由 ICCID（89 + 国家码 …）判断国家码，目前识别 44、86、852、1；其他返回空 */
+std::string CountryCodeFromIccid(const std::string& iccid);
+
+/** @brief 显示格式：+44 7xxx xxx xxx、+86 1xx xxxx xxxx、+852 xxxx xxxx、+1 xxx xxx xxxx；其他原样 */
+std::string FormatPhoneDisplay(const std::string& number);
+
 }  // namespace sms

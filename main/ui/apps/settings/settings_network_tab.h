@@ -13,3 +13,6 @@ void SettingsNetworkTab_Reset();
 
 /** @brief 获取当前网络模式的名称，返回 WiFi 或 4G。 */
 const char* SettingsNetworkTab_CurrentName();
+
+/** @brief 返回键：本机号码填写面板打开时先关闭面板并返回 true */
+bool SettingsNetworkTab_Back();

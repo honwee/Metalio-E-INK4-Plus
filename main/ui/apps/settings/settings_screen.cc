@@ -495,6 +495,9 @@ static bool HandleSettingsBack() {
         if (SettingsWeatherTab_Back()) {
             return true;
         }
+        if (SettingsNetworkTab_Back()) {
+            return true;
+        }
 #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
         if (SettingsIncomingTab_Back()) {
             return true;
