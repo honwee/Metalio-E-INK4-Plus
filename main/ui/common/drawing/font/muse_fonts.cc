@@ -97,9 +97,10 @@ const RoleSpec& Spec(MuseFontRole role, MuseScene scene) {
     }
 }
 
-// 一次 SD 挂载期间打开的字体；换卡后整组替换，旧组在最后一个使用者放手后关闭
+// 一张介质上打开的字体；换卡（介质代次变化）后整组替换，旧组在最后一个使用者放手后关闭。
+// 待机停放 SD 后原样恢复不换组：字体按次读文件（每次重开都复核大小与修改时间），字形缓存在 PSRAM。
 struct FontSet {
-    unsigned generation = 0;
+    unsigned generation = 0;  // SdAccessMediaGeneration
     std::atomic<TtfRuntime*> fonts[kSlotCount] = {};
 
     ~FontSet() {
@@ -153,7 +154,7 @@ const void* ViewBitmap(lv_font_glyph_dsc_t* glyph, lv_draw_buf_t* out) {
 }
 
 bool SetUsable(const std::shared_ptr<FontSet>& set) {
-    return set && set->generation == SdAccessMountGeneration() && !SdAccessIsQuiescing();
+    return set && set->generation == SdAccessMediaGeneration() && !SdAccessIsQuiescing();
 }
 
 bool SlotUsable(uint8_t slot) {
@@ -177,7 +178,7 @@ void RequestSlot(uint8_t slot) {
     }
     const uint32_t bit = 1u << slot;
     const auto set = CurrentSet();
-    if (set && set->generation == SdAccessMountGeneration() &&
+    if (set && set->generation == SdAccessMediaGeneration() &&
         ((s_failed.load() & bit) != 0 || s_file_missing[kSlots[slot].file].load())) {
         return;  // 这张卡上已经试过：文件不在或打不开
     }
@@ -231,12 +232,11 @@ bool MuseFontsUsable() {
     return SetUsable(set) && set->fonts[kBold60].load() != nullptr && set->fonts[kSerif27].load() != nullptr;
 }
 
-bool MuseFontsOpen() try {
-    std::lock_guard<std::mutex> open_lock(s_open_mutex);
+static bool OpenLocked() try {
     if (SdAccessIsQuiescing()) {
         return false;
     }
-    const unsigned generation = SdAccessMountGeneration();
+    const unsigned generation = SdAccessMediaGeneration();
     std::shared_ptr<FontSet> set = CurrentSet();
     if (!set || set->generation != generation) {
         set = std::make_shared<FontSet>();
@@ -255,7 +255,7 @@ bool MuseFontsOpen() try {
             continue;
         }
         SdAccessTransaction access;
-        if (!access || SdAccessMountGeneration() != generation) {
+        if (!access || SdAccessMediaGeneration() != generation) {
             ESP_LOGW(kTag, "operation=open result=sd_unavailable");
             return false;
         }
@@ -304,14 +304,28 @@ bool MuseFontsOpen() try {
     return false;
 }
 
-bool MuseFontsPrewarm(MuseFontRole role, MuseScene scene, const uint32_t* codepoints, size_t count) {
+bool MuseFontsOpen() {
+    std::lock_guard<std::mutex> open_lock(s_open_mutex);
+    return OpenLocked();
+}
+
+bool MuseFontsTryOpen() {
+    std::unique_lock<std::mutex> open_lock(s_open_mutex, std::try_to_lock);
+    if (!open_lock.owns_lock()) {
+        return MuseFontsUsable();  // 后台正在打开：不等
+    }
+    return OpenLocked();
+}
+
+bool MuseFontsPrewarm(MuseFontRole role, MuseScene scene, const uint32_t* codepoints, size_t count,
+                      const std::atomic<bool>* cancelled) {
     const RoleSpec& spec = Spec(role, scene);
     if (spec.slot == kBuiltin || count == 0) {
         return true;
     }
     const auto set = CurrentSet();
     TtfRuntime* runtime = SetUsable(set) ? set->fonts[spec.slot].load() : nullptr;
-    return runtime == nullptr || TtfRuntimePrewarm(runtime, codepoints, count);
+    return runtime == nullptr || TtfRuntimePrewarm(runtime, codepoints, count, cancelled);
 }
 
 MuseFontsStatus MuseFontsGetStatus() {

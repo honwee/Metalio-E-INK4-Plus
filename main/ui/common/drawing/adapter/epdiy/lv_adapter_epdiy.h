@@ -147,6 +147,15 @@ public:
      */
     bool RenderScreenNow();
 
+    /**
+     * @brief 进待机攒帧期间提前把帧缓冲当前内容（待机第一页）提交上墨，不等待物理刷新。
+     *        提交时帧缓冲已拷入刷新队列，之后可以继续往帧缓冲里离屏预渲染其余页（仍不上墨），
+     *        只要在 Park 前把帧缓冲写回同一画面。Park 发现已提前提交时只等这次刷新完成，不再提交第二次。
+     *        须在 LVGL 线程、BeginStandbyEnterPaint 之后调用。
+     * @return 已提交返回 true；false 时 Park 照原流程提交
+     */
+    bool CommitStandbyFrameEarly();
+
 protected:
     bool Lock(int timeout_ms = 0) override;
     void Unlock() override;
