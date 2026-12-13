@@ -17,8 +17,7 @@
 //   来电时电话模块直接接管 codec，Muse 侧应在来电/通话期间先结束录放音。
 enum class AudioClient : uint32_t {
     Muse = 1,         // Muse 语音（原百问对话的占位位，数值不变）
-    FactoryTest = 2,  // 录音测试
-    AgingTest = 4,    // 老化测试
+    // 2 录音测试、4 老化测试已随出厂测试移除，数值保留不复用
     AppPlayback = 16, // 本地文件播放（来电铃声等），由播放工作任务持有
 };
 

@@ -35,11 +35,8 @@ void Home_RequestFillAppsPage();
 /** @brief 应用页总页数 */
 int Home_PageCount();
 
-/** @brief 灰网点纹理图 */
-const lv_image_dsc_t* Home_GrayDitherImg();
-
 /** @brief 创建经典布局应用格 */
-lv_obj_t* Home_CreateAppCell(lv_obj_t* parent, const AppEntry& entry, int card_style);
+lv_obj_t* Home_CreateAppCell(lv_obj_t* parent, const AppEntry& entry);
 
 /** @brief 更新只读分页圆点 */
 void Home_UpdatePageIndicator();

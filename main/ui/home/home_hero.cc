@@ -16,18 +16,6 @@ HomeHeroUiState& HomeHero_State() {
 
 bool HomeHero_alive = false;
 
-const lv_font_t* HomeHero_SlashTimeFont() {
-    static lv_font_t font;
-    static bool inited = false;
-    if (!inited) {
-        font = font_misans_regular_160_2;
-        font.line_height = 134;
-        font.base_line = 10;
-        inited = true;
-    }
-    return &font;
-}
-
 const lv_font_t* HomeHero_WeatherFont() {
     return UiFont(UiFontRole::Large);
 }
@@ -58,62 +46,8 @@ void HomeHero_FormatClassicClock(char* time_buf, size_t time_len, char* date_buf
     std::snprintf(date_buf, date_len, LangString_HOME_DATE_FMT, tm_info.tm_mon + 1, tm_info.tm_mday);
 }
 
-void HomeHero_FormatSlashClock(char* hour_buf, size_t hour_len, char* min_buf, size_t min_len, char* date_buf,
-                               size_t date_len, char* wday_buf, size_t wday_len) {
-    time_t now = time(nullptr);
-    struct tm tm_info = {};
-    const bool valid = localtime_r(&now, &tm_info) != nullptr && tm_info.tm_year >= (2020 - 1900);
-    LogHomeClock(now, tm_info, valid);
-    if (!valid) {
-        std::snprintf(hour_buf, hour_len, "00");
-        std::snprintf(min_buf, min_len, "00");
-        std::snprintf(date_buf, date_len, LangString_HOME_DATE_SLASH_PLACEHOLDER);
-        std::snprintf(wday_buf, wday_len, "%s", "");
-        return;
-    }
-    std::snprintf(hour_buf, hour_len, "%02d", tm_info.tm_hour);
-    std::snprintf(min_buf, min_len, "%02d", tm_info.tm_min);
-    std::snprintf(date_buf, date_len, LangString_HOME_DATE_SLASH_FMT, tm_info.tm_year + 1900, tm_info.tm_mon + 1,
-                  tm_info.tm_mday);
-    std::snprintf(wday_buf, wday_len, "%s", WeatherView_WeekdayShortName(tm_info.tm_wday));
-}
-
 void HomeHero_RefreshClock(bool force) {
     if (!HomeHero_alive) {
-        return;
-    }
-
-    if (HomeHero_State().kind == HeroKind::Slash) {
-        if (HomeHero_State().hour_lbl == nullptr || HomeHero_State().minute_lbl == nullptr ||
-            HomeHero_State().date_lbl == nullptr) {
-            return;
-        }
-        char hour[4];
-        char minute[4];
-        char date_str[48];
-        char wday[24];
-        HomeHero_FormatSlashClock(hour, sizeof(hour), minute, sizeof(minute), date_str, sizeof(date_str), wday,
-                                  sizeof(wday));
-        char time_key[8];
-        std::snprintf(time_key, sizeof(time_key), "%s%s", hour, minute);
-        if (force || std::strcmp(time_key, HomeHero_State().last_time) != 0) {
-            lv_label_set_text(HomeHero_State().hour_lbl, hour);
-            lv_label_set_text(HomeHero_State().minute_lbl, minute);
-            // 数字宽度改变时，分隔斜线也要按新的视觉中心重绘。
-            if (HomeHero_State().slash_gap != nullptr) {
-                lv_obj_invalidate(HomeHero_State().slash_gap);
-            }
-            std::snprintf(HomeHero_State().last_time, sizeof(HomeHero_State().last_time), "%s", time_key);
-        }
-        if (force || std::strcmp(date_str, HomeHero_State().last_date) != 0) {
-            lv_label_set_text(HomeHero_State().date_lbl, date_str);
-            std::snprintf(HomeHero_State().last_date, sizeof(HomeHero_State().last_date), "%s", date_str);
-        }
-        if (HomeHero_State().weekday_lbl != nullptr &&
-            (force || std::strcmp(wday, HomeHero_State().last_weekday) != 0)) {
-            lv_label_set_text(HomeHero_State().weekday_lbl, wday);
-            std::snprintf(HomeHero_State().last_weekday, sizeof(HomeHero_State().last_weekday), "%s", wday);
-        }
         return;
     }
 
@@ -171,35 +105,6 @@ void HomeHero_ApplyWeatherUi() {
     WeatherUiView snap;
     const bool weather_ok = WeatherView_Copy(&snap) && snap.valid;
 
-    if (HomeHero_State().kind == HeroKind::Slash) {
-        if (HomeHero_State().lunar_lbl != nullptr) {
-            char lunar[24] = {};
-            if (std::strcmp(LangCode, "zh-CN") == 0) {
-                WeatherView_FormatLunarOrWeekday(lunar, sizeof(lunar), snap.lunar);
-            }
-            if (std::strcmp(lunar, HomeHero_State().last_lunar) != 0) {
-                lv_label_set_text(HomeHero_State().lunar_lbl, lunar);
-                std::snprintf(HomeHero_State().last_lunar, sizeof(HomeHero_State().last_lunar), "%s", lunar);
-            }
-            if (lunar[0] == '\0') {
-                lv_obj_add_flag(HomeHero_State().lunar_lbl, LV_OBJ_FLAG_HIDDEN);
-            } else {
-                lv_obj_remove_flag(HomeHero_State().lunar_lbl, LV_OBJ_FLAG_HIDDEN);
-            }
-        }
-
-        if (HomeHero_State().weather_row == nullptr) {
-            return;
-        }
-        if (!weather_ok) {
-            lv_obj_add_flag(HomeHero_State().weather_row, LV_OBJ_FLAG_HIDDEN);
-            return;
-        }
-        HomeHero_FillWeatherWidgets(snap);
-        lv_obj_remove_flag(HomeHero_State().weather_row, LV_OBJ_FLAG_HIDDEN);
-        return;
-    }
-
     if (HomeHero_State().weather_row == nullptr) {
         return;
     }
@@ -243,23 +148,9 @@ lv_obj_t* HomeHero_Mount(lv_obj_t* parent, lv_coord_t y_offset) {
     }
     HomeHero_Teardown();
     HomeHero_State() = HomeHeroUiState{};
-    HomeHero_State().kind = HeroKind::Classic;
     HomeHero_alive = true;
     HomeHero_BuildClassicUi(parent, y_offset);
     ESP_LOGI(TAG, "mounted classic y_offset=%d", static_cast<int>(y_offset));
-    return HomeHero_State().root;
-}
-
-lv_obj_t* HomeHero_MountSlash(lv_obj_t* parent, lv_coord_t y_offset) {
-    if (parent == nullptr) {
-        return nullptr;
-    }
-    HomeHero_Teardown();
-    HomeHero_State() = HomeHeroUiState{};
-    HomeHero_State().kind = HeroKind::Slash;
-    HomeHero_alive = true;
-    HomeHero_BuildSlashUi(parent, y_offset);
-    ESP_LOGI(TAG, "mounted slash y_offset=%d", static_cast<int>(y_offset));
     return HomeHero_State().root;
 }
 

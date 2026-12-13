@@ -311,21 +311,21 @@ void HomePixel_FillAppsPage() {
     const int edge = std::max<int>(1, std::min<int>(X(184), (s.height - Y(kAppsTop) - bottom_reserve - row_gap) / 2));
     const int row_step = edge + row_gap;
     const int start = Home_page * kAppsPerPage;
-    for (int i = 0; i < kAppsPerPage && start + i < kSlashAppCount; ++i) {
+    for (int i = 0; i < kAppsPerPage && start + i < kTotalApps; ++i) {
         const int app = start + i;
         auto* card = Card(grid_left + (grid_width - edge) * (i % 3) / 2, Y(kAppsTop) + (i / 3) * row_step, edge, edge,
-                          kSlashApps[app]);
+                          kApps[app]);
         auto* icon = lv_image_create(card);
         const int icon_edge = std::max<int>(1, std::min<int>(X(104), edge - X(16)));
-        const char* pixel_icon = pixel_icon_of(kSlashApps[app].builtin_id);
-        Home_SetAppIcon(icon, kSlashApps[app], icon_edge, pixel_icon);
+        const char* pixel_icon = pixel_icon_of(kApps[app].builtin_id);
+        Home_SetAppIcon(icon, kApps[app], icon_edge, pixel_icon);
         lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
         lv_obj_set_style_image_recolor(icon, UiColorForeground(), 0);
         lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, 0);
         lv_image_set_antialias(icon, false);
         lv_obj_align(icon, LV_ALIGN_CENTER, 0, -Y(6));
-        const char* name = kSlashApps[app].builtin_id == UiAppId::Book ? LangString_HOME_PIXEL_READ
-                                                                       : Home_AppLabel(kSlashApps[app]);
+        const char* name = kApps[app].builtin_id == UiAppId::Book ? LangString_HOME_PIXEL_READ
+                                                                       : Home_AppLabel(kApps[app]);
         BlackTab(card, name, true);
     }
 }

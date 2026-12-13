@@ -14,9 +14,6 @@ struct SettingsThemeOption {
 
 static constexpr SettingsThemeOption kThemeOptions[] = {
     {HomeScreen::kCardStyleWhite, &LangString_SETTINGS_THEME_WHITE},
-    {HomeScreen::kCardStyleGray, &LangString_SETTINGS_THEME_GRAY},
-    {HomeScreen::kCardStyleBorder, &LangString_SETTINGS_THEME_BORDER},
-    {HomeScreen::kCardStyleSlash, &LangString_SETTINGS_THEME_SLASH},
     {HomeScreen::kCardStylePixel, &LangString_SETTINGS_THEME_PIXEL},
 };
 static constexpr int kThemeOptionCount = sizeof(kThemeOptions) / sizeof(kThemeOptions[0]);

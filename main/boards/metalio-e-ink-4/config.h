@@ -142,7 +142,7 @@
 #define BOARD_READER_FOOTER_MASK_DEFAULT 3            // 默认底栏信息：bit0章节、bit1进度、bit2电量、bit3时间
 #define BOARD_READER_TOC_ROWS 9                       // 目录每页目标行数，含存在时的正文入口；空间不足时减少
 #define BOARD_THEME_DARK_DEFAULT 0                    // 默认深色模式开关
-#define BOARD_HOME_STYLE_DEFAULT 2                    // 默认首页样式：0白底、1灰底、2描边、3斜线、4像素
+#define BOARD_HOME_STYLE_DEFAULT 0                    // 默认首页样式：0白底、4像素（1~3 已移除）
 #define BOARD_IDLE_TO_STANDBY_SECONDS (5 * 60) // 无操作进入浅睡待机的秒数
 #define BOARD_NET_GRACE_OPTIONS_SECONDS {30, 60, 120, 0} // 空闲保网档位，秒；0表示永不因空闲断网
 #define BOARD_NET_GRACE_SECONDS 30                    // 默认空闲保网时长，秒；0表示永不自动断网

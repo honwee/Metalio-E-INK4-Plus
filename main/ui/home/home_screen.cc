@@ -10,7 +10,6 @@
 #include "sysmgmt/tasks/task_executor.h"
 #include "ui/home/pixel/home_pixel.h"
 #include "assets/lang_config.h"
-#include "ui/home/home_apps_slash.h"
 #include "ui/home/home_screen_priv.h"
 #include "ui/home/home_screen_ui.h"
 #include "infra/storage/settings.h"
@@ -27,9 +26,6 @@
 #include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/runtime/lvgl/ui_dispatch.h"
 
-uint8_t Home_gray_dither_l8[kDitherW * kDitherH];
-lv_image_dsc_t Home_gray_dither_img;
-bool Home_gray_dither_ready = false;
 
 void Home_OnAppNameDraw(lv_event_t* e) {
     lv_obj_t* name = static_cast<lv_obj_t*>(lv_event_get_target(e));
@@ -55,9 +51,7 @@ static AppEntry BuiltinApp(UiAppId id) {
 
 // 每页六个应用，新增应用自动进入后续页。
 std::vector<AppEntry> kApps;
-std::vector<AppEntry> kSlashApps;
 int kTotalApps = 0;
-int kSlashAppCount = 0;
 
 const char* Home_AppLabel(const AppEntry& entry) {
     const char* name = entry.builtin_id != UiAppId::None ? UiGetAppInfo(entry.builtin_id).name : nullptr;
@@ -89,12 +83,10 @@ void Home_SetAppIcon(lv_obj_t* image, const AppEntry& entry, int edge, const cha
 
 static void Home_BuildApps() {
     kApps.clear();
-    kSlashApps.clear();
     // 首页顺序：Muse、阅读、电话 / eSIM、听记、设置（无蜂窝硬件时没有电话）
     auto add = [](UiAppId id) {
         if (UiGetAppInfo(id).name != nullptr) {
             kApps.push_back(BuiltinApp(id));
-            kSlashApps.push_back(BuiltinApp(id));
         }
     };
     add(UiAppId::Muse);
@@ -106,15 +98,12 @@ static void Home_BuildApps() {
     add(UiAppId::Minutes);
     add(UiAppId::Settings);
     kTotalApps = static_cast<int>(kApps.size());
-    kSlashAppCount = static_cast<int>(kSlashApps.size());
 }
 
 lv_obj_t* Home_apps = nullptr;
 lv_obj_t* Home_page_lbl = nullptr;
 lv_obj_t* Home_scr = nullptr;
 int Home_page = 0;  // 普通返回保留页码，Home 操作返回第一页
-bool Home_slash_layout = false;
-lv_coord_t Home_slash_apps_h = 0;
 
 int Home_PageCount() {
     return (kTotalApps + kAppsPerPage - 1) / kAppsPerPage;
@@ -129,11 +118,6 @@ void Home_FillAppsPage() {
     if (Home_apps == nullptr) {
         return;
     }
-    if (Home_slash_layout) {
-        Home_FillSlashAppsPage();
-        Home_UpdatePageIndicator();
-        return;
-    }
     const int pages = Home_PageCount();
     if (pages < 1) {
         return;
@@ -146,14 +130,13 @@ void Home_FillAppsPage() {
     }
 
     lv_obj_clean(Home_apps);
-    const int card_style = HomeScreen::LoadCardStyle();
     const int start = Home_page * kAppsPerPage;
     int end = start + kAppsPerPage;
     if (end > kTotalApps) {
         end = kTotalApps;
     }
     for (int i = start; i < end; ++i) {
-        Home_CreateAppCell(Home_apps, kApps[i], card_style);
+        Home_CreateAppCell(Home_apps, kApps[i]);
     }
 
     Home_UpdatePageIndicator();
@@ -305,8 +288,6 @@ void Home_OnHomeDeleted(lv_event_t* e) {
     Home_scr = nullptr;
     Home_apps = nullptr;
     Home_page_lbl = nullptr;
-    Home_slash_layout = false;
-    Home_slash_apps_h = 0;
 }
 
 void Home_LaunchAppAsync(void* user_data) {
@@ -345,8 +326,8 @@ void Home_OnAppClicked(lv_event_t* e) {
     }
 }
 
-lv_obj_t* Home_CreateAppCell(lv_obj_t* parent, const AppEntry& entry, int card_style) {
-    // 整卡为唯一点击热区；样式来自设置→主题（NVS）。
+lv_obj_t* Home_CreateAppCell(lv_obj_t* parent, const AppEntry& entry) {
+    // 整卡为唯一点击热区；白底无描边。
     lv_obj_t* cell = lv_obj_create(parent);
     lv_obj_remove_style_all(cell);
     lv_obj_update_layout(parent);
@@ -355,7 +336,9 @@ lv_obj_t* Home_CreateAppCell(lv_obj_t* parent, const AppEntry& entry, int card_s
                              HOME_APPS_VISIBLE_ROWS);
     lv_obj_set_size(cell, HomeAppCardWidth(), card_h);
     lv_obj_set_style_pad_all(cell, 0, 0);
-    Home_ApplyCardStyle(cell, card_style);
+    lv_obj_set_style_bg_color(cell, UiColorBackground(), 0);
+    lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(cell, 0, 0);
     lv_obj_set_style_radius(cell, kCardRadius, 0);
     // 子控件无需圆角裁剪，避免名称上下部分分别走黑白直绘与 ARGB 混合。
     lv_obj_set_style_layout(cell, LV_LAYOUT_NONE, 0);
@@ -392,12 +375,8 @@ static int s_pending_card_style = -1;          // 最新待保存的卡片样式
 static bool s_card_style_writer = false;       // 单一内部 RAM 写入任务
 
 static int Home_NormalizeCardStyle(int style) {
-    if (style == HomeScreen::kCardStyleWhite || style == HomeScreen::kCardStyleGray ||
-        style == HomeScreen::kCardStyleBorder || style == HomeScreen::kCardStyleSlash ||
-        style == HomeScreen::kCardStylePixel) {
-        return style;
-    }
-    return HOME_APP_CARD_STYLE_DEFAULT;
+    // 旧版灰底、描边、斜切等已移除样式一律回落为白底
+    return style == HomeScreen::kCardStylePixel ? HomeScreen::kCardStylePixel : HomeScreen::kCardStyleWhite;
 }
 
 static void PersistCardStyleTask(void*) {
@@ -481,13 +460,11 @@ lv_obj_t* HomeScreen::Create() {
     EpdStatusBar status = ScreenCreateStatusBar(scr);
 
     const int card_style = LoadCardStyle();
-    Home_slash_layout = (card_style == kCardStyleSlash);
     const int pages = Home_PageCount();
     if (Home_page >= pages || Home_page < 0) {
         Home_page = 0;
     }
-    ESP_LOGI(TAG, "layout apps=%d pages=%d per_page=%d style=%d slash=%d", kTotalApps, pages, kAppsPerPage, card_style,
-             Home_slash_layout ? 1 : 0);
+    ESP_LOGI(TAG, "layout apps=%d pages=%d per_page=%d style=%d", kTotalApps, pages, kAppsPerPage, card_style);
 
     if (card_style == kCardStylePixel) {
         HomeHero_Teardown();
@@ -495,39 +472,6 @@ lv_obj_t* HomeScreen::Create() {
         Home_page_lbl = nullptr;
         HomePixel_Build(scr, status.height);
         Home_CreatePageIndicator(scr);
-        lv_obj_add_event_cb(scr, Home_OnHomeDeleted, LV_EVENT_DELETE, nullptr);
-        ScreenSetIsHome(true);
-        VkKey_AttachScreen(scr, kScreenId,
-                           VkKeyScreenDesc{HomeScreen::Create, Home_OnVkKey, nullptr, nullptr, nullptr, nullptr,
-                                           Home_OnVkKeyLongPress, nullptr, Home_OnPageKey});
-        return scr;
-    }
-
-    if (Home_slash_layout) {
-        auto* hero = HomeHero_MountSlash(scr, status.height);
-        HomeHero_Start();
-
-        // 保持三行卡片占内容区约一半，空间不足时再按时钟实际底边收缩。
-        lv_obj_update_layout(hero);
-        const int hero_bottom = lv_obj_get_y(hero) + lv_obj_get_height(hero);
-        const int available = std::max<int>(1, LV_VER_RES - HOME_SLASH_BOTTOM_PAD - hero_bottom - UiSy(12));
-        Home_slash_apps_h = std::min<int>((LV_VER_RES - status.height) / 2, available);
-        Home_apps = lv_obj_create(scr);
-        lv_obj_remove_style_all(Home_apps);
-        lv_obj_set_size(Home_apps, LV_HOR_RES, Home_slash_apps_h);
-        lv_obj_align(Home_apps, LV_ALIGN_BOTTOM_MID, 0, -HOME_SLASH_BOTTOM_PAD);
-        lv_obj_set_style_bg_color(Home_apps, UiColorBackground(), 0);
-        lv_obj_set_style_bg_opa(Home_apps, LV_OPA_COVER, 0);
-        lv_obj_set_flex_flow(Home_apps, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(Home_apps, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-        lv_obj_set_style_pad_row(Home_apps, HOME_SLASH_ROW_GAP, 0);
-        lv_obj_add_flag(Home_apps, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
-        lv_obj_clear_flag(Home_apps, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(Home_apps, LV_OBJ_FLAG_CLICKABLE);
-
-        Home_CreatePageIndicator(scr);
-        Home_FillAppsPage();
-
         lv_obj_add_event_cb(scr, Home_OnHomeDeleted, LV_EVENT_DELETE, nullptr);
         ScreenSetIsHome(true);
         VkKey_AttachScreen(scr, kScreenId,

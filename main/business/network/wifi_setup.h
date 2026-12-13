@@ -5,7 +5,6 @@
 #include <string>
 #include <vector>
 #include <esp_wifi_types_generic.h>
-#include "business/transfer/ap_transfer.h"
 
 struct WifiSetupSession;
 using WifiSetupSessionPtr = std::shared_ptr<WifiSetupSession>;
@@ -29,14 +28,13 @@ struct WifiSetupResult {
     uint8_t disconnect_reason = 0;
     std::string ssid; // 仅供界面展示，不记录日志
     std::vector<WifiSetupAccessPoint> access_points;
-    ApTransferInfo transfer{};
     char error[96] = {};
 };
 
 using WifiSetupRequest = std::shared_ptr<WifiSetupResult>;
 
 /** @brief 创建配网会话；旧会话尚未收尾或内存不足时返回空，不访问控件。 */
-WifiSetupSessionPtr WifiSetupOpen(bool transfer);
+WifiSetupSessionPtr WifiSetupOpen();
 
 /** @brief 提交扫描、连接或配置修改；忙碌时未接纳，密码仅由工作上下文持有。 */
 WifiSetupRequest WifiSetupSubmit(const WifiSetupSessionPtr& session, WifiSetupOperation operation,

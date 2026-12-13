@@ -25,6 +25,12 @@
 #include "ui/common/runtime/haptic_feedback.h"
 #include "sysmgmt/update/update_presentation.h"
 #include "ui/common/drawing/ui_theme.h"
+#include "sysmgmt/power/policy/power_policy.h"
+#include "sysmgmt/storage/user_config.h"
+#include "sysmgmt/system_control.h"
+#include "sysmgmt/tasks/task_executor.h"
+#include "ui/common/runtime/lvgl/ui_dispatch.h"
+#include "ui/common/widgets/screen_common.h"
 
 static constexpr const char* TAG = "SettingsAbout";
 
@@ -241,6 +247,56 @@ static lv_obj_t* CreateInfoRow(lv_obj_t* parent, const SettingsAboutTabSettingsA
     return row;
 }
 
+static bool s_resetting = false;
+static ScreenUiCompletion s_reset_completion;
+
+static void RestoreDefaults() {
+    if (s_resetting) {
+        return;
+    }
+    s_resetting = true;
+    s_reset_completion.apply = [](ScreenUiCompletion*) {
+        s_resetting = false;
+        ScreenShowToast(LangString_SETTINGS_FACTORY_RESET_FAILED);
+    };
+    ScreenShowToast(LangString_SETTINGS_FACTORY_RESETTING);
+    if (!TaskExecutor::Schedule([] {
+            if (UserConfigRestoreDefaults() && SystemRequestReboot()) {
+                return;
+            }
+            ScreenCompleteWork(&s_reset_completion);
+        }, TaskDomain::Storage)) {
+        s_resetting = false;
+        ScreenShowToast(LangString_SETTINGS_FACTORY_RESET_FAILED);
+    }
+}
+
+static void OnFactoryResetClicked(lv_event_t* event) {
+    if (s_resetting) {
+        return;
+    }
+    ScreenDialogAction actions[] = {
+        {LangString_COMMON_CONFIRM, RestoreDefaults},
+        {LangString_COMMON_CANCEL, {}}
+    };
+    ScreenShowChoiceDialog(lv_obj_get_screen(lv_event_get_target_obj(event)),
+                           LangString_SETTINGS_FACTORY_RESET_QUESTION, actions, 2);
+}
+
+// 关机、重启、恢复出厂设置（原在出厂测试页，测试页移除后迁至此处）
+static void BuildSystemActions(lv_obj_t* page) {
+    auto* operations = SettingsCreateSection(page, LangString_SETTINGS_SYSTEM_ACTIONS);
+    auto* actions = SettingsCreateListGroup(operations);
+    SettingsCreateListRow(actions, LangString_SETTINGS_TEST_POWER_OFF, "",
+                          [](lv_event_t*) { PowerPolicy::GetInstance().RequestPowerOff(); });
+    SettingsCreateListRow(actions, LangString_COMMON_RESTART, "", [](lv_event_t*) {
+        if (!SystemRequestReboot()) {
+            ESP_LOGE(TAG, "operation=reboot result=request_failed");
+        }
+    });
+    SettingsCreateListRow(actions, LangString_SETTINGS_FACTORY_RESET, "", OnFactoryResetClicked);
+}
+
 void SettingsAboutTab_Build(lv_obj_t* page) {
     s_check_gen.fetch_add(1);
     s_check_busy.store(false, std::memory_order_release);
@@ -257,6 +313,7 @@ void SettingsAboutTab_Build(lv_obj_t* page) {
     for (int i = 0; i < count; ++i) {
         CreateInfoRow(list, items[i], i + 1 < count);
     }
+    BuildSystemActions(page);
 }
 
 void SettingsAboutTab_Reset() {

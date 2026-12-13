@@ -6,16 +6,9 @@
 #include <string>
 #include <cJSON.h>
 #include <esp_log.h>
-#include <unistd.h>
 #include "infra/storage/file_write.h"
 #include "business/cloud/wallpaper_cloud_library.h"
-#include "assets/lang_config.h"
-#include "assets/lang_screen.h"
-#include "infra/storage/sd_file_commit.h"
-#include "boards/common/storage/SdCardManager.hpp"
 #include "infra/storage/sd_data_layout.h"
-#include "infra/storage/sd_paths.h"
-#include "infra/network/http/http_download_file.h"
 
 static constexpr const char* TAG = "WpCloud";
 
@@ -32,11 +25,11 @@ static std::string SanitizeFilename(std::string file) {
     return file;
 }
 
-std::string BasenameOfPath(const std::string& path) {
+static std::string BasenameOfPath(const std::string& path) {
     return SanitizeFilename(path);
 }
 
-std::string StemWithoutExt(const std::string& name) {
+static std::string StemWithoutExt(const std::string& name) {
     const size_t dot = name.find_last_of('.');
     if (dot == 0 || dot == std::string::npos) {
         return name;
@@ -44,44 +37,11 @@ std::string StemWithoutExt(const std::string& name) {
     return name.substr(0, dot);
 }
 
-std::string MetaPathFor(const char* wallpaper_path) {
+static std::string MetaPathFor(const char* wallpaper_path) {
     if (wallpaper_path == nullptr || wallpaper_path[0] == '\0') {
         return {};
     }
     return SdDataWallpaperMetaPath(wallpaper_path);
-}
-
-std::string BuildWallpaperSaveBasename(const std::string& image_name, const std::string& original_filename) {
-    std::string file = FormatWallpaperItemTitle(image_name, original_filename);
-    file = SanitizeFilename(file);
-    for (char& c : file) {
-        if (c == '/' || c == '\\' || c == ':') {
-            c = '_';
-        }
-    }
-    return file;
-}
-
-std::string CloudWallpaperTask::LocalPath() const {
-    std::string path = SD_PATH_WALLPAPER;
-    if (!path.empty() && path.back() != '/') {
-        path.push_back('/');
-    }
-    std::string file = BuildWallpaperSaveBasename(image_name, original_filename);
-    if (file.empty()) {
-        if (!badge_image_id.empty()) {
-            file = "badge-" + badge_image_id + ".a2i1";
-        } else if (!task_id.empty()) {
-            file = "badge-task-" + task_id + ".a2i1";
-        } else {
-            file = "wallpaper-unnamed.a2i1";
-        }
-    }
-    if (!SdIsValidFileName(file.c_str())) {
-        return {};
-    }
-    path.append(file);
-    return path;
 }
 
 std::string FormatWallpaperItemTitle(const std::string& image_name, const std::string& original_filename) {
@@ -184,57 +144,4 @@ bool WriteWallpaperMeta(const char* wallpaper_path, const std::string& image_nam
 } catch (const std::bad_alloc&) {
     ESP_LOGE(TAG, "metadata write failed stage=allocate");
     return false;
-}
-
-bool DownloadCloudWallpaper(const CloudWallpaperTask& task, std::string& err_out, CloudDownloadProgressFn on_progress,
-                            void* progress_user, DownloadGate* gate, const char* save_path, bool overwrite) {
-    err_out.clear();
-    if (gate != nullptr && gate->IsCancelled()) {
-        err_out = LangString_CLOUD_CANCELLED;
-        return false;
-    }
-    if (!SdCardManager::GetInstance().IsMounted()) {
-        err_out = LangString_CLOUD_NO_SD;
-        return false;
-    }
-    if (!SdEnsureAppLayout()) {
-        err_out = LangString_CLOUD_STORAGE_UNAVAIL;
-        return false;
-    }
-    if (task.download_url.empty()) {
-        err_out = LangString_CLOUD_NO_DOWNLOAD_URL;
-        return false;
-    }
-
-    const std::string final_path = save_path != nullptr ? save_path : task.LocalPath();
-    const std::string wallpaper_prefix = std::string(SD_PATH_WALLPAPER) + "/";
-    if (final_path.rfind(wallpaper_prefix, 0) != 0 && final_path != SD_PATH_WALLPAPER) {
-        err_out = LangString_CLOUD_PATH_INVALID;
-        return false;
-    }
-    const std::string tmp_path = final_path + ".tmp";
-
-    if (!DownloadHttpToFile(task.download_url.c_str(), tmp_path.c_str(),
-                            task.sha256.empty() ? nullptr : task.sha256.c_str(), task.file_size, on_progress,
-                            progress_user, err_out, gate)) {
-        return false;
-    }
-    if (gate != nullptr && gate->IsCancelled()) {
-        unlink(tmp_path.c_str());
-        err_out = LangString_CLOUD_CANCELLED;
-        return false;
-    }
-
-    const auto commit = SdCommitFile(tmp_path, final_path, overwrite);
-    if (commit != SdCommitResult::Ok) {
-        err_out = commit == SdCommitResult::Conflict ? LangString_CLOUD_FILE_EXISTS : LangString_CLOUD_SAVE_FAIL;
-        unlink(tmp_path.c_str());
-        return false;
-    }
-
-    // 元数据保存失败时使用文件名，不改变已保存图片的成功结果。
-    WriteWallpaperMeta(final_path.c_str(), task.image_name, task.original_filename);
-
-    ESP_LOGI(TAG, "operation=save_wallpaper result=success");
-    return true;
 }

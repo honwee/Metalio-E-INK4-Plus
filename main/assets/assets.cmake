@@ -1,7 +1,4 @@
 # 应用资源：图标生成、镜像打包及网页嵌入。由main组件注册后加载。
-set(AP_FILEMAN_GZ "${CMAKE_CURRENT_BINARY_DIR}/ap_fileman.html.gz")
-set(AP_FILEMAN_JS_GZ "${CMAKE_CURRENT_BINARY_DIR}/ap_fileman.js.gz")
-set(AP_FILEMAN_EN_GZ "${CMAKE_CURRENT_BINARY_DIR}/ap_fileman_en.html.gz")
 
 # 固定图标以 A1 位打包后压缩，解码缓冲随会话释放。
 file(GLOB _home_icon_pngs CONFIGURE_DEPENDS "${BOARD_ASSET_DIR}/ic_app_home_*.png"
@@ -19,8 +16,6 @@ add_custom_command(OUTPUT "${_home_icon_pixels}"
         "${BOARD_ASSET_DIR}" "${PROJECT_DIR}/main/assets/embedded" "${_pixel_icon_dir}"
     VERBATIM)
 target_sources(${COMPONENT_LIB} PRIVATE "${_home_icon_pixels}" "${CMAKE_CURRENT_SOURCE_DIR}/ui/common/drawing/rendering/home_icon_decoder.cc")
-
-target_add_binary_data(${COMPONENT_LIB} "${PROJECT_DIR}/main/assets/embedded/margin_calibration.png" BINARY)
 
 foreach(_shutdown_lang en zh)
     set(_shutdown_source "${PROJECT_DIR}/main/assets/embedded/bg_shutdown_${_shutdown_lang}.a2i1")
@@ -60,7 +55,7 @@ spiffs_create_partition_assets(
 # 资源打包会同时生成索引头，须先完成再编译引用它的源码。
 add_dependencies(${COMPONENT_LIB} assets_resources_bin)
 
-# 设备页面压缩并嵌入 Flash。
+# 编译期语言常量头。
 set(LANG_LITERALS_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/lang_literals.h")
 add_custom_command(OUTPUT "${LANG_LITERALS_HEADER}"
     COMMAND "${PYTHON}" "${PROJECT_DIR}/tools/assets/gen_lang.py"
@@ -71,21 +66,3 @@ add_custom_command(OUTPUT "${LANG_LITERALS_HEADER}"
     VERBATIM)
 add_custom_target(language_literals DEPENDS "${LANG_LITERALS_HEADER}")
 add_dependencies(${COMPONENT_LIB} language_literals)
-
-add_custom_command(OUTPUT "${AP_FILEMAN_GZ}" "${AP_FILEMAN_EN_GZ}" "${AP_FILEMAN_JS_GZ}"
-    COMMAND "${PYTHON}" "${PROJECT_DIR}/tools/assets/pack_ap_fileman.py"
-        "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/cloud/ap/fileman.html"
-        "${CMAKE_CURRENT_BINARY_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/lang_home.cc"
-    DEPENDS "${PROJECT_DIR}/tools/assets/pack_ap_fileman.py"
-        "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/cloud/ap/fileman.html"
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/lang_home.cc"
-        "${PROJECT_DIR}/tools/assets/gen_lang.py"
-    VERBATIM)
-
-target_add_binary_data(${COMPONENT_LIB} "${AP_FILEMAN_GZ}" BINARY)
-target_add_binary_data(${COMPONENT_LIB} "${AP_FILEMAN_EN_GZ}" BINARY)
-target_add_binary_data(${COMPONENT_LIB} "${AP_FILEMAN_JS_GZ}" BINARY)
-
-# 中英文页面共用同一份标识图片。
-target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/cloud/ap/cloudzao-logo.png" BINARY)

@@ -10,13 +10,11 @@
 #include "assets/lang_network.h"
 #include "assets/lang_screen.h"
 #include "business/network/wifi_setup.h"
-#include "ui/apps/book/book_text_util.h"
 #include "ui/apps/settings/network/network_list.h"
 #include "ui/apps/settings/network/network_screen.h"
 #include "ui/apps/settings/network/network_screen_priv.h"
 #include "ui/common/runtime/page_lifecycle.h"
 #include "ui/common/widgets/screen_common.h"
-#include "ui/common/widgets/ui_qrcode.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
@@ -49,58 +47,6 @@ static void ShowConnectionFailure(const char* title, const char* detail) {
     }
 }
 
-static void ShowConnectionSuccess(const std::string& ssid) {
-    if (Network_ScreenAlive()) {
-        Network_State().retry_ssid.clear();
-        Network_ClosePasswordPage();
-        if (Network_State().transfer_mode) {
-            Network_OpenStatusOverlay(LangString_NETWORK_TRANSFER_READY);
-            auto* card = lv_obj_get_parent(Network_State().ui.status_msg);
-            lv_obj_set_style_pad_row(card, UiSy(8), 0);
-            if (const auto* font = UiFont(UiFontRole::Emphasis)) {
-                lv_obj_set_style_text_font(Network_State().ui.status_msg, font, 0);
-            }
-            auto add_text = [card](const char* text) {
-                auto* label = lv_label_create(card);
-                lv_obj_set_width(label, LV_PCT(100));
-                lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
-                lv_obj_set_style_text_font(label, Network_UiFont(), 0);
-                lv_obj_set_style_text_color(label, UiColorForeground(), 0);
-                lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-                lv_label_set_text(label, text);
-                return label;
-            };
-            auto* network = add_text("");
-            lv_obj_set_height(network, Network_UiLineH());
-            add_text(LangString_NETWORK_TRANSFER_OPEN_HINT);
-            auto* qr = ApQrCreate(card);
-            add_text(Network_State().transfer_info.url);
-            add_text(LangString_NETWORK_TRANSFER_STOP_HINT);
-            Network_MakeBtn(card, LangString_NETWORK_BACK_TO_LIST, kPwdBtnW, kPwdBtnH,
-                            [](lv_event_t*) { Network_CloseStatusOverlay(); });
-            char network_name[80];
-            snprintf(network_name, sizeof(network_name), LangString_NETWORK_CURRENT_SSID_FMT, ssid.c_str());
-            Book_SetFilenameMiddle(network, network_name);
-            lv_obj_update_layout(card);
-            int fixed = 0;
-            const auto* frame = lv_obj_get_parent(qr);
-            const int count = lv_obj_get_child_count(card);
-            for (int i = 0; i < count; ++i) {
-                auto* child = lv_obj_get_child(card, i);
-                if (child != frame) {
-                    fixed += lv_obj_get_height(child);
-                }
-            }
-            fixed += std::max(0, count - 1) * lv_obj_get_style_pad_row(card, LV_PART_MAIN);
-            const int side = std::max<int>(
-                112, std::min<int>({240, lv_obj_get_content_width(card) - 2 * kUiQrFrameInset,
-                                    LV_VER_RES - UiSy(32) - 2 * kOverlayCardPad - fixed - 2 * kUiQrFrameInset}));
-            UiResizeQrCode(qr, side);
-            ApQrPaint(qr, Network_State().transfer_info.url);
-        }
-    }
-}
-
 static bool EnsureSession() {
     if (WifiSetupIsOpen(s_session)) {
         return true;
@@ -109,7 +55,7 @@ static bool EnsureSession() {
     if (!WifiSetupIsClosed()) {
         return false;
     }
-    s_session = WifiSetupOpen(Network_State().transfer_mode);
+    s_session = WifiSetupOpen();
     if (!s_session) {
         s_next_scan_us = esp_timer_get_time() + 15 * 1000 * 1000;
         s_scan_pending = false;
@@ -143,13 +89,9 @@ static void ApplySetupResult(WifiSetupResult& result) {
     if (result.operation == WifiSetupOperation::Connect) {
         Network_RebuildListPage();
         if (result.ok) {
-            state.transfer_info = result.transfer;
             char text[96];
             std::snprintf(text, sizeof(text), LangString_NETWORK_CONNECTED_FMT, result.ssid.c_str());
             Network_SetStatus(text);
-            if (state.transfer_mode) {
-                ShowConnectionSuccess(result.ssid);
-            }
         } else {
             const char* reason = Network_DisconnectReasonText(result.disconnect_reason);
             char detail[96];
@@ -268,14 +210,7 @@ void Network_ScheduleScan() {
     if (s_request || s_scan_pending) {
         return;
     }
-    auto& state = Network_State();
-    if (state.transfer_scan_timer) {
-        lv_timer_delete(state.transfer_scan_timer);
-        state.transfer_scan_timer = nullptr;
-    }
-    state.transfer_scan_pending = state.transfer_mode;
-    state.transfer_scan_message.clear();
-    state.scan_in_progress = true;
+    Network_State().scan_in_progress = true;
     s_scan_pending = true;
     s_next_scan_us = 0;
     Network_StyleScanBtn(false);

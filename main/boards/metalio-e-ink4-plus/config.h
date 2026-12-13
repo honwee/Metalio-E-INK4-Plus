@@ -141,7 +141,7 @@
 #define BOARD_UI_EMPHASIS_EXPAND_PX 1                      // 无匹配强调资源时横向加粗宽度，0 关闭，支持 1、2px
 #define BOARD_UI_CAPTION_FONT_SIZE 25                      // 辅助说明及紧凑区域字号
 #define BOARD_THEME_DARK_DEFAULT 0                    // 默认深色模式开关
-#define BOARD_HOME_STYLE_DEFAULT 2                    // 默认首页样式：0白底、1灰底、2描边、3斜线、4像素
+#define BOARD_HOME_STYLE_DEFAULT 0                    // 默认首页样式：0白底、4像素（1~3 已移除）
 
 // 阅读默认值
 #define BOARD_SUPPORTS_PAGE_WIPE 1  // 推白翻页能力

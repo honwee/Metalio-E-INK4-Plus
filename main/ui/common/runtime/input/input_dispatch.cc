@@ -2,7 +2,6 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <lvgl.h>
-#include "business/diagnostics/aging_test.h"
 #include "boards/common/input/input.h"
 #include "boards/common/storage/sd_access.h"
 #include "infra/storage/key_bindings.h"
@@ -65,7 +64,7 @@ static void PollBindingsStorage() {
 }
 
 bool UiInputNavigationBlocked() {
-    return StandbyPresentation::IsActive() || OtaUpgradeScreen::IsActive() || AgingTestIsActive();
+    return StandbyPresentation::IsActive() || OtaUpgradeScreen::IsActive();
 }
 
 bool UiInputQuickPanelBlocked() {

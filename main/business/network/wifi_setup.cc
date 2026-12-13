@@ -40,9 +40,7 @@ struct WifiSetupWork {
 };
 
 struct WifiSetupSession {
-    explicit WifiSetupSession(bool local_transfer) : transfer(local_transfer) {}
     std::mutex mutex;
-    const bool transfer;
     std::atomic<bool> closing{false};
     std::atomic<bool> closed{false};
     std::atomic<bool> resume_station{true};
@@ -266,9 +264,6 @@ static void Scan(WifiSetupSession& session, WifiSetupResult& result) {
 static void Connect(WifiSetupSession& session, WifiSetupWork& work) {
     auto& result = *work.result;
     result.stage.store(WifiSetupStage::Connecting, std::memory_order_release);
-    if (session.transfer) {
-        ApTransferStop();
-    }
     esp_wifi_scan_stop();
     esp_wifi_disconnect();
     vTaskDelay(pdMS_TO_TICKS(100));
@@ -305,11 +300,7 @@ static void Connect(WifiSetupSession& session, WifiSetupWork& work) {
             std::snprintf(result.error, sizeof(result.error), "%s", LangString_COMMON_SAVE_FAILED);
             return;
         }
-        result.ok = !session.transfer || WifiTransferStart(&result.transfer);
-        if (!result.ok) {
-            std::snprintf(result.error, sizeof(result.error), "%s",
-                          result.transfer.fail ? result.transfer.fail : LangString_CLOUD_AP_FAIL_HTTP);
-        }
+        result.ok = true;
     } else if (bits & kDisconnected) {
         result.disconnect_reason = session.disconnect_reason.load();
     } else {
@@ -375,7 +366,7 @@ static void RunSession(void* context) {
                 }
                 work.reset();
             }
-            if (result->ok && result->operation == WifiSetupOperation::Connect && !session.transfer) {
+            if (result->ok && result->operation == WifiSetupOperation::Connect) {
                 PowerNeedHold hold(PowerNeed::StandbyInhibit);
                 result->reboot_at_us.store(esp_timer_get_time() + 3200000);
                 result->stage.store(WifiSetupStage::Restart, std::memory_order_release);
@@ -406,10 +397,6 @@ static void RunSession(void* context) {
     }
     {
         PowerNeedHold hold(PowerNeed::StandbyInhibit);
-        if (session.transfer) {
-            ApTransferRequestStop();
-            ApTransferStop();
-        }
         bool retrying = false;
         while (!TearDownDriver(session, !retrying)) {
             retrying = true;
@@ -444,8 +431,8 @@ static void RunSession(void* context) {
     vTaskDelete(nullptr);
 }
 
-WifiSetupSessionPtr WifiSetupOpen(bool transfer) try {
-    auto session = std::make_shared<WifiSetupSession>(transfer);
+WifiSetupSessionPtr WifiSetupOpen() try {
+    auto session = std::make_shared<WifiSetupSession>();
     auto owner = std::make_unique<WifiSetupSessionPtr>(session);
     {
         std::lock_guard<std::mutex> lock(s_mutex);

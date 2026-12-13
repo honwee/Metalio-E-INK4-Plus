@@ -17,7 +17,6 @@
 #include "boards/common/board/dual_network_board.h"
 #include "boards/common/board/nt26_board.h"
 #include "boards/common/board/wifi_board.h"
-#include "business/transfer/ap_transfer.h"
 #include "infra/storage/settings.h"
 #include "sysmgmt/power/policy/power_policy.h"
 #include "sysmgmt/system_control.h"
@@ -411,9 +410,6 @@ void NetworkWifiToggle() try {
                 error = WifiSetupIsClosed() ? WifiStation::GetInstance().SetUserEnabled(enabled) : ESP_ERR_TIMEOUT;
                 if (WifiStation::GetInstance().IsUserEnabled() == enabled) {
                     SettingsNotifyCommitted("wifi", "user_enabled");
-                }
-                if (error == ESP_OK && !enabled) {
-                    ApTransferStop(false);
                 }
                 PowerPolicy::GetInstance().NotifyUserActivity();
                 PowerPolicy::GetInstance().RequestReevaluate();

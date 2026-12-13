@@ -278,7 +278,6 @@ file(GLOB HOME_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
 # Settings sources include manual log upload and its UI.
 file(GLOB SETTINGS_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/*.cc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/settings_test/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/settings/esim/*.cc"
 )
 
@@ -300,7 +299,6 @@ file(GLOB BOOK_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
 
 file(GLOB CLOUD_SCREEN_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/cloud/*.cc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/cloud/ap/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/apps/cloud/usb/*.cc"
 )
 
@@ -343,7 +341,6 @@ file(GLOB FEATURE_SERVICE_SRCS ${APP_SOURCE_GLOB_FLAGS}
     "${CMAKE_CURRENT_SOURCE_DIR}/business/ime/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/muse/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/minutes/*.cc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/business/transfer/*.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/business/wallpaper/*.cc"
 )
 
@@ -376,10 +373,6 @@ idf_component_register(
         "sysmgmt/tasks/task_executor.cc"
         "infra/time/time_service.cc"
         "sysmgmt/time/network_time.cc"
-        "business/diagnostics/aging_test.cc"
-        "business/diagnostics/cell_diagnostic.cc"
-        "business/diagnostics/camera_diagnostic.cc"
-        "business/diagnostics/wifi_diagnostic.cc"
         "infra/storage/settings.cc"
         "sysmgmt/storage/user_config.cc"
         "infra/storage/key_bindings.cc"
@@ -469,7 +462,6 @@ idf_component_register(
         "ui/common"
         "ui/home"
         "ui/apps/settings"
-        "ui/apps/settings/settings_test"
         "ui/apps/settings/bluetooth"
         "ui/apps/settings/network"
         "ui/apps/book"
@@ -480,7 +472,7 @@ idf_component_register(
         ${BOARD_INCLUDE_DIRS}
     REQUIRES
         lvgl esp_partition fatfs nvs_flash esp_mmap_assets esp_lvgl_adapter
-        app_update spi_flash esp_psram esp_wifi esp_netif esp_http_client esp_http_server
+        app_update spi_flash esp_psram esp_wifi esp_netif esp_http_client
         mbedtls esp_timer efuse espcoredump 78__uart-uhci espressif__iot_eth esp_driver_i2c ${BOARD_REQUIRES}
         driver esp_driver_gpio esp_driver_i2s esp_driver_uart esp_driver_rmt esp_driver_ledc esp_driver_sdmmc esp_adc esp_lcd esp_hw_support esp_mm esp_event freertos log sdmmc
     LDFRAGMENTS "boards/common/bus/i2c/i2c_critical.lf"

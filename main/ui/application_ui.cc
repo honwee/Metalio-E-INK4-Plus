@@ -12,14 +12,12 @@
 #include "ui/common/runtime/display_ui.h"
 #include "ui/common/runtime/dev_bridge.h"
 #include "ui/common/widgets/touch_missing_screen.h"
-#include "business/diagnostics/aging_test.h"
 #include "business/haptics/haptic_preferences.h"
 #include "business/reader/book_home_snapshot.h"
 #include "business/reader/book_reader_prefs.h"
 #include "business/reader/book_tap_zones.h"
 #include "business/wallpaper/wallpaper_active.h"
 #include "ui/common/drawing/font/ui_fonts.h"
-#include "ui/apps/settings/settings_test/settings_test_screens.h"
 #include "boards/common/board/board.h"
 #include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/runtime/page_lifecycle.h"
@@ -136,13 +134,6 @@ static lv_obj_t* CreateStartupPage(bool touch_ready, bool defer_restore, bool ce
     pending = nullptr;
     if (!touch_ready) {
         return TouchMissingScreen::Create();
-    }
-    if (AgingTestLoadBootState()) {
-        if (defer_restore) {
-            pending = SettingsTestAgingScreen::CreateBootResume;
-            return lv_obj_create(nullptr);
-        }
-        return SettingsTestAgingScreen::CreateBootResume();
     }
     if (defer_restore && BookScreen::LoadBootResume()) {
         pending = BookScreen::CreateBootResume;
