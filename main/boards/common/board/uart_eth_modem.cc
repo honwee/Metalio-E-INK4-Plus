@@ -1753,7 +1753,10 @@ void UartEthModem::ParseAtResponse(const std::string& response) {
         if (cell_info_.stat == 2) {
             SetNetworkEvent(UartEthModemEvent::Connecting);
         } else if (cell_info_.stat == 3) {
-            SetNetworkEvent(UartEthModemEvent::ErrorRegistrationDenied);
+            // 初始化期间的被拒由 WaitForRegistration 宽限后统一判定，避免上层过早判失败
+            if (initialized_.load()) {
+                SetNetworkEvent(UartEthModemEvent::ErrorRegistrationDenied);
+            }
         } else if (new_network_ready) {
             if (initialized_.load()) {
                 SetNetworkEvent(UartEthModemEvent::Connected);
@@ -1965,14 +1968,32 @@ bool UartEthModem::WaitForRegistration(uint32_t timeout_ms) {
     std::string resp;
     uint32_t start = xTaskGetTickCount() * portTICK_PERIOD_MS;
 
+    // 漫游附着时网络常先回一次「注册被拒」（stat=3），十几秒后又注册成功；
+    // 被拒持续 kDeniedGraceMs 仍未恢复才判定失败，否则本次开机就停在「无网络/飞行模式」
+    constexpr uint32_t kDeniedGraceMs = 30000;
+    uint32_t denied_since = 0;
+    bool denied = false;
     while (!stop_flag_.load()) {
         if (SendAt("AT+CEREG?", resp, 1000) == ESP_OK) {
             ParseAtResponse(resp);
             if (cell_info_.stat == 1 || cell_info_.stat == 5) {
+                if (denied) {
+                    ESP_LOGI(kTag, "Registration recovered after temporary denial");
+                }
                 return true;
             }
             if (cell_info_.stat == 3) {
-                return false;  // Registration denied
+                const uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+                if (!denied) {
+                    denied = true;
+                    denied_since = now;
+                    ESP_LOGW(kTag, "Registration denied, waiting up to %lu ms for recovery",
+                             static_cast<unsigned long>(kDeniedGraceMs));
+                } else if (now - denied_since >= kDeniedGraceMs) {
+                    return false;  // 持续被拒
+                }
+            } else {
+                denied = false;
             }
         }
 

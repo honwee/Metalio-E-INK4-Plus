@@ -561,11 +561,23 @@ static void ShowHome() {
     lv_obj_set_style_pad_row(s_ui.content_page, kUiCGap, 0);
     SettingsScreen::SetTitle(LangString_HOME_APP_SETTINGS);
     lv_obj_clear_flag(s_ui.back, LV_OBJ_FLAG_HIDDEN);
+    // 卡片高度按可用高度均分，铺满一屏（下限 58、上限 72，按 397 逻辑尺寸换算），避免底部大块留白
+    int visible = 0;
+    for (int g = 0; g < static_cast<int>(SettingsGroup::kCount); ++g) {
+        visible += GroupVisibleCount(g) > 0 ? 1 : 0;
+    }
+    lv_obj_update_layout(s_ui.content_page);
+    const lv_coord_t page_h = lv_obj_get_content_height(s_ui.content_page);
+    lv_coord_t card_h = UiSy(58);
+    if (visible > 0 && page_h > 0) {
+        const lv_coord_t fit = (page_h - (visible - 1) * kUiCGap - UiSy(8)) / visible;
+        card_h = std::max<lv_coord_t>(UiSy(58), std::min<lv_coord_t>(UiSy(72), fit));
+    }
     for (int g = 0; g < static_cast<int>(SettingsGroup::kCount); ++g) {
         if (GroupVisibleCount(g) == 0) {
             continue;
         }
-        UiCCreateNavCard(s_ui.content_page, kGroups[g].icon, *kGroups[g].name, nullptr, lv_pct(100), UiSy(58),
+        UiCCreateNavCard(s_ui.content_page, kGroups[g].icon, *kGroups[g].name, nullptr, lv_pct(100), card_h,
                          OnGroupCardClicked, reinterpret_cast<void*>(static_cast<intptr_t>(g)));
     }
     lv_obj_update_layout(s_ui.content_page);

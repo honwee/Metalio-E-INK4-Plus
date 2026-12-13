@@ -15,7 +15,6 @@ constexpr lv_coord_t kHomeHeroTop = UiSy(12);            // 状态栏到时钟�
 constexpr lv_coord_t kHomeSectionGap = UiSy(14);         // 各区块之间的竖向间距
 constexpr lv_coord_t kHomeAppGapCol = UiSx(12);          // 应用格列间距
 constexpr lv_coord_t kHomeAppGapRow = UiSy(10);          // 应用格行间距
-constexpr lv_coord_t kHomeAppCardMaxH = UiSy(124);       // 应用格最大高度
 constexpr lv_coord_t kHomeAppIconEdge = 72;              // 应用图标（原像素 72px）
 constexpr lv_coord_t kHomeHorizonH = 88;                 // 底部网点地平线图高度
 constexpr int kHomeAppCols = 3;                          // 三列，一页放下全部应用

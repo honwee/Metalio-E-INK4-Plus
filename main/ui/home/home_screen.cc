@@ -81,7 +81,7 @@ static void Home_CreateAppCell(lv_obj_t* parent, const AppEntry& entry, lv_coord
     lv_obj_clear_flag(name, LV_OBJ_FLAG_CLICKABLE);
 }
 
-// 全部应用一页放下：三列，行高按剩余空间收缩（上限 kHomeAppCardMaxH）
+// 全部应用一页放下：三列，行高按剩余空间伸缩（最高为正方形，余量均分到行间）
 static void Home_CreateAppGrid(lv_obj_t* scr, lv_coord_t top, lv_coord_t bottom) {
     const int count = static_cast<int>(kApps.size());
     if (count == 0) {
@@ -91,12 +91,17 @@ static void Home_CreateAppGrid(lv_obj_t* scr, lv_coord_t top, lv_coord_t bottom)
     const lv_coord_t inner_w = LV_HOR_RES - 2 * kHomeMargin;
     const lv_coord_t cell_w = (inner_w - (kHomeAppCols - 1) * kHomeAppGapCol) / kHomeAppCols;
     const lv_coord_t available = std::max<lv_coord_t>(rows, bottom - top - (rows - 1) * kHomeAppGapRow);
-    const lv_coord_t cell_h = std::min<lv_coord_t>(kHomeAppCardMaxH, available / rows);
+    // 卡片最高拉到正方形；多出来的高度平均分给网格上方和各行之间，避免底部留出一大块空白
+    const lv_coord_t cell_h = std::min<lv_coord_t>(cell_w, available / rows);
+    const lv_coord_t spare = std::max<lv_coord_t>(0, available - rows * cell_h);
+    const lv_coord_t extra = spare / (rows + 1);
+    const lv_coord_t row_gap = kHomeAppGapRow + extra;
+    const lv_coord_t grid_top = top + extra;
     for (int i = 0; i < count; ++i) {
         const int row = i / kHomeAppCols;
         const int col = i % kHomeAppCols;
         Home_CreateAppCell(scr, kApps[i], kHomeMargin + col * (cell_w + kHomeAppGapCol),
-                           top + row * (cell_h + kHomeAppGapRow), cell_w, cell_h);
+                           grid_top + row * (cell_h + row_gap), cell_w, cell_h);
     }
     ESP_LOGI(TAG, "layout apps=%d rows=%d cell=%dx%d top=%d", count, rows, static_cast<int>(cell_w),
              static_cast<int>(cell_h), static_cast<int>(top));
