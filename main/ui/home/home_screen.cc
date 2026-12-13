@@ -46,11 +46,11 @@ void Home_OnAppNameDraw(lv_event_t* e) {
 
 // Muse 排第一；像素主题按这个顺序给前五项配像素图标（见 HomePixel_FillAppsPage）。
 static constexpr UiAppId kBuiltinApps[] = {
-    UiAppId::Muse, UiAppId::Book, UiAppId::Wallpaper, UiAppId::Cloud, UiAppId::Settings,
+    UiAppId::Muse, UiAppId::Book, UiAppId::Wallpaper, UiAppId::Cloud, UiAppId::Settings, UiAppId::Minutes,
 };
 
 static constexpr UiAppId kBuiltinSlashApps[] = {
-    UiAppId::Muse, UiAppId::Book, UiAppId::Wallpaper, UiAppId::Cloud, UiAppId::Settings,
+    UiAppId::Muse, UiAppId::Book, UiAppId::Wallpaper, UiAppId::Cloud, UiAppId::Settings, UiAppId::Minutes,
 };
 
 static AppEntry BuiltinApp(UiAppId id) {

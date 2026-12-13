@@ -27,6 +27,7 @@
 #include "ui/apps/book/book_screen.h"
 #include "ui/apps/settings/network/network_screen.h"
 #include "ui/apps/standby/standby_screen.h"
+#include "ui/apps/minutes/minutes_screen.h"
 #include "ui/apps/muse/muse_screen.h"
 #include "ui/common/widgets/muse_desk.h"
 #include "ui/apps/telephony/phone_screen.h"
@@ -58,6 +59,7 @@ static const UiApplicationEntry kApplications[] = {
     {UiAppId::Wallpaper, "A:ic_app_home_wallpaper.spng", &LangString_HOME_APP_WALLPAPER, WallpaperScreen::Create},
     {UiAppId::Cloud, "A:ic_app_home_cloud.spng", &LangString_HOME_APP_CLOUD, CloudScreen::Create},
     {UiAppId::Settings, "A:ic_app_home_setting.spng", &LangString_HOME_APP_SETTINGS, SettingsScreen::Create},
+    {UiAppId::Minutes, "A:ic_app_home_minutes.spng", &LangString_HOME_APP_MINUTES, MinutesScreen::Create},
     #if BOARD_HAS_CELLULAR_VOICE && !CONFIG_PRODUCT_GLOBAL
     {UiAppId::Phone, "A:ic_app_home_phone.spng", &LangString_HOME_APP_PHONE, PhoneScreen::Create},
     #endif
@@ -198,6 +200,7 @@ void UiInitializeApplications() {
     SmsSetNewMessageListener(OnNewSms);
 #endif
     MuseScreen::InstallNotifications();
+    MinutesScreen::InstallHooks();
     // 待机桌搭简报：登记「新简报到达」钩子并在后台打开 SD 大字体、预热字形（SD 还没挂好时等简报读入后再做）
     MuseDeskPrepare();
     // AI 键（默认 BOOT）：任何页面打开 Muse；在 Muse 页面时把按下/抬起交给页面（按住说话的预留入口）

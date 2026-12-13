@@ -293,9 +293,9 @@ void HomePixel_FillAppsPage() {
     while (lv_obj_get_child_count(s.root) > s_app_child_start) {
         lv_obj_delete(lv_obj_get_child(s.root, s_app_child_start));
     }
-    // 与 kBuiltinSlashApps 前五项顺序一致：Muse（沿用原 AI 像素图标）、阅读、壁纸、传输、设置。
+    // 与 kBuiltinSlashApps 前六项顺序一致：Muse（沿用原 AI 像素图标）、阅读、壁纸、传输、设置、听记。
     const char* icons[] = {"A:ic_px_ai.spng", "A:ic_px_book.spng", "A:ic_px_wallpaper.spng", "A:ic_px_cloud.spng",
-                           "A:ic_px_setting.spng"};
+                           "A:ic_px_setting.spng", "A:ic_px_minutes.spng"};
     const int icon_count = static_cast<int>(sizeof(icons) / sizeof(icons[0]));
     const int grid_left = X(64), grid_width = X(700);
     const int caption_height = TextFont()->line_height;
