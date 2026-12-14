@@ -1,13 +1,15 @@
 // 「Mac 遥控器」页面（页面名 remote）。三个视图共用一个屏幕，切视图 / 转方向时整页重建：
-//   - 遥控视图（固定竖屏）：连接状态与主机名、配对新设备、按键预设、上一页 / 下一页大按钮、黑屏、
-//     开始 / 退出放映、本地计时与倒计时、触控板。
-//   - 副屏「缩略图」视图：页码、计时、下一页缩略图（主体）、当前页小图、演讲者备注、翻页按钮。
-//   - 副屏「口播稿」视图：大字口播稿（点下半屏 / 上滑翻屏），底部「下一页：标题」与翻页按钮。
-// 副屏视图横屏优先，按重力自动转向（做法同 Muse 看板）；内容来自 Mac 伴侣程序（business/remote 收齐后发布快照，
-// 本页 200 ms 轮询一次序号，只更新变化的控件，墨水屏只刷变化区域）。
+//   - 遥控视图（固定竖屏）：连接状态与主机名、上一页 / 下一页大按钮、黑屏、开始 / 退出放映、本地计时与倒计时、
+//     触控板；标题栏有「设置」和「副屏」入口。
+//   - 设置视图（竖屏）：按键预设、副屏方向（自动 / 竖屏 / 横屏）、触控板速度、配对新设备 / 清除配对（二次确认）。
+//   - 副屏视图：下一页缩略图与口播稿同屏显示（没有口播稿时显示备注），横屏 / 竖屏各自排版：
+//       横屏：顶部一行页码、标题、计时、倒计时、连接状态；左侧下一页缩略图（大）+ 下方当前页小图与翻页；右侧口播稿。
+//       竖屏：顶部页码、计时行；上半部下一页缩略图；中间翻页与「下一页：标题」；下半部口播稿大字。
+//     方向来自设置（自动 = 按重力，做法同 Muse 看板）；内容来自 Mac 伴侣程序 / 网页副屏（business/remote 收齐后发布
+//     快照，本页 200 ms 轮询一次序号，只更新变化的控件，墨水屏只刷变化区域）。
 //
-// 墨水屏约束：按钮没有按下态样式（只振动反馈），触控板拖动只发 HID 位移、不改任何控件，计时标签
-// 平时 30 秒才重画一次（最后一分钟 5 秒一次）。
+// 墨水屏约束：按钮没有按下态样式（只振动反馈）；触控板拖动只发 HID 位移、不改任何控件（触控板走触摸原始采样旁路，
+// 见 remote_service.h）；计时标签平时 30 秒才重画一次（最后一分钟 5 秒一次）。
 #include "ui/apps/remote/remote_screen.h"
 
 #include <algorithm>
@@ -19,6 +21,7 @@
 #include <string>
 #include <esp_log.h>
 #include <esp_timer.h>
+#include "assets/lang_config.h"
 #include "assets/lang_remote.h"
 #include "boards/common/sensor/sc7a20h/accelerometer.h"
 #include "business/remote/remote_service.h"
@@ -35,6 +38,7 @@
 #include "ui/common/drawing/ui_scale.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/runtime/haptic_feedback.h"
+#include "ui/common/runtime/input/input_dispatch.h"
 #include "ui/common/runtime/input/screen_gesture.h"
 #include "ui/common/runtime/input/vk_key_handler.h"
 #include "ui/common/runtime/page_lifecycle.h"
@@ -55,7 +59,6 @@ static constexpr lv_coord_t kHeadH = UiSy(52);
 static constexpr uint32_t kPollMs = 200;
 static constexpr int64_t kTimerSlowUs = 30LL * 1000 * 1000;  // 计时标签平时 30 秒重画一次
 static constexpr int64_t kTimerFastUs = 5LL * 1000 * 1000;   // 最后一分钟 5 秒一次
-static constexpr int64_t kTapMaxUs = 350 * 1000;
 static constexpr int kCountdownPresetsMin[] = {0, 10, 15, 20, 30, 45, 60};
 static constexpr int kUnknownOrient = -2;
 static constexpr uint32_t kOrientTickMs = 100;
@@ -64,29 +67,34 @@ static constexpr int64_t kOrientStableUs = 400000;
 // 本文件私有的类型放匿名命名空间：别的页面也有同名的 struct Ui，LTO 下会触发 ODR 冲突
 namespace {
 
-enum class View : uint8_t { Remote, Slides, Script };
+enum class View : uint8_t { Remote, Presenter, Settings };
 
 struct Ui {
     lv_obj_t* screen = nullptr;
     lv_coord_t top = 0;
-    lv_coord_t head_h = 0;  // 副屏头部高度（竖屏两行）
+    lv_coord_t head_h = 0;
     // 遥控视图
     lv_obj_t* status_main = nullptr;
     lv_obj_t* status_sub = nullptr;
+    lv_obj_t* pad = nullptr;
+    // 设置视图
     lv_obj_t* presets[static_cast<int>(remote::Preset::kCount)] = {};
-    // 计时（两个视图都有）
+    lv_obj_t* orients[3] = {};
+    lv_obj_t* speeds[static_cast<int>(remote::TouchpadSpeed::kCount)] = {};
+    // 计时（遥控与副屏都有）
     lv_obj_t* timer_box = nullptr;
     lv_obj_t* timer_label = nullptr;
     lv_obj_t* countdown_label = nullptr;
     // 副屏
     lv_obj_t* page_label = nullptr;
-    lv_obj_t* head_next = nullptr;    // 头部「下一页：标题」
-    lv_obj_t* footer_next = nullptr;  // 口播稿底部「下一页：标题」
+    lv_obj_t* title_label = nullptr;  // 横屏头部：当前页标题
+    lv_obj_t* link_label = nullptr;   // 头部：已连接 / 未连接
+    lv_obj_t* mid_next = nullptr;     // 竖屏翻页行中间「下一页：标题」
     lv_obj_t* next_img = nullptr;
-    lv_obj_t* next_empty = nullptr;
+    lv_obj_t* next_empty = nullptr;   // 没有缩略图时的占位：「下一页：标题」大字
     lv_obj_t* cur_img = nullptr;
     lv_obj_t* cur_empty = nullptr;
-    lv_obj_t* text_view = nullptr;    // 备注 / 口播稿的分页视口
+    lv_obj_t* text_view = nullptr;    // 口播稿 / 备注的分页视口
     lv_obj_t* text_label = nullptr;
 };
 
@@ -102,18 +110,19 @@ struct ImageSlot {
 static Ui s_ui;
 static UiPageLifecycle s_page;
 static View s_view = View::Remote;
-static bool s_mode_user_chosen = false;  // 用户手动切过缩略图 / 口播稿：不再按有无口播稿自动切
 static bool s_auto_presented = false;     // 本次伴侣程序连接已自动切到过副屏
 static bool s_power_paused = false;
 static bool s_rebuilding = false;         // 由本页自己发起的整页重建（切视图 / 转方向）
 static bool s_reload_pending = false;     // 重建已排队：旧控件还在，暂停轮询更新
 static int64_t s_reload_at_us = 0;
 static int s_built_orient = kDisplayUiPortrait;
-static int s_presenter_orient = kDisplayUiLandLeft;  // 副屏方向：横屏优先，重力自动转
+static int s_auto_orient = kDisplayUiLandLeft;  // 「自动」方向下按重力得到的方向（横屏优先）
+static uint32_t s_seen_view_request = 0;          // 已处理的「切到副屏」调试请求序号
 static std::optional<PowerNeedHold> s_awake;
 
 // 状态与内容的已显示序号
 static uint32_t s_shown_status_seq = UINT32_MAX;
+static bool s_shown_link = false;
 static uint32_t s_shown_state_seq = UINT32_MAX;
 static uint32_t s_shown_cur_seq = UINT32_MAX;
 static uint32_t s_shown_next_seq = UINT32_MAX;
@@ -133,10 +142,6 @@ static int64_t s_timer_drawn_us = 0;
 static std::string s_timer_text;
 static bool s_timer_inverted = false;
 static lv_timer_t* s_tick = nullptr;
-
-// 触控板
-static int s_pad_travel = 0;
-static int64_t s_pad_down_us = 0;
 
 // 自动转向
 static lv_timer_t* s_orient_timer = nullptr;
@@ -264,6 +269,19 @@ static void SyncPower() {
     RemoteServiceSetActive(foreground);
 }
 
+// 副屏实际用的方向：设置里固定竖屏 / 横屏，或「自动」时按重力
+static int PresenterOrient() {
+    switch (RemoteServiceGetPresenterOrient()) {
+        case RemotePresenterOrient::Portrait:
+            return kDisplayUiPortrait;
+        case RemotePresenterOrient::Landscape:
+            return s_auto_orient == kDisplayUiLandRight ? kDisplayUiLandRight : kDisplayUiLandLeft;
+        case RemotePresenterOrient::Auto:
+        default:
+            return s_auto_orient;
+    }
+}
+
 static void StopAutoOrient() {
     if (s_orient_timer != nullptr) {
         lv_timer_delete(s_orient_timer);
@@ -275,7 +293,8 @@ static void StopAutoOrient() {
 
 static void OnOrientTick(lv_timer_t*) {
     if (s_ui.screen == nullptr || lv_screen_active() != s_ui.screen || s_power_paused ||
-        StandbyPresentation::IsActive() || s_view == View::Remote) {
+        StandbyPresentation::IsActive() || s_view != View::Presenter ||
+        RemoteServiceGetPresenterOrient() != RemotePresenterOrient::Auto) {
         StopAutoOrient();
         return;
     }
@@ -314,12 +333,13 @@ static void OnOrientTick(lv_timer_t*) {
         return;
     }
     ESP_LOGI(kTag, "operation=auto_orient from=%d to=%d", DisplayUiGetOrient(), orient);
-    s_presenter_orient = orient;
+    s_auto_orient = orient;
     ReloadPage();
 }
 
 static void SyncAutoOrient() {
-    const bool wanted = s_ui.screen != nullptr && !s_power_paused && s_view != View::Remote && Accelerometer_Ok();
+    const bool wanted = s_ui.screen != nullptr && !s_power_paused && s_view == View::Presenter &&
+                        RemoteServiceGetPresenterOrient() == RemotePresenterOrient::Auto && Accelerometer_Ok();
     if (!wanted) {
         StopAutoOrient();
         return;
@@ -331,8 +351,11 @@ static void SyncAutoOrient() {
 }
 
 // 切视图 / 转方向：整页重建（由导航队列执行，这里立即返回）
+static void SetPadActive(bool active);
+
 static void ReloadPage() {
     StopAutoOrient();
+    SetPadActive(false);
     s_rebuilding = true;
     s_reload_pending = true;
     s_reload_at_us = esp_timer_get_time();
@@ -601,7 +624,7 @@ static std::string StatusMainText(const RemoteStatus& status) {
     }
 }
 
-static std::string StatusSubText(const RemoteStatus& status) {
+static std::string StatusLinkText(const RemoteStatus& status) {
     char text[160];
     if (status.state != RemoteLinkState::Ready && !status.host_name.empty()) {
         std::snprintf(text, sizeof(text), LangString_REMOTE_LAST_HOST_FMT, status.host_name.c_str());
@@ -616,27 +639,20 @@ static std::string StatusSubText(const RemoteStatus& status) {
                : std::string(LangString_REMOTE_NO_BOND);
 }
 
-static void UpdatePresetButtons() {
-    const remote::Preset preset = RemoteServiceGetPreset();
-    for (int i = 0; i < static_cast<int>(remote::Preset::kCount); ++i) {
-        SetFilled(s_ui.presets[i], static_cast<int>(preset) == i);
-    }
+// 副行：配对 / 上次主机 · 当前按键预设
+static std::string StatusSubText(const RemoteStatus& status) {
+    char preset[64];
+    std::snprintf(preset, sizeof(preset), LangString_REMOTE_PRESET_FMT, remote::PresetName(RemoteServiceGetPreset()));
+    const std::string link = StatusLinkText(status);
+    return link.empty() ? std::string(preset) : link + " · " + preset;
 }
 
-static void OnPresetClicked(lv_event_t* event) {
-    RemoteServiceSetPreset(remote::PresetFromInt(ArgInt(event)));
-    UpdatePresetButtons();
+static void OnSettingsClicked(lv_event_t*) {
+    SwitchView(View::Settings);
 }
 
-static void OnPairClicked(lv_event_t*) {
-    RemoteServiceStartPairing();
-    ScreenShowToast(LangString_REMOTE_PAIRING_STARTED);
-}
-
-// 长按「配对新设备」：清除全部配对
-static void OnPairLongPressed(lv_event_t*) {
-    RemoteServiceForgetAll();
-    ScreenShowToast(LangString_REMOTE_FORGOT);
+static void OnPresenterClicked(lv_event_t*) {
+    SwitchView(View::Presenter);
 }
 
 static void OnBackClicked(lv_event_t*) {
@@ -647,32 +663,38 @@ static void OnBackClicked(lv_event_t*) {
     }
 }
 
-static void OnPresenterClicked(lv_event_t*) {
-    const RemotePresenterSnapshot snap = RemoteServiceGetPresenter();
-    SwitchView(snap.state && !snap.state->script.empty() ? View::Script : View::Slides);
-}
-
-// 触控板：拖动发相对位移，轻点 = 左键单击。整个过程不改控件，墨水屏不重画。
+// 触控板：位移、轻点、长按拖拽都在 business/remote 里按触摸原始采样处理（约 100 Hz，不等 LVGL 33 ms 的读取周期）；
+// 这里只在 LVGL 确认按在触控板上时通知一声。不支持原始采样的显示后端由这里喂 LVGL 的点。整个过程不改控件。
 static void OnPadEvent(lv_event_t* event) {
     const lv_event_code_t code = lv_event_get_code(event);
-    lv_indev_t* indev = lv_indev_active();
-    if (code == LV_EVENT_PRESSED) {
-        s_pad_travel = 0;
-        s_pad_down_us = esp_timer_get_time();
-    } else if (code == LV_EVENT_PRESSING && indev != nullptr) {
-        lv_point_t vect;
-        lv_indev_get_vect(indev, &vect);
-        if (vect.x != 0 || vect.y != 0) {
-            s_pad_travel += std::abs(vect.x) + std::abs(vect.y);
-            RemoteServiceMouseMove(remote::AccelerateDelta(vect.x), remote::AccelerateDelta(vect.y));
+    if (UiInputTouchRawSupported()) {
+        if (code == LV_EVENT_PRESSED) {
+            RemoteServicePadConfirm();
         }
-    } else if (code == LV_EVENT_RELEASED) {
-        if (s_pad_travel < UiSx(12) && esp_timer_get_time() - s_pad_down_us < kTapMaxUs) {
-            if (!RemoteServiceMouseClick()) {
-                ScreenShowToast(LangString_REMOTE_NOT_CONNECTED);
-            }
-        }
+        return;
     }
+    lv_indev_t* indev = lv_indev_active();
+    if ((code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) && indev != nullptr) {
+        lv_point_t point;
+        lv_indev_get_point(indev, &point);
+        RemoteServicePadLvglSample(true, point.x, point.y);
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        RemoteServicePadLvglSample(false, 0, 0);
+    }
+}
+
+// 触控板区域交给 business/remote，并挂上触摸原始采样钩子；离开遥控视图 / 待机时撤掉
+static void SetPadActive(bool active) {
+    if (active && s_ui.pad != nullptr && s_view == View::Remote && !s_power_paused) {
+        lv_obj_update_layout(s_ui.pad);
+        lv_area_t area;
+        lv_obj_get_coords(s_ui.pad, &area);
+        RemoteServicePadSetArea(true, area.x1, area.y1, area.x2, area.y2);
+        UiInputSetTouchRawHook(RemoteServicePadRawSample);
+        return;
+    }
+    UiInputSetTouchRawHook(nullptr);
+    RemoteServicePadSetArea(false, 0, 0, -1, -1);
 }
 
 static void BuildRemoteView(lv_obj_t* scr) {
@@ -687,39 +709,25 @@ static void BuildRemoteView(lv_obj_t* scr) {
     lv_obj_align(back, LV_ALIGN_LEFT_MID, UiSx(4), 0);
     lv_obj_t* title = Label(title_row, LangString_REMOTE_TITLE, UiFont(UiFontRole::TitleEmphasis));
     lv_obj_align_to(title, back, LV_ALIGN_OUT_RIGHT_MID, UiSx(6), 0);
-    lv_obj_t* presenter = Button(title_row, LangString_REMOTE_PRESENTER, UiSx(120), UiSy(42), OnPresenterClicked,
+    lv_obj_t* presenter = Button(title_row, LangString_REMOTE_PRESENTER, UiSx(110), UiSy(42), OnPresenterClicked,
                                  nullptr, UiFont(UiFontRole::Body), nullptr, FONT_AWESOME_ANGLE_RIGHT);
     lv_obj_align(presenter, LV_ALIGN_RIGHT_MID, -kPad, 0);
+    lv_obj_t* settings = Button(title_row, LangString_REMOTE_SETTINGS, UiSx(96), UiSy(42), OnSettingsClicked, nullptr,
+                                UiFont(UiFontRole::Body), FONT_AWESOME_GEAR);
+    lv_obj_align_to(settings, presenter, LV_ALIGN_OUT_LEFT_MID, -UiSx(8), 0);
     lv_coord_t y = s_ui.top + kTitleH + kGap / 2;
 
-    // 连接状态卡片 + 配对新设备
-    const lv_coord_t status_h = UiSy(84);
+    // 连接状态卡片（配对、清除配对、按键预设都在「设置」里）
+    const lv_coord_t status_h = UiSy(76);
     lv_obj_t* card = Box(scr, inner, status_h);
     lv_obj_set_pos(card, kPad, y);
     StyleFrame(card, kRadius);
-    const lv_coord_t pair_w = UiSx(140);
-    lv_obj_t* pair = Button(card, LangString_REMOTE_PAIR_NEW, pair_w, status_h - UiSy(24), OnPairClicked, nullptr,
-                            UiFont(UiFontRole::Caption));
-    lv_obj_add_event_cb(pair, OnPairLongPressed, LV_EVENT_LONG_PRESSED, nullptr);
-    lv_obj_align(pair, LV_ALIGN_RIGHT_MID, -UiSx(8), 0);
-    const lv_coord_t text_w = inner - pair_w - UiSx(36);
+    const lv_coord_t text_w = inner - UiSx(24);
     s_ui.status_main = LineLabel(card, UiFont(UiFontRole::Body), text_w);
     lv_obj_align(s_ui.status_main, LV_ALIGN_TOP_LEFT, UiSx(12), UiSy(10));
     s_ui.status_sub = LineLabel(card, UiFont(UiFontRole::Caption), text_w);
     lv_obj_align(s_ui.status_sub, LV_ALIGN_BOTTOM_LEFT, UiSx(12), -UiSy(10));
     y += status_h + kGap;
-
-    // 按键预设
-    const lv_coord_t preset_h = UiSy(46);
-    const int preset_count = static_cast<int>(remote::Preset::kCount);
-    const lv_coord_t preset_w = (inner - (preset_count - 1) * kGap) / preset_count;
-    for (int i = 0; i < preset_count; ++i) {
-        s_ui.presets[i] = Button(scr, remote::PresetName(static_cast<remote::Preset>(i)), preset_w, preset_h,
-                                 OnPresetClicked, IntArg(i), UiFont(UiFontRole::Body));
-        lv_obj_set_pos(s_ui.presets[i], kPad + i * (preset_w + kGap), y);
-    }
-    UpdatePresetButtons();
-    y += preset_h + kGap;
 
     // 上一页 / 下一页（下一页更大）
     const lv_coord_t big_h = UiSy(150);
@@ -768,6 +776,8 @@ static void BuildRemoteView(lv_obj_t* scr) {
     lv_obj_add_event_cb(pad, OnPadEvent, LV_EVENT_PRESSED, nullptr);
     lv_obj_add_event_cb(pad, OnPadEvent, LV_EVENT_PRESSING, nullptr);
     lv_obj_add_event_cb(pad, OnPadEvent, LV_EVENT_RELEASED, nullptr);
+    lv_obj_add_event_cb(pad, OnPadEvent, LV_EVENT_PRESS_LOST, nullptr);
+    s_ui.pad = pad;
     lv_obj_t* hint = Label(pad, LangString_REMOTE_TOUCHPAD_HINT, UiFont(UiFontRole::Caption));
     lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(hint);
@@ -776,6 +786,131 @@ static void BuildRemoteView(lv_obj_t* scr) {
 static void UpdateRemoteStatus(const RemoteStatus& status) {
     SetText(s_ui.status_main, StatusMainText(status));
     SetText(s_ui.status_sub, StatusSubText(status));
+}
+
+// ---- 设置视图 ---------------------------------------------------------------------
+
+static void UpdateSettingsButtons() {
+    const int preset = static_cast<int>(RemoteServiceGetPreset());
+    for (int i = 0; i < static_cast<int>(remote::Preset::kCount); ++i) {
+        SetFilled(s_ui.presets[i], preset == i);
+    }
+    const int orient = static_cast<int>(RemoteServiceGetPresenterOrient());
+    for (int i = 0; i < 3; ++i) {
+        SetFilled(s_ui.orients[i], orient == i);
+    }
+    const int speed = static_cast<int>(RemoteServiceGetPadSpeed());
+    for (int i = 0; i < static_cast<int>(remote::TouchpadSpeed::kCount); ++i) {
+        SetFilled(s_ui.speeds[i], speed == i);
+    }
+}
+
+static void OnPresetClicked(lv_event_t* event) {
+    RemoteServiceSetPreset(remote::PresetFromInt(ArgInt(event)));
+    UpdateSettingsButtons();
+}
+
+static void OnOrientClicked(lv_event_t* event) {
+    RemoteServiceSetPresenterOrient(static_cast<RemotePresenterOrient>(std::clamp(ArgInt(event), 0, 2)));
+    UpdateSettingsButtons();
+}
+
+static void OnSpeedClicked(lv_event_t* event) {
+    RemoteServiceSetPadSpeed(static_cast<remote::TouchpadSpeed>(std::clamp(ArgInt(event), 0, 2)));
+    UpdateSettingsButtons();
+}
+
+static void OnPairClicked(lv_event_t*) {
+    RemoteServiceStartPairing();
+    ScreenShowToast(LangString_REMOTE_PAIRING_STARTED);
+}
+
+// 清除配对：明确的按钮 + 二次确认
+static void OnForgetClicked(lv_event_t*) {
+    if (s_ui.screen == nullptr) {
+        return;
+    }
+    ScreenDialogAction actions[] = {
+        {LangString_REMOTE_FORGET,
+         [] {
+             RemoteServiceForgetAll();
+             ScreenShowToast(LangString_REMOTE_FORGOT);
+         }},
+        {LangString_COMMON_CANCEL, {}},
+    };
+    ScreenShowChoiceDialog(s_ui.screen, LangString_REMOTE_FORGET_CONFIRM, actions, 2);
+}
+
+static void BuildSettingsView(lv_obj_t* scr) {
+    const lv_coord_t W = LV_HOR_RES;
+    const lv_coord_t inner = W - 2 * kPad;
+    lv_obj_t* title_row = Box(scr, W, kTitleH);
+    lv_obj_set_pos(title_row, 0, s_ui.top);
+    lv_obj_t* back = SettingsCreateBackButton(title_row, OnBackClicked);
+    lv_obj_align(back, LV_ALIGN_LEFT_MID, UiSx(4), 0);
+    lv_obj_t* title = Label(title_row, LangString_REMOTE_SETTINGS_TITLE, UiFont(UiFontRole::TitleEmphasis));
+    lv_obj_align_to(title, back, LV_ALIGN_OUT_RIGHT_MID, UiSx(6), 0);
+    lv_coord_t y = s_ui.top + kTitleH + kGap;
+
+    const lv_font_t* section_font = UiFont(UiFontRole::Body);
+    const lv_font_t* hint_font = UiFont(UiFontRole::Caption);
+    const lv_coord_t option_h = UiSy(52);
+    auto section = [&](const char* text) {
+        lv_obj_t* label = Label(scr, text, section_font);
+        lv_obj_set_pos(label, kPad, y);
+        y += ScreenTextHeight(section_font) + UiSy(8);
+    };
+    auto hint = [&](const char* text) {
+        lv_obj_t* label = Label(scr, text, hint_font);
+        lv_obj_set_width(label, inner);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+        lv_obj_set_pos(label, kPad, y);
+        lv_obj_update_layout(label);
+        y += lv_obj_get_height(label) + UiSy(4);
+    };
+    // 一行 count 个等宽选项按钮
+    auto options = [&](lv_obj_t** out, const char* const* texts, int count, lv_event_cb_t callback) {
+        const lv_coord_t w = (inner - (count - 1) * kGap) / count;
+        for (int i = 0; i < count; ++i) {
+            lv_obj_t* button = Button(scr, texts[i], w, option_h, callback, IntArg(i), UiFont(UiFontRole::Body));
+            lv_obj_set_pos(button, kPad + i * (w + kGap), y);
+            if (out != nullptr) {
+                out[i] = button;
+            }
+        }
+        y += option_h + kGap;
+    };
+
+    section(LangString_REMOTE_SECTION_PRESET);
+    const char* presets[] = {remote::PresetName(remote::Preset::Keynote), remote::PresetName(remote::Preset::PowerPoint),
+                             remote::PresetName(remote::Preset::Generic)};
+    options(s_ui.presets, presets, 3, OnPresetClicked);
+    y += kGap;
+
+    section(LangString_REMOTE_SECTION_ORIENT);
+    const char* orients[] = {LangString_REMOTE_ORIENT_AUTO, LangString_REMOTE_ORIENT_PORTRAIT,
+                             LangString_REMOTE_ORIENT_LANDSCAPE};
+    options(s_ui.orients, orients, 3, OnOrientClicked);
+    hint(LangString_REMOTE_ORIENT_HINT);
+    y += kGap;
+
+    section(LangString_REMOTE_SECTION_PAD_SPEED);
+    const char* speeds[] = {LangString_REMOTE_SPEED_SLOW, LangString_REMOTE_SPEED_MEDIUM, LangString_REMOTE_SPEED_FAST};
+    options(s_ui.speeds, speeds, 3, OnSpeedClicked);
+    y += kGap;
+
+    section(LangString_REMOTE_SECTION_PAIRING);
+    const lv_event_cb_t pair_callbacks[] = {OnPairClicked, OnForgetClicked};
+    const char* pair_texts[] = {LangString_REMOTE_PAIR_NEW, LangString_REMOTE_FORGET};
+    const lv_coord_t pair_w = (inner - kGap) / 2;
+    for (int i = 0; i < 2; ++i) {
+        lv_obj_t* button = Button(scr, pair_texts[i], pair_w, option_h, pair_callbacks[i], nullptr,
+                                  UiFont(UiFontRole::Body));
+        lv_obj_set_pos(button, kPad + i * (pair_w + kGap), y);
+    }
+    y += option_h + kGap;
+    hint(LangString_REMOTE_PAIRING_HINT);
+    UpdateSettingsButtons();
 }
 
 // ---- 副屏视图 ---------------------------------------------------------------------
@@ -823,9 +958,9 @@ static void ReleaseImages() {
     }
 }
 
-// 图像框：线框 + 居中的图 + 「无预览」占位
+// 图像框：线框 + 居中的图 + 占位文字（big = 大字、可换行，用于下一页「下一页：标题」）
 static lv_obj_t* ImageFrame(lv_obj_t* parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h,
-                            lv_obj_t** image, lv_obj_t** empty) {
+                            lv_obj_t** image, lv_obj_t** empty, bool big = false) {
     lv_obj_t* frame = Box(parent, w + 2 * kStroke, h + 2 * kStroke);
     lv_obj_set_pos(frame, x, y);
     StyleFrame(frame, 0);
@@ -833,7 +968,12 @@ static lv_obj_t* ImageFrame(lv_obj_t* parent, lv_coord_t x, lv_coord_t y, lv_coo
     lv_obj_clear_flag(*image, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(*image, LV_OBJ_FLAG_HIDDEN);
     EpdSetContentRole(*image, EpdContentRole::Monochrome);
-    *empty = Label(frame, LangString_REMOTE_NO_IMAGE, UiFont(UiFontRole::Caption));
+    *empty = Label(frame, LangString_REMOTE_NO_IMAGE, UiFont(big ? UiFontRole::LargeEmphasis : UiFontRole::Caption));
+    if (big) {
+        lv_obj_set_width(*empty, w - 2 * kPad);
+        lv_label_set_long_mode(*empty, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(*empty, LV_TEXT_ALIGN_CENTER, 0);
+    }
     lv_obj_center(*empty);
     return frame;
 }
@@ -852,52 +992,50 @@ static void OnTextClicked(lv_event_t* event) {
     SettingsScrollPage(view, point.y < (area.y1 + area.y2) / 2 ? -1 : 1);
 }
 
-static void BuildTextView(lv_obj_t* scr, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h, bool script) {
+// 口播稿（没有时显示备注）：大字，按视口翻页
+static void BuildTextView(lv_obj_t* scr, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h) {
     lv_obj_t* view = lv_obj_create(scr);
     lv_obj_remove_style_all(view);
     lv_obj_set_pos(view, x, y);
     lv_obj_set_size(view, w, h);
-    lv_obj_set_style_border_color(view, UiColorForeground(), 0);
-    lv_obj_set_style_border_width(view, script ? 0 : kStroke, 0);
-    lv_obj_set_style_radius(view, kRadius, 0);
-    lv_obj_set_style_pad_all(view, script ? UiSx(4) : UiSx(12), 0);
+    lv_obj_set_style_pad_all(view, UiSx(4), 0);
     lv_obj_set_scroll_dir(view, LV_DIR_VER);
     lv_obj_add_flag(view, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(view, LV_OBJ_FLAG_CLICK_FOCUSABLE);
     SettingsAttachPagedScroll(view);
     lv_obj_add_event_cb(view, OnTextClicked, LV_EVENT_SHORT_CLICKED, nullptr);
     s_ui.text_view = view;
-    const lv_font_t* font = UiFont(script ? UiFontRole::Large : UiFontRole::Body);
-    s_ui.text_label = Label(view, "", font);
+    s_ui.text_label = Label(view, "", UiFont(UiFontRole::Large));
     lv_obj_set_width(s_ui.text_label, lv_pct(100));
     lv_label_set_long_mode(s_ui.text_label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_line_space(s_ui.text_label, script ? UiSy(14) : UiSy(6), 0);
+    lv_obj_set_style_text_line_space(s_ui.text_label, UiSy(14), 0);
     s_shown_text.clear();
     s_shown_slide = -1;
 }
 
-static void OnModeClicked(lv_event_t*) {
-    s_mode_user_chosen = true;
-    SwitchView(s_view == View::Script ? View::Slides : View::Script);
-}
-
+// 头部：横屏一行「返回 页码 标题… 计时 倒计时 连接」；竖屏「返回 页码 … 计时 倒计时 连接」（标题放不下，省略）
 static void BuildHeader(lv_obj_t* scr) {
     const lv_coord_t W = LV_HOR_RES;
     const bool landscape = DisplayUiIsLandscape();
-    // 横屏一行；竖屏放不下，「下一页：标题」换到第二行
-    s_ui.head_h = landscape ? kHeadH : kHeadH + ScreenTextHeight(UiFont(UiFontRole::Caption)) + UiSy(6);
+    s_ui.head_h = kHeadH;
     lv_obj_t* head = Box(scr, W - 2 * kPad, s_ui.head_h);
     lv_obj_set_pos(head, kPad, s_ui.top);
-    lv_obj_set_flex_flow(head, landscape ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(head, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(head, landscape ? UiSx(10) : UiSx(5), 0);
-    lv_obj_set_style_pad_row(head, UiSy(2), 0);
-    lv_obj_t* back = SettingsCreateBackButton(head, OnBackClicked);
-    (void)back;
-    s_ui.page_label =
-        Label(head, LangString_REMOTE_PAGE_UNKNOWN, UiFont(landscape ? UiFontRole::LargeEmphasis : UiFontRole::TitleEmphasis));
+    lv_obj_set_style_pad_column(head, landscape ? UiSx(10) : UiSx(6), 0);
+    SettingsCreateBackButton(head, OnBackClicked);
+    s_ui.page_label = Label(head, LangString_REMOTE_PAGE_UNKNOWN,
+                            UiFont(landscape ? UiFontRole::LargeEmphasis : UiFontRole::TitleEmphasis));
+    if (landscape) {
+        s_ui.title_label = Label(head, "", UiFont(UiFontRole::Body));
+        lv_obj_set_flex_grow(s_ui.title_label, 1);
+        lv_obj_set_height(s_ui.title_label, ScreenTextHeight(UiFont(UiFontRole::Body)));
+        lv_label_set_long_mode(s_ui.title_label, LV_LABEL_LONG_DOT);
+    } else {
+        lv_obj_set_flex_grow(s_ui.page_label, 1);
+    }
     // 计时（点按开始 / 停止）与倒计时设置
-    const lv_coord_t timer_w = UiSx(landscape ? 150 : 110);
+    const lv_coord_t timer_w = UiSx(landscape ? 130 : 104);
     s_ui.timer_box = Box(head, timer_w, kHeadH - UiSy(8));
     StyleFrame(s_ui.timer_box, kRadius);
     MakeClickable(s_ui.timer_box, OnTimerClicked);
@@ -905,87 +1043,63 @@ static void BuildHeader(lv_obj_t* scr) {
     lv_obj_center(s_ui.timer_label);
     s_timer_text = "--:--";
     s_timer_inverted = false;
-    lv_obj_t* countdown = Button(head, "", UiSx(landscape ? 160 : 100), kHeadH - UiSy(8), OnCountdownClicked,
-                                 nullptr, UiFont(UiFontRole::Caption), nullptr, nullptr, &s_ui.countdown_label);
-    (void)countdown;
-    // 横屏：中间放下一页标题（占满剩余宽度），右边是缩略图 / 口播稿切换；竖屏：切换按钮在第一行，标题在第二行
-    auto add_next = [&] {
-        s_ui.head_next = Label(head, "", UiFont(UiFontRole::Caption));
-        if (landscape) {
-            lv_obj_set_flex_grow(s_ui.head_next, 1);
-        } else {
-            lv_obj_set_width(s_ui.head_next, lv_pct(100));
-        }
-        lv_obj_set_height(s_ui.head_next, ScreenTextHeight(UiFont(UiFontRole::Caption)));
-        lv_label_set_long_mode(s_ui.head_next, LV_LABEL_LONG_DOT);
-    };
-    if (landscape) {
-        add_next();
-    }
-    Button(head, s_view == View::Script ? LangString_REMOTE_VIEW_SLIDES : LangString_REMOTE_VIEW_SCRIPT,
-           UiSx(landscape ? 110 : 76), kHeadH - UiSy(8), OnModeClicked, nullptr, UiFont(UiFontRole::Caption));
-    if (!landscape) {
-        add_next();
-    }
+    Button(head, "", UiSx(landscape ? 150 : 96), kHeadH - UiSy(8), OnCountdownClicked, nullptr,
+           UiFont(UiFontRole::Caption), nullptr, nullptr, &s_ui.countdown_label);
+    s_ui.link_label = Label(head, LangString_REMOTE_LINK_OFF, UiFont(UiFontRole::Caption));
+    s_shown_link = false;
     UpdateCountdownLabel();
     UpdateTimerLabel(true);
 }
 
-static void BuildSlidesView(lv_obj_t* scr) {
+static void BuildPresenterView(lv_obj_t* scr) {
     const lv_coord_t W = LV_HOR_RES;
     const lv_coord_t H = LV_VER_RES;
     const lv_coord_t y0 = s_ui.top + s_ui.head_h + kGap;
     const lv_coord_t frame_w = kRemoteNextW + 2 * kStroke;
     const lv_coord_t frame_h = kRemoteNextH + 2 * kStroke;
-    const lv_coord_t cur_w = kRemoteThumbW + 2 * kStroke;
-    const lv_coord_t cur_h = kRemoteThumbH + 2 * kStroke;
-    const bool landscape = DisplayUiIsLandscape();
-    const lv_coord_t left_x = landscape ? kPad : (W - frame_w) / 2;
-    ImageFrame(scr, left_x, y0, kRemoteNextW, kRemoteNextH, &s_ui.next_img, &s_ui.next_empty);
-    const lv_coord_t row_y = y0 + frame_h + kGap;
-    ImageFrame(scr, left_x, row_y, kRemoteThumbW, kRemoteThumbH, &s_ui.cur_img, &s_ui.cur_empty);
-    const lv_coord_t button_w = (frame_w - cur_w - 2 * kGap) / 2;
-    lv_obj_t* prev = Button(scr, LangString_REMOTE_PREV, button_w, cur_h, OnActionClicked,
-                            IntArg(static_cast<int>(remote::Action::Prev)), UiFont(UiFontRole::Body),
-                            FONT_AWESOME_ANGLE_LEFT);
-    lv_obj_set_pos(prev, left_x + cur_w + kGap, row_y);
-    lv_obj_t* next = Button(scr, LangString_REMOTE_NEXT, button_w, cur_h, OnActionClicked,
-                            IntArg(static_cast<int>(remote::Action::Next)), UiFont(UiFontRole::Body), nullptr,
-                            FONT_AWESOME_ANGLE_RIGHT);
-    lv_obj_set_style_border_width(next, kStroke * 2, 0);
-    lv_obj_set_pos(next, left_x + cur_w + 2 * kGap + button_w, row_y);
-    // 备注：横屏在右栏，竖屏在下方
-    if (landscape) {
+    if (DisplayUiIsLandscape()) {
+        // 左栏：下一页（大）+ 当前页小图与翻页；右栏：口播稿
+        const lv_coord_t left_x = kPad;
+        ImageFrame(scr, left_x, y0, kRemoteNextW, kRemoteNextH, &s_ui.next_img, &s_ui.next_empty, true);
+        const lv_coord_t cur_w = kRemoteThumbW + 2 * kStroke;
+        const lv_coord_t cur_h = kRemoteThumbH + 2 * kStroke;
+        const lv_coord_t row_y = y0 + frame_h + kGap;
+        ImageFrame(scr, left_x, row_y, kRemoteThumbW, kRemoteThumbH, &s_ui.cur_img, &s_ui.cur_empty);
+        const lv_coord_t button_w = (frame_w - cur_w - 2 * kGap) / 2;
+        lv_obj_t* prev = Button(scr, LangString_REMOTE_PREV, button_w, cur_h, OnActionClicked,
+                                IntArg(static_cast<int>(remote::Action::Prev)), UiFont(UiFontRole::Body),
+                                FONT_AWESOME_ANGLE_LEFT);
+        lv_obj_set_pos(prev, left_x + cur_w + kGap, row_y);
+        lv_obj_t* next = Button(scr, LangString_REMOTE_NEXT, button_w, cur_h, OnActionClicked,
+                                IntArg(static_cast<int>(remote::Action::Next)), UiFont(UiFontRole::Body), nullptr,
+                                FONT_AWESOME_ANGLE_RIGHT);
+        lv_obj_set_style_border_width(next, kStroke * 2, 0);
+        lv_obj_set_pos(next, left_x + cur_w + 2 * kGap + button_w, row_y);
         const lv_coord_t x = left_x + frame_w + 2 * kGap;
-        BuildTextView(scr, x, y0, W - x - kPad, H - y0 - kPad, false);
-    } else {
-        const lv_coord_t y = row_y + cur_h + kGap;
-        BuildTextView(scr, kPad, y, W - 2 * kPad, H - y - kPad, false);
+        BuildTextView(scr, x, y0, W - x - kPad, H - y0 - kPad);
+        return;
     }
-}
-
-static void BuildScriptView(lv_obj_t* scr) {
-    const lv_coord_t W = LV_HOR_RES;
-    const lv_coord_t H = LV_VER_RES;
-    const lv_coord_t y0 = s_ui.top + s_ui.head_h + kGap;
-    const lv_coord_t footer_h = UiSy(56);
-    const lv_coord_t footer_y = H - kPad - footer_h;
-    BuildTextView(scr, kPad, y0, W - 2 * kPad, footer_y - kGap - y0, true);
-    const lv_coord_t button_w = UiSx(120);
-    lv_obj_t* prev = Button(scr, LangString_REMOTE_PREV, button_w, footer_h, OnActionClicked,
+    // 竖屏：上半部下一页缩略图，中间翻页行，下半部口播稿
+    ImageFrame(scr, (W - frame_w) / 2, y0, kRemoteNextW, kRemoteNextH, &s_ui.next_img, &s_ui.next_empty, true);
+    const lv_coord_t row_h = UiSy(56);
+    const lv_coord_t row_y = y0 + frame_h + kGap;
+    const lv_coord_t button_w = UiSx(110);
+    lv_obj_t* prev = Button(scr, LangString_REMOTE_PREV, button_w, row_h, OnActionClicked,
                             IntArg(static_cast<int>(remote::Action::Prev)), UiFont(UiFontRole::Body),
                             FONT_AWESOME_ANGLE_LEFT);
-    lv_obj_set_pos(prev, kPad, footer_y);
-    lv_obj_t* next = Button(scr, LangString_REMOTE_NEXT, button_w, footer_h, OnActionClicked,
+    lv_obj_set_pos(prev, kPad, row_y);
+    lv_obj_t* next = Button(scr, LangString_REMOTE_NEXT, button_w, row_h, OnActionClicked,
                             IntArg(static_cast<int>(remote::Action::Next)), UiFont(UiFontRole::Body), nullptr,
                             FONT_AWESOME_ANGLE_RIGHT);
     lv_obj_set_style_border_width(next, kStroke * 2, 0);
-    lv_obj_set_pos(next, W - kPad - button_w, footer_y);
+    lv_obj_set_pos(next, W - kPad - button_w, row_y);
     const lv_coord_t mid_w = W - 2 * kPad - 2 * button_w - 2 * kGap;
-    s_ui.footer_next = LineLabel(scr, UiFont(UiFontRole::Caption), mid_w);
-    lv_obj_set_style_text_align(s_ui.footer_next, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(s_ui.footer_next, kPad + button_w + kGap,
-                   footer_y + (footer_h - ScreenTextHeight(UiFont(UiFontRole::Caption))) / 2);
+    s_ui.mid_next = LineLabel(scr, UiFont(UiFontRole::Caption), mid_w);
+    lv_obj_set_style_text_align(s_ui.mid_next, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(s_ui.mid_next, kPad + button_w + kGap,
+                   row_y + (row_h - ScreenTextHeight(UiFont(UiFontRole::Caption))) / 2);
+    const lv_coord_t text_y = row_y + row_h + kGap;
+    BuildTextView(scr, kPad, text_y, W - 2 * kPad, H - text_y - kPad);
 }
 
 static std::string NextTitleText(const remote::PresenterState* state) {
@@ -1021,7 +1135,7 @@ static void ApplyPresenter(bool force) {
     const RemotePresenterSnapshot snap = RemoteServiceGetPresenter();
     const RemoteStatus status = RemoteServiceGetStatus();
     SyncTimerWithState(snap);
-    if (s_view == View::Remote) {
+    if (s_view != View::Presenter) {
         if (snap.state_seq != s_shown_state_seq) {
             s_shown_state_seq = snap.state_seq;
             UpdateCountdownLabel();  // Mac 改了倒计时
@@ -1034,19 +1148,19 @@ static void ApplyPresenter(bool force) {
         s_shown_state_seq = snap.state_seq;
         s_shown_companion = companion;
         SetText(s_ui.page_label, PageText(state));
+        SetText(s_ui.title_label, state ? state->title : std::string());
         const std::string next_title = NextTitleText(state);
-        SetText(s_ui.head_next, next_title);
-        SetText(s_ui.footer_next, next_title);
+        SetText(s_ui.mid_next, next_title);
+        // 没有缩略图时框里显示「下一页：标题」大字
+        SetText(s_ui.next_empty, next_title.empty() ? std::string(LangString_REMOTE_NO_IMAGE) : next_title);
         UpdateCountdownLabel();
         std::string text;
         if (!companion && state == nullptr) {
             text = LangString_REMOTE_COMPANION_OFF;
-        } else if (s_view == View::Script) {
+        } else {
             text = state && !state->script.empty() ? state->script
                    : state && !state->notes.empty() ? state->notes  // 没有口播稿时退回备注
                                                      : std::string(LangString_REMOTE_NO_SCRIPT);
-        } else {
-            text = state && !state->notes.empty() ? state->notes : std::string(LangString_REMOTE_NO_NOTES);
         }
         const int slide = state ? state->slide : -1;
         if (text != s_shown_text) {
@@ -1059,11 +1173,6 @@ static void ApplyPresenter(bool force) {
             lv_obj_scroll_to_y(s_ui.text_view, 0, LV_ANIM_OFF);  // 翻页后稿子回到顶部
         }
         s_shown_slide = slide;
-        // 没手动选过时：有口播稿就切到口播稿视图
-        if (!s_mode_user_chosen && s_view == View::Slides && state != nullptr && !state->script.empty()) {
-            SwitchView(View::Script);
-            return;
-        }
     }
     if (force || snap.next_seq != s_shown_next_seq) {
         s_shown_next_seq = snap.next_seq;
@@ -1085,11 +1194,29 @@ static void Poll() {
     if (s_ui.screen == nullptr || s_power_paused || s_reload_pending) {
         return;
     }
+    if (RemoteServicePadTakeClickFailed()) {
+        ScreenShowToast(LangString_REMOTE_NOT_CONNECTED);
+    }
+    // 调试通道请求切到副屏（presenter_inject），或在副屏时设置里的方向变了
+    const uint32_t view_request = RemoteServicePresenterViewRequest();
+    if (view_request != s_seen_view_request) {
+        s_seen_view_request = view_request;
+        if (s_view != View::Presenter || DisplayUiGetOrient() != PresenterOrient()) {
+            s_view = View::Presenter;
+            ReloadPage();
+            return;
+        }
+    }
     const RemoteStatus status = RemoteServiceGetStatus();
     if (status.sequence != s_shown_status_seq) {
         s_shown_status_seq = status.sequence;
         if (s_view == View::Remote) {
             UpdateRemoteStatus(status);
+        }
+        const bool link = status.state == RemoteLinkState::Ready;
+        if (s_ui.link_label != nullptr && link != s_shown_link) {
+            s_shown_link = link;
+            SetText(s_ui.link_label, link ? LangString_REMOTE_LINK_ON : LangString_REMOTE_LINK_OFF);
         }
         // 伴侣程序连上：自动切到副屏一次（之后用户切回遥控视图不再强切）
         if (!status.companion) {
@@ -1097,7 +1224,7 @@ static void Poll() {
         } else if (!s_auto_presented) {
             s_auto_presented = true;
             if (s_view == View::Remote) {
-                OnPresenterClicked(nullptr);
+                SwitchView(View::Presenter);
                 return;
             }
         }
@@ -1109,6 +1236,7 @@ static void OnPower(UiPagePowerEvent event) {
     if (event == UiPagePowerEvent::PauseApplications) {
         s_power_paused = true;
         StopAutoOrient();
+        SetPadActive(false);
         SyncPower();  // 进待机：释放蓝牙、归还禁待机
     } else if (event == UiPagePowerEvent::ResumeApplications) {
         s_power_paused = false;
@@ -1120,12 +1248,14 @@ static void OnPower(UiPagePowerEvent event) {
             }
         }
         SyncAutoOrient();
+        SetPadActive(true);
         UpdateTimerLabel(true);
     }
 }
 
 static void OnLeave() {
     StopAutoOrient();
+    SetPadActive(false);
     if (s_tick != nullptr) {
         lv_timer_delete(s_tick);
         s_tick = nullptr;
@@ -1144,11 +1274,17 @@ lv_obj_t* RemoteScreen::Create() {
     s_reload_pending = false;
     if (!rebuilding) {
         s_view = View::Remote;
-        s_mode_user_chosen = false;
         s_auto_presented = RemoteServiceGetStatus().companion;  // 进来时已在线：不强切
+        // 页面没开时来过「切到副屏」的调试请求：直接进副屏
+        const uint32_t view_request = RemoteServicePresenterViewRequest();
+        if (view_request != s_seen_view_request) {
+            s_seen_view_request = view_request;
+            s_view = View::Presenter;
+        }
     }
     s_ui = {};
     s_shown_status_seq = UINT32_MAX;
+    s_shown_link = false;
     s_shown_state_seq = UINT32_MAX;
     s_shown_cur_seq = UINT32_MAX;
     s_shown_next_seq = UINT32_MAX;
@@ -1157,7 +1293,7 @@ lv_obj_t* RemoteScreen::Create() {
     ScreenSetIsHome(false);
 
     // 先定方向再搭页面：后面的尺寸都取自当前逻辑分辨率
-    s_built_orient = s_view == View::Remote ? kDisplayUiPortrait : s_presenter_orient;
+    s_built_orient = s_view == View::Presenter ? PresenterOrient() : kDisplayUiPortrait;
     if (DisplayUiSetOrient(s_built_orient)) {
         if (auto* disp = LVAdapterDisplay::Instance()) {
             disp->RequestFullOnNextCommit();
@@ -1176,13 +1312,11 @@ lv_obj_t* RemoteScreen::Create() {
 
     if (s_view == View::Remote) {
         BuildRemoteView(scr);
+    } else if (s_view == View::Settings) {
+        BuildSettingsView(scr);
     } else {
         BuildHeader(scr);
-        if (s_view == View::Script) {
-            BuildScriptView(scr);
-        } else {
-            BuildSlidesView(scr);
-        }
+        BuildPresenterView(scr);
     }
 
     VkKeyScreenDesc keys{RemoteScreen::Create, OnVkKey};
@@ -1201,6 +1335,7 @@ lv_obj_t* RemoteScreen::Create() {
     }
     ApplyPresenter(true);
     SyncAutoOrient();
+    SetPadActive(true);
     ESP_LOGI(kTag, "operation=create view=%d orient=%d rebuild=%d", static_cast<int>(s_view), s_built_orient,
              rebuilding);
     return scr;

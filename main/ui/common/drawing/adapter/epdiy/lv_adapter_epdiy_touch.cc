@@ -120,6 +120,9 @@ static uint32_t OnTouchSample(touch_input_sample_state_t state, int raw_x, int r
         EndCoverHold(!cancelled && s_touch_region == EpdTouchRegion::kCover);
         touch_input_set_ui_suppress(false);
         s_ui_finger_down = false;
+        if (s_touch_region == EpdTouchRegion::kUi) {
+            UiInputDispatchTouchRaw(false, 0, 0, esp_timer_get_time());
+        }
         s_touch_region = cancelled ? EpdTouchRegion::kIgnored : EpdTouchRegion::kNone;
         return 0;
     }
@@ -162,6 +165,8 @@ static uint32_t OnTouchSample(touch_input_sample_state_t state, int raw_x, int r
         HapticBeginPress();
         HapticTryPulseAtUiPoint(static_cast<int16_t>(ux), static_cast<int16_t>(uy));
     }
+    // 原始采样旁路（遥控器触控板等低延迟场景）：每次采样都送，不等 LVGL 读取周期
+    UiInputDispatchTouchRaw(true, ux, uy, esp_timer_get_time());
     return HapticCapturePress();
 }
 
@@ -175,6 +180,7 @@ bool TouchUiHasPendingEdges() {
 
 void LvAdapterEpdiy_TouchBind(void) {
     touch_input_set_sample_cb(OnTouchSample);
+    UiInputMarkTouchRawSupported();
     const auto discard_input = [](lv_event_t*) {
         touch_input_discard_pending();
         s_ui_touch_cancelled.store(true, std::memory_order_release);

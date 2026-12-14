@@ -22,6 +22,7 @@
 #include <string>
 #include "business/remote/remote_presenter_json.h"
 #include "business/remote/remote_proto.h"
+#include "business/remote/remote_touchpad.h"
 
 enum class RemoteLinkState : uint8_t {
     Off,          // 蓝牙未开（页面未打开或已待机）
@@ -73,11 +74,55 @@ RemoteStatus RemoteServiceGetStatus();
 /** @brief 按当前预设发送一个动作的组合键（按下 + 松开）。未就绪（未连接 / 未加密）时丢弃并返回 false。 */
 bool RemoteServiceSendAction(remote::Action action);
 
-/** @brief 发送相对指针位移（已在调用方做过加速）。 */
-bool RemoteServiceMouseMove(int dx, int dy);
-
 /** @brief 左键单击（按下 + 松开）。 */
 bool RemoteServiceMouseClick();
+
+// ---- 触控板 ----
+// 低延迟路径：页面把 RemoteServicePadRawSample 设为触摸原始采样钩子（UiInputSetTouchRawHook），
+// 采样任务里每次采样（约 100 Hz）直接计算位移并发 HID 报告；触控板控件收到 LVGL PRESSED 时调用
+// RemoteServicePadConfirm 确认这次触摸确实落在触控板上（被弹窗等盖住时不会确认，位移与单击都不发）。
+// 不支持原始采样的显示后端退回 RemoteServicePadLvglSample（由 LVGL 事件喂采样，已确认）。
+// 逻辑（抖动过滤、加速、轻点、长按拖拽）见 remote_touchpad.h。
+
+/** @brief 设置触控板区域（界面坐标，闭区间）；enabled=false 时立即结束进行中的触摸（拖拽中会松开左键）。 */
+void RemoteServicePadSetArea(bool enabled, int x1, int y1, int x2, int y2);
+/** @brief 触摸原始采样钩子（触摸采样任务里调用）。 */
+void RemoteServicePadRawSample(bool pressed, int x, int y, int64_t time_us);
+/** @brief LVGL 确认按在触控板上（UI 任务）。 */
+void RemoteServicePadConfirm();
+/** @brief 不支持原始采样时由 LVGL 事件喂采样（UI 任务）。 */
+void RemoteServicePadLvglSample(bool pressed, int x, int y);
+/** @brief 取出「单击没发出去（未连接）」标记，页面据此提示。 */
+bool RemoteServicePadTakeClickFailed();
+
+/** 调试快照（dev_bridge remote_status）。 */
+struct RemoteDebugInfo {
+    RemoteLinkState state = RemoteLinkState::Off;
+    bool connected = false;
+    bool encrypted = false;
+    bool kb_subscribed = false;
+    bool mouse_subscribed = false;
+    bool companion = false;
+    int bonded = 0;
+    int mtu = 0;
+    int conn_itvl_x100_ms = 0;  // 连接间隔（0.01 ms），0 = 未连接
+    int conn_latency = 0;
+    int conn_timeout_ms = 0;
+    const char* conn_mode = "none";  // fast / idle / none
+    int fast_profile = 0;             // 快速档用到第几档（被拒会退档）
+    uint32_t reports_1s = 0;          // 最近 1 秒发出的 HID 报告数（键盘 + 指针 + 消费类）
+    uint32_t reports_total = 0;
+    uint32_t reports_failed = 0;
+    uint32_t pad_samples_1s = 0;      // 最近 1 秒送进触控板的采样数
+    uint32_t pad_moves_1s = 0;        // 其中坐标有变化的
+    bool pad_raw = false;             // 走原始采样旁路
+    bool pad_enabled = false;
+    bool pad_tracking = false;
+    bool pad_dragging = false;
+    uint16_t pnp_vid = 0;
+    uint16_t pnp_pid = 0;
+};
+RemoteDebugInfo RemoteServiceGetDebugInfo();
 
 /** @brief 发送消费类按键（按下 + 松开），如 remote::kConsumerPlayPause。 */
 bool RemoteServiceConsumer(uint16_t usage);
@@ -90,6 +135,24 @@ void RemoteServiceSetPreset(remote::Preset preset);
 int RemoteServiceGetCountdownPref();
 /** @brief 保存本地倒计时，并在伴侣程序在线时告知 Mac（CMD countdown）。 */
 void RemoteServiceSetCountdownPref(int seconds);
+
+/** 副屏方向（遥控器设置里选，持久化）。 */
+enum class RemotePresenterOrient : uint8_t { Auto = 0, Portrait = 1, Landscape = 2 };
+RemotePresenterOrient RemoteServiceGetPresenterOrient();
+void RemoteServiceSetPresenterOrient(RemotePresenterOrient orient);
+
+/** @brief 触控板速度档（持久化），立即作用于下一次触摸。 */
+remote::TouchpadSpeed RemoteServiceGetPadSpeed();
+void RemoteServiceSetPadSpeed(remote::TouchpadSpeed speed);
+
+/**
+ * @brief 调试：把一条「Mac 发来的」副屏消息直接交给处理逻辑（不经蓝牙），用于没有 Mac 时看排版。
+ *        type 为 STATE / CURR_IMG / NEXT_IMG（负载同协议）或 HELLO（只把伴侣程序标为在线）。
+ */
+bool RemoteServiceInjectPresenter(uint8_t type, const std::string& payload);
+/** @brief 调试：请求遥控器页面切到副屏视图（页面开着时 200 ms 内生效）。 */
+void RemoteServiceRequestPresenterView();
+uint32_t RemoteServicePresenterViewRequest();
 
 /** @brief 副屏内容快照。 */
 RemotePresenterSnapshot RemoteServiceGetPresenter();

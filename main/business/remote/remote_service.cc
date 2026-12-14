@@ -4,9 +4,12 @@
 //   - 工作任务 remote_ble（本文件创建，页面打开期间存在）：启停 NimBLE、处理收齐的副屏消息（JSON 解析、
 //     位图解码、回 HELLO_ACK）、读写 NVS、定时更新电量与配对窗口。页面关闭且协议栈释放后任务自行退出。
 //   - NimBLE 主机任务：GAP 事件与 GATT 读写回调，只做短操作（记状态、拼分片），收齐的消息交给工作任务。
-//   - UI 任务：发键、指针位移。发送路径持 s_tx_mutex，工作任务停协议栈前也要拿这把锁，避免向正在
+//   - UI 任务：发键。发送路径持 s_tx_mutex，工作任务停协议栈前也要拿这把锁，避免向正在
 //     释放的协议栈发通知。
+//   - 触摸采样任务（touch_feed，约 100 Hz）：触控板原始采样直接在这里算位移并发指针报告（见「触控板」一节），
+//     只 try_lock 发送锁，不阻塞采样。
 #include "business/remote/remote_service.h"
+#include "business/remote/remote_touchpad.h"
 
 #include <algorithm>
 #include <atomic>
@@ -22,6 +25,7 @@
 #include <freertos/task.h>
 #include "boards/common/board/board.h"
 #include "boards/common/haptics/vibration.h"
+#include "business/haptics/haptic_preferences.h"
 #include "host/ble_hs.h"
 #include "host/ble_store.h"
 #include "host/util/util.h"
@@ -51,6 +55,7 @@ static constexpr uint32_t kEvtMessage = 1u << 1;  // 有收齐的副屏消息
 static constexpr uint32_t kEvtSecured = 1u << 2;  // 链路加密完成：读主机名
 static constexpr uint32_t kEvtAdvert = 1u << 3;   // 需要按新模式重新广播
 static constexpr uint32_t kEvtForget = 1u << 4;   // 删除全部绑定
+static constexpr uint32_t kEvtConnParams = 1u << 5;  // 重新判断连接参数（触控板开始活动 / 上次请求被拒）
 
 // ---- 共享状态 ---------------------------------------------------------------------
 
@@ -62,6 +67,9 @@ static std::deque<remote::Message> s_messages;
 static bool s_prefs_loaded = false;
 static remote::Preset s_preset = remote::Preset::Keynote;
 static int s_countdown_pref = 0;
+static RemotePresenterOrient s_orient_pref = RemotePresenterOrient::Auto;
+static remote::TouchpadSpeed s_pad_speed = remote::TouchpadSpeed::Medium;
+static uint32_t s_view_request = 0;  // dev_bridge 请求页面切到副屏（序号，0 = 没有）
 
 static std::atomic<bool> s_active{false};     // 页面要求开着
 static std::atomic<bool> s_suspended{false};  // 让给 Muse 配对
@@ -80,6 +88,9 @@ static std::atomic<bool> s_mouse_subscribed{false};
 static std::atomic<bool> s_consumer_subscribed{false};
 static std::atomic<bool> s_tx_subscribed{false};
 static std::atomic<uint16_t> s_mtu{23};
+static std::atomic<uint16_t> s_conn_itvl{0};     // 当前连接间隔（1.25 ms 单位），0 = 未知
+static std::atomic<uint16_t> s_conn_latency{0};
+static std::atomic<uint16_t> s_conn_timeout{0};  // 监督超时（10 ms 单位）
 static ble_addr_t s_peer_addr{};  // 当前连接的对端身份地址（加密后有效）；主机任务写，工作任务读（有 kEvtSecured 同步）
 static uint8_t s_own_addr_type = BLE_OWN_ADDR_RANDOM;
 static uint8_t s_tx_msg_id = 0;
@@ -146,6 +157,8 @@ static void EnsurePrefsLoaded() {
     Settings settings(kNvsNs);
     s_preset = remote::PresetFromInt(settings.GetInt("preset", 0));
     s_countdown_pref = std::clamp<int>(settings.GetInt("countdown", 0), 0, 4 * 3600);
+    s_orient_pref = static_cast<RemotePresenterOrient>(std::clamp<int>(settings.GetInt("orient", 0), 0, 2));
+    s_pad_speed = static_cast<remote::TouchpadSpeed>(std::clamp<int>(settings.GetInt("pad_speed", 1), 0, 2));
     s_status.host_name = settings.GetString("last_host", "");
     s_prefs_loaded = true;
 }
@@ -174,6 +187,22 @@ static std::string LoadHostName(const ble_addr_t& addr) {
 
 // ---- 发送 ------------------------------------------------------------------------
 
+// HID 报告发送统计（remote_status 调试用）
+static std::mutex s_stats_mutex;
+static remote::RateCounter s_tx_rate;
+static uint32_t s_tx_total = 0;
+static uint32_t s_tx_failed = 0;
+
+static void CountHidReport(bool ok) {
+    std::lock_guard<std::mutex> lock(s_stats_mutex);
+    if (ok) {
+        s_tx_rate.Add(esp_timer_get_time());
+        ++s_tx_total;
+    } else {
+        ++s_tx_failed;
+    }
+}
+
 // 持 s_tx_mutex 调用
 static bool NotifyLocked(uint16_t handle, const uint8_t* data, size_t length) {
     const uint16_t conn = s_conn.load();
@@ -185,6 +214,9 @@ static bool NotifyLocked(uint16_t handle, const uint8_t* data, size_t length) {
         return false;
     }
     const int rc = ble_gatts_notify_custom(conn, handle, om);  // 无论成败都会释放 om
+    if (handle != s_presenter_tx_handle) {
+        CountHidReport(rc == 0);
+    }
     if (rc != 0) {
         ESP_LOGW(kTag, "operation=notify handle=%u rc=%d", handle, rc);
     }
@@ -222,23 +254,6 @@ static bool SendKeyStroke(const remote::KeyStroke& stroke) {
 
 bool RemoteServiceSendAction(remote::Action action) {
     return SendKeyStroke(remote::KeyFor(RemoteServiceGetPreset(), action));
-}
-
-bool RemoteServiceMouseMove(int dx, int dy) {
-    std::lock_guard<std::mutex> lock(s_tx_mutex);
-    if (!HidReady() || !s_mouse_subscribed.load()) {
-        return false;
-    }
-    std::vector<std::pair<int, int>> parts;
-    remote::SplitMouseDelta(dx, dy, parts);
-    for (const auto& part : parts) {
-        uint8_t report[remote::kMouseReportLen];
-        remote::BuildMouseReport(0, part.first, part.second, 0, report);
-        if (!NotifyLocked(s_mouse_in_handle, report, sizeof(report))) {
-            return false;  // 缓冲满时丢掉剩余位移，不阻塞 UI
-        }
-    }
-    return true;
 }
 
 bool RemoteServiceMouseClick() {
@@ -279,6 +294,246 @@ bool RemoteServiceConsumer(uint16_t usage) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     return false;
+}
+
+// ---- 触控板 ------------------------------------------------------------------------
+//
+// 采样来源：触摸采样任务的原始采样旁路（UiInputSetTouchRawHook，按住期间约 100 Hz），不经 LVGL 输入设备
+// 33 ms 的读取周期。LVGL 只用来确认这次触摸确实按在触控板控件上（弹窗、快捷面板盖住时收不到 PRESSED）：
+// 确认前算出的位移先攒着，确认后一并发出；确认前就抬起的轻点，确认时补发单击。
+// 发送：每次采样算出位移后立即尝试发送；距上次发送不足一个连接间隔时先累加，由下一次采样合并成一个报告
+// （一个连接事件里只发一条指针报告，不在控制器里排队）。采样任务里从不阻塞等待发送锁（拿不到就留到下次），
+// 只有松开左键 / 单击这类必须送达的报告才会短暂等待。
+
+static constexpr int64_t kPadIdleUs = 8LL * 1000 * 1000;  // 触控板停用这么久后放宽连接间隔
+static constexpr int kPadMaxPending = 4 * 127;             // 发不出去时最多积压的位移
+
+static std::mutex s_pad_mutex;  // 保护以下触控板状态（采样任务、UI 任务都会进来）
+static remote::Touchpad s_pad;
+static bool s_pad_enabled = false;
+static int s_pad_x1 = 0, s_pad_y1 = 0, s_pad_x2 = -1, s_pad_y2 = -1;
+static bool s_pad_tracking = false;     // 本次触摸从触控板内开始
+static bool s_pad_ignore = false;       // 本次触摸从触控板外开始：到抬起前都不理
+static bool s_pad_armed = false;        // LVGL 已确认按在触控板上
+static bool s_pad_tap_pending = false;  // 确认前就抬起的轻点
+static int s_pad_pend_dx = 0;
+static int s_pad_pend_dy = 0;
+static uint8_t s_pad_buttons = 0;
+static bool s_pad_buttons_dirty = false;
+static int64_t s_pad_last_tx_us = 0;
+static int s_pad_last_x = -1;
+static int s_pad_last_y = -1;
+static remote::RateCounter s_pad_sample_rate;  // 送进触控板的采样数
+static remote::RateCounter s_pad_move_rate;    // 其中坐标有变化的（反映触摸芯片实际的报点率）
+static std::atomic<bool> s_pad_click_failed{false};
+static std::atomic<int64_t> s_pad_activity_us{0};
+
+static int64_t ConnIntervalUs() {
+    const uint16_t itvl = s_conn_itvl.load();
+    return itvl != 0 ? static_cast<int64_t>(itvl) * 1250 : 15000;
+}
+
+// 持 s_tx_mutex：发一条指针报告
+static bool SendMouseLocked(uint8_t buttons, int dx, int dy) {
+    uint8_t report[remote::kMouseReportLen];
+    remote::BuildMouseReport(buttons, dx, dy, 0, report);
+    return NotifyLocked(s_mouse_in_handle, report, sizeof(report));
+}
+
+// 持 s_pad_mutex：把攒着的位移 / 按键变化发出去。force = 不等连接间隔（抬起、按键变化时）
+static void PadFlushLocked(int64_t now, bool force) {
+    if (!s_pad_armed || (s_pad_pend_dx == 0 && s_pad_pend_dy == 0 && !s_pad_buttons_dirty)) {
+        return;
+    }
+    if (!force && now - s_pad_last_tx_us < ConnIntervalUs() - 1000) {
+        return;  // 这个连接事件已经发过一条：合并到下一次采样
+    }
+    std::unique_lock<std::mutex> tx(s_tx_mutex, std::try_to_lock);
+    if (!tx.owns_lock()) {
+        return;  // 正在发键：下一次采样再发，不阻塞采样任务
+    }
+    if (!HidReady() || !s_mouse_subscribed.load()) {
+        s_pad_pend_dx = s_pad_pend_dy = 0;
+        s_pad_buttons_dirty = false;
+        return;
+    }
+    const int sx = std::clamp(s_pad_pend_dx, -127, 127);
+    const int sy = std::clamp(s_pad_pend_dy, -127, 127);
+    if (SendMouseLocked(s_pad_buttons, sx, sy)) {
+        s_pad_pend_dx -= sx;
+        s_pad_pend_dy -= sy;
+        s_pad_buttons_dirty = false;
+        s_pad_last_tx_us = now;
+    } else {
+        // 缓冲满：留到下次，积压有上限（宁可少走一点也不在抬手后继续漂）
+        s_pad_pend_dx = std::clamp(s_pad_pend_dx, -kPadMaxPending, kPadMaxPending);
+        s_pad_pend_dy = std::clamp(s_pad_pend_dy, -kPadMaxPending, kPadMaxPending);
+    }
+}
+
+// 持 s_pad_mutex：按键状态必须送达（松开左键丢了 Mac 会以为一直按着）
+static bool PadSendButtonsReliableLocked() {
+    std::lock_guard<std::mutex> tx(s_tx_mutex);
+    if (!HidReady() || !s_mouse_subscribed.load()) {
+        s_pad_buttons_dirty = false;
+        return false;
+    }
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (SendMouseLocked(s_pad_buttons, 0, 0)) {
+            s_pad_buttons_dirty = false;
+            s_pad_last_tx_us = esp_timer_get_time();
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return false;
+}
+
+// 持 s_pad_mutex：左键单击（按下 + 松开）
+static void PadClickLocked() {
+    std::lock_guard<std::mutex> tx(s_tx_mutex);
+    bool ok = HidReady() && s_mouse_subscribed.load() && SendMouseLocked(1, 0, 0);
+    if (ok) {
+        ok = false;
+        for (int attempt = 0; attempt < 5 && !ok; ++attempt) {
+            ok = SendMouseLocked(0, 0, 0);
+            if (!ok) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
+        }
+    }
+    s_pad_last_tx_us = esp_timer_get_time();
+    if (!ok) {
+        s_pad_click_failed.store(true);
+    }
+}
+
+// 持 s_pad_mutex：本次触摸结束（抬起或被取消）
+static void PadEndLocked(int64_t now, bool cancelled) {
+    const remote::TouchpadStep step = cancelled ? s_pad.Cancel() : s_pad.Up(now);
+    s_pad_tracking = false;
+    if (!s_pad_armed) {
+        // LVGL 还没确认：位移作废；轻点留着，确认时补发
+        s_pad_tap_pending = step.tap && !cancelled;
+        s_pad_pend_dx = s_pad_pend_dy = 0;
+        s_pad_buttons = 0;
+        s_pad_buttons_dirty = false;
+        return;
+    }
+    if (step.drag_end) {
+        s_pad_buttons = 0;
+        s_pad_buttons_dirty = true;
+    }
+    if (cancelled) {
+        s_pad_pend_dx = s_pad_pend_dy = 0;
+    }
+    PadFlushLocked(now, true);  // 剩下的整数位移（小数余量已在 Up 里丢弃）连同松键一起发
+    if (s_pad_buttons_dirty) {
+        PadSendButtonsReliableLocked();
+    }
+    s_pad_pend_dx = s_pad_pend_dy = 0;
+    if (step.tap) {
+        PadClickLocked();
+    }
+}
+
+static void PadSample(bool pressed, int x, int y, int64_t now, bool confirmed) {
+    bool wake_worker = false;
+    {
+        std::lock_guard<std::mutex> lock(s_pad_mutex);
+        if (!pressed) {
+            if (s_pad_tracking) {
+                PadEndLocked(now, false);
+            }
+            s_pad_ignore = false;
+            return;
+        }
+        if (s_pad_ignore) {
+            return;
+        }
+        if (!s_pad_tracking) {
+            if (!s_pad_enabled || x < s_pad_x1 || x > s_pad_x2 || y < s_pad_y1 || y > s_pad_y2) {
+                s_pad_ignore = true;
+                return;
+            }
+            s_pad_tracking = true;
+            s_pad_armed = confirmed;
+            s_pad_tap_pending = false;
+            s_pad_pend_dx = s_pad_pend_dy = 0;
+            s_pad_buttons = 0;
+            s_pad_buttons_dirty = false;
+            s_pad_last_x = x;
+            s_pad_last_y = y;
+            s_pad_sample_rate.Add(now);
+            s_pad_move_rate.Add(now);
+            s_pad.Down(static_cast<float>(x), static_cast<float>(y), now);
+            // 刚从空闲回来：请求更短的连接间隔
+            wake_worker = now - s_pad_activity_us.load() >= kPadIdleUs;
+            s_pad_activity_us.store(now);
+        } else {
+            s_pad_sample_rate.Add(now);
+            if (x != s_pad_last_x || y != s_pad_last_y) {
+                s_pad_move_rate.Add(now);
+                s_pad_last_x = x;
+                s_pad_last_y = y;
+            }
+            const remote::TouchpadStep step = s_pad.Move(static_cast<float>(x), static_cast<float>(y), now);
+            s_pad_pend_dx += step.dx;
+            s_pad_pend_dy += step.dy;
+            if (step.drag_start) {
+                s_pad_buttons = 1;
+                s_pad_buttons_dirty = true;
+                HapticPulseIfEnabled();  // 长按到时轻振：已按住左键，可以拖了
+            }
+            s_pad_activity_us.store(now);
+            PadFlushLocked(now, step.drag_start);
+        }
+    }
+    if (wake_worker) {
+        Notify(kEvtConnParams);
+    }
+}
+
+void RemoteServicePadRawSample(bool pressed, int x, int y, int64_t time_us) {
+    PadSample(pressed, x, y, time_us, false);
+}
+
+void RemoteServicePadSetArea(bool enabled, int x1, int y1, int x2, int y2) {
+    const remote::TouchpadSpeed speed = RemoteServiceGetPadSpeed();
+    std::lock_guard<std::mutex> lock(s_pad_mutex);
+    if (!s_pad.Pressed()) {
+        s_pad.SetParams(remote::TouchpadParamsForSpeed(speed));
+    }
+    if (!enabled && s_pad_tracking) {
+        PadEndLocked(esp_timer_get_time(), true);
+    }
+    s_pad_enabled = enabled;
+    s_pad_x1 = x1;
+    s_pad_y1 = y1;
+    s_pad_x2 = x2;
+    s_pad_y2 = y2;
+}
+
+void RemoteServicePadConfirm() {
+    std::lock_guard<std::mutex> lock(s_pad_mutex);
+    if (s_pad_tap_pending) {
+        s_pad_tap_pending = false;
+        s_pad_armed = true;
+        PadClickLocked();
+        return;
+    }
+    if (s_pad_tracking && !s_pad_armed) {
+        s_pad_armed = true;
+        PadFlushLocked(esp_timer_get_time(), true);
+    }
+}
+
+void RemoteServicePadLvglSample(bool pressed, int x, int y) {
+    PadSample(pressed, x, y, esp_timer_get_time(), true);
+}
+
+bool RemoteServicePadTakeClickFailed() {
+    return s_pad_click_failed.exchange(false);
 }
 
 // 副屏 TX：按 ATT MTU 分片发通知（伴侣程序订阅后才发）
@@ -350,9 +605,9 @@ static int Append(struct ble_gatt_access_ctxt* ctxt, const void* data, size_t le
 }
 
 static int HidInfoAccess(uint16_t, uint16_t, struct ble_gatt_access_ctxt* ctxt, void*) {
-    // bcdHID 1.11、国家码 0、标志：可远程唤醒 | 可正常连接
-    static const uint8_t kInfo[] = {0x11, 0x01, 0x00, 0x03};
-    return ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR ? Append(ctxt, kInfo, sizeof(kInfo)) : BLE_ATT_ERR_READ_NOT_PERMITTED;
+    uint8_t info[remote::kHidInfoLen];
+    remote::BuildHidInfo(info);  // bcdHID 1.11、国家码 33（美国 / ANSI）、可远程唤醒 | 可正常连接
+    return ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR ? Append(ctxt, info, sizeof(info)) : BLE_ATT_ERR_READ_NOT_PERMITTED;
 }
 
 static int ReportMapAccess(uint16_t, uint16_t, struct ble_gatt_access_ctxt* ctxt, void*) {
@@ -409,9 +664,30 @@ static int DisAccess(uint16_t, uint16_t, struct ble_gatt_access_ctxt* ctxt, void
         static const char kManufacturer[] = "Metalio";
         return Append(ctxt, kManufacturer, sizeof(kManufacturer) - 1);
     }
-    // PnP ID：厂商 ID 来源 2（USB-IF）、VID 0x303A（Espressif）、PID 0x8270、版本 1.00
-    static const uint8_t kPnp[] = {0x02, 0x3A, 0x30, 0x70, 0x82, 0x00, 0x01};
-    return Append(ctxt, kPnp, sizeof(kPnp));
+    // PnP ID：默认 Apple ANSI 键盘身份，macOS 不弹「键盘设置助理」（理由与副作用见 remote_proto.h）
+    uint8_t pnp[remote::kPnpIdLen];
+    remote::BuildPnpId(remote::kPnpIdentity, pnp);
+    return Append(ctxt, pnp, sizeof(pnp));
+}
+
+// 副屏 RX 丢消息的诊断日志（主机任务）：每秒最多一条，期间被压掉的条数一并报出
+static uint32_t s_rx_drops_logged = 0;
+static int64_t s_rx_drop_log_us = 0;
+
+static void LogPresenterDrops() {
+    const uint32_t drops = s_reassembler.Drops();
+    if (drops == s_rx_drops_logged) {
+        return;
+    }
+    const int64_t now = esp_timer_get_time();
+    if (s_rx_drop_log_us != 0 && now - s_rx_drop_log_us < 1000 * 1000) {
+        return;  // 限频：计数留着，下次一起报
+    }
+    const auto& drop = s_reassembler.LastDrop();
+    ESP_LOGW(kTag, "operation=presenter_rx result=dropped type=0x%02x reason=%s idx=%u count=%u drops=%u",
+             drop.type, drop.reason, drop.index, drop.count, static_cast<unsigned>(drops - s_rx_drops_logged));
+    s_rx_drops_logged = drops;
+    s_rx_drop_log_us = now;
 }
 
 // 副屏 RX（主机任务）：拼分片，收齐的消息交给工作任务
@@ -425,7 +701,9 @@ static int PresenterRxAccess(uint16_t, uint16_t, struct ble_gatt_access_ctxt* ct
     }
     try {
         remote::Message message;
-        if (s_reassembler.Feed(s_rx_buf, length, message) == remote::Reassembler::Result::Complete) {
+        const remote::Reassembler::Result result = s_reassembler.Feed(s_rx_buf, length, message);
+        LogPresenterDrops();
+        if (result == remote::Reassembler::Result::Complete) {
             {
                 std::lock_guard<std::mutex> lock(s_mutex);
                 // 同类旧消息还没处理就来了新的：只留最新的
@@ -516,6 +794,96 @@ static const struct ble_gatt_svc_def kServices[] = {
     {},
 };
 
+// ---- 连接参数 ---------------------------------------------------------------------
+//
+// 外设发通知只能在连接事件里发，连接间隔就是指针报告的最小间隔。触控板活动时请求短间隔
+// （7.5~15 ms，被 Mac 拒绝时依次退到 11.25~15 ms、15 ms），停用 8 秒后放宽到 15~30 ms、从机延迟 4 省电。
+// 从机延迟只让外设在没数据时跳过连接事件，不影响上行通知；监督超时满足 Apple 配件设计指南
+// （间隔上限 × (延迟 + 1) × 3 < 超时，2~6 秒）。请求在工作任务里发，结果在 CONN_UPDATE 事件里看。
+
+struct ConnProfile {
+    uint16_t itvl_min;  // 1.25 ms 单位
+    uint16_t itvl_max;
+    uint16_t latency;
+    uint16_t timeout;   // 10 ms 单位
+};
+static constexpr ConnProfile kFastProfiles[] = {
+    {6, 12, 0, 300},   // 7.5~15 ms
+    {9, 12, 0, 300},   // 11.25~15 ms（Apple 对 HID 外设允许的下限）
+    {12, 12, 0, 300},  // 15 ms
+};
+static constexpr int kFastProfileCount = sizeof(kFastProfiles) / sizeof(kFastProfiles[0]);
+static constexpr ConnProfile kIdleProfile = {12, 24, 4, 400};  // 15~30 ms、从机延迟 4、4 秒
+
+enum ConnMode : int { kConnNone = 0, kConnFast = 1, kConnIdle = 2 };
+static std::atomic<int> s_conn_applied{kConnNone};    // 最近一次成功（或放弃重试）的模式
+static std::atomic<int> s_conn_requested{kConnNone};  // 正在等结果的请求；kConnNone = 没有
+static std::atomic<int> s_fast_try{0};                 // 用 kFastProfiles 的第几档
+static int64_t s_conn_request_us = 0;                  // 只在工作任务里用
+
+static void ResetConnParams() {
+    s_conn_itvl.store(0);
+    s_conn_latency.store(0);
+    s_conn_timeout.store(0);
+    s_conn_applied.store(kConnNone);
+    s_conn_requested.store(kConnNone);
+    s_fast_try.store(0);
+}
+
+static void ReadConnParams(uint16_t conn) {
+    struct ble_gap_conn_desc desc;
+    if (ble_gap_conn_find(conn, &desc) == 0) {
+        s_conn_itvl.store(desc.conn_itvl);
+        s_conn_latency.store(desc.conn_latency);
+        s_conn_timeout.store(desc.supervision_timeout);
+    }
+}
+
+// 工作任务：按触控板活动决定要快还是要省电，需要时发起更新
+static void UpdateConnParams(int64_t now) {
+    const uint16_t conn = s_conn.load();
+    if (conn == BLE_HS_CONN_HANDLE_NONE || !s_encrypted.load()) {
+        return;
+    }
+    if (s_conn_requested.load() != kConnNone && now - s_conn_request_us < 3LL * 1000 * 1000) {
+        return;  // 上一个请求还没结果（一般几个连接事件就有）
+    }
+    const int want = now - s_pad_activity_us.load() < kPadIdleUs ? kConnFast : kConnIdle;
+    if (want == s_conn_applied.load()) {
+        return;
+    }
+    const ConnProfile& p = want == kConnFast ? kFastProfiles[std::min(s_fast_try.load(), kFastProfileCount - 1)]
+                                             : kIdleProfile;
+    struct ble_gap_upd_params params = {};
+    params.itvl_min = p.itvl_min;
+    params.itvl_max = p.itvl_max;
+    params.latency = p.latency;
+    params.supervision_timeout = p.timeout;
+    const int rc = ble_gap_update_params(conn, &params);
+    s_conn_request_us = now;
+    s_conn_requested.store(rc == 0 ? want : kConnNone);
+    ESP_LOGI(kTag, "operation=conn_params_request mode=%s itvl=%u-%u latency=%u rc=%d",
+             want == kConnFast ? "fast" : "idle", p.itvl_min, p.itvl_max, p.latency, rc);
+}
+
+// 主机任务：CONN_UPDATE 事件
+static void OnConnUpdate(uint16_t conn, int status) {
+    ReadConnParams(conn);
+    const int requested = s_conn_requested.exchange(kConnNone);
+    if (status == 0) {
+        if (requested != kConnNone) {
+            s_conn_applied.store(requested);
+        }
+    } else if (requested == kConnFast && s_fast_try.load() + 1 < kFastProfileCount) {
+        s_fast_try.fetch_add(1);  // Mac 不接受：退一档再试
+        Notify(kEvtConnParams);
+    } else if (requested != kConnNone) {
+        s_conn_applied.store(requested);  // 最后一档也被拒：接受 Mac 给的，不再重试
+    }
+    ESP_LOGI(kTag, "operation=conn_update status=%d itvl=%u latency=%u timeout=%u", status, s_conn_itvl.load(),
+             s_conn_latency.load(), s_conn_timeout.load());
+}
+
 // ---- 广播与 GAP（主机任务） -----------------------------------------------------------
 
 static int GapEvent(struct ble_gap_event* event, void* arg);
@@ -588,6 +956,8 @@ static void OnConnected(uint16_t conn) {
     s_consumer_subscribed.store(false);
     s_tx_subscribed.store(false);
     s_mtu.store(23);
+    ResetConnParams();
+    ReadConnParams(conn);
     s_reassembler.Reset();
     SetLinkState(RemoteLinkState::Connected);
     // 外设主动请求加密：已绑定的 Mac 会立即用存好的密钥加密，减少回连后按键被丢的窗口
@@ -597,6 +967,7 @@ static void OnConnected(uint16_t conn) {
 
 static void OnDisconnected(int reason) {
     s_conn.store(BLE_HS_CONN_HANDLE_NONE);
+    ResetConnParams();
     s_encrypted.store(false);
     s_kb_subscribed.store(false);
     s_mouse_subscribed.store(false);
@@ -629,13 +1000,9 @@ static void OnEncrypted(uint16_t conn) {
     }
     s_peer_addr = desc.peer_id_addr;
     s_encrypted.store(true);
-    // Apple 配件设计指南：间隔 15~30 ms、从机延迟 4、监督超时 4 秒
-    struct ble_gap_upd_params params = {};
-    params.itvl_min = 12;
-    params.itvl_max = 24;
-    params.latency = 4;
-    params.supervision_timeout = 400;
-    ble_gap_update_params(conn, &params);
+    // 刚连上多半马上要用：先请求短间隔，触控板停用 8 秒后工作任务再放宽（见「连接参数」）
+    s_pad_activity_us.store(esp_timer_get_time());
+    Notify(kEvtConnParams);
     SetLinkState(s_kb_subscribed.load() ? RemoteLinkState::Ready : RemoteLinkState::Connected);
     Notify(kEvtSecured);
     ESP_LOGI(kTag, "operation=encrypted bonded=%d", desc.sec_state.bonded);
@@ -728,14 +1095,9 @@ static int GapEvent(struct ble_gap_event* event, void*) {
             s_mtu.store(event->mtu.value);
             ESP_LOGI(kTag, "operation=mtu value=%u", event->mtu.value);
             break;
-        case BLE_GAP_EVENT_CONN_UPDATE: {
-            struct ble_gap_conn_desc desc;
-            if (ble_gap_conn_find(event->conn_update.conn_handle, &desc) == 0) {
-                ESP_LOGI(kTag, "operation=conn_update itvl=%u latency=%u timeout=%u", desc.conn_itvl,
-                         desc.conn_latency, desc.supervision_timeout);
-            }
+        case BLE_GAP_EVENT_CONN_UPDATE:
+            OnConnUpdate(event->conn_update.conn_handle, event->conn_update.status);
             break;
-        }
         default:
             break;
     }
@@ -860,6 +1222,7 @@ static void StopStack() {
     s_mouse_subscribed.store(false);
     s_consumer_subscribed.store(false);
     s_tx_subscribed.store(false);
+    ResetConnParams();
     s_reassembler.Reset();
     s_running.store(false);
     {
@@ -929,9 +1292,12 @@ static void HandleMessage(remote::Message& message) {
             auto bitmap = std::make_shared<remote::Bitmap>();
             if (!remote::DecodeBitmap(message.payload.data(), length, next ? kRemoteNextW : kRemoteThumbW,
                                       next ? kRemoteNextH : kRemoteThumbH, *bitmap)) {
-                ESP_LOGW(kTag, "operation=image result=bad_bitmap bytes=%u", static_cast<unsigned>(length));
+                ESP_LOGW(kTag, "operation=image type=%s result=bad_bitmap bytes=%u", next ? "next" : "curr",
+                         static_cast<unsigned>(length));
                 return;
             }
+            ESP_LOGI(kTag, "operation=image type=%s w=%u h=%u bytes=%u", next ? "next" : "curr", bitmap->width,
+                     bitmap->height, static_cast<unsigned>(length));
             std::lock_guard<std::mutex> lock(s_mutex);
             auto& slot = next ? s_presenter.next : s_presenter.current;
             if (slot && slot->width == bitmap->width && slot->height == bitmap->height && slot->l8 == bitmap->l8) {
@@ -1014,6 +1380,7 @@ static void WorkerTask(void*) {
             }
             was_pairing = pairing;
             const int64_t now = esp_timer_get_time();
+            UpdateConnParams(now);  // 每次醒来（至少每秒）看一次：触控板活动要快，停用后放宽
             if (ble_hs_synced() && (battery_at == 0 || now - battery_at > 60LL * 1000 * 1000)) {
                 battery_at = now;
                 UpdateBattery();
@@ -1096,6 +1463,47 @@ RemoteStatus RemoteServiceGetStatus() {
     return s_status;
 }
 
+RemoteDebugInfo RemoteServiceGetDebugInfo() {
+    RemoteDebugInfo info;
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        info.state = s_status.state;
+        info.companion = s_status.companion;
+        info.bonded = s_status.bonded;
+    }
+    info.connected = s_conn.load() != BLE_HS_CONN_HANDLE_NONE;
+    info.encrypted = s_encrypted.load();
+    info.kb_subscribed = s_kb_subscribed.load();
+    info.mouse_subscribed = s_mouse_subscribed.load();
+    info.mtu = s_mtu.load();
+    info.conn_itvl_x100_ms = info.connected ? s_conn_itvl.load() * 125 : 0;
+    info.conn_latency = s_conn_latency.load();
+    info.conn_timeout_ms = s_conn_timeout.load() * 10;
+    const int mode = s_conn_applied.load();
+    info.conn_mode = mode == kConnFast ? "fast" : mode == kConnIdle ? "idle" : "none";
+    info.fast_profile = s_fast_try.load();
+    const int64_t now = esp_timer_get_time();
+    {
+        std::lock_guard<std::mutex> lock(s_stats_mutex);
+        info.reports_1s = s_tx_rate.Count(now);
+        info.reports_total = s_tx_total;
+        info.reports_failed = s_tx_failed;
+    }
+    {
+        std::lock_guard<std::mutex> lock(s_pad_mutex);
+        info.pad_samples_1s = s_pad_sample_rate.Count(now);
+        info.pad_moves_1s = s_pad_move_rate.Count(now);
+        info.pad_enabled = s_pad_enabled;
+        info.pad_tracking = s_pad_tracking;
+        info.pad_dragging = s_pad.Dragging();
+    }
+    uint8_t pnp[remote::kPnpIdLen];
+    remote::BuildPnpId(remote::kPnpIdentity, pnp);
+    info.pnp_vid = static_cast<uint16_t>(pnp[1] | (pnp[2] << 8));
+    info.pnp_pid = static_cast<uint16_t>(pnp[3] | (pnp[4] << 8));
+    return info;
+}
+
 remote::Preset RemoteServiceGetPreset() {
     EnsurePrefsLoaded();
     std::lock_guard<std::mutex> lock(s_mutex);
@@ -1136,6 +1544,93 @@ void RemoteServiceSetCountdownPref(int seconds) {
     settings.SetInt("countdown", seconds);
     settings.Commit();
     RemoteServiceSendCompanionCmd(remote::BuildCountdownCmd(seconds));
+}
+
+RemotePresenterOrient RemoteServiceGetPresenterOrient() {
+    EnsurePrefsLoaded();
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return s_orient_pref;
+}
+
+void RemoteServiceSetPresenterOrient(RemotePresenterOrient orient) {
+    EnsurePrefsLoaded();
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (s_orient_pref == orient) {
+            return;
+        }
+        s_orient_pref = orient;
+    }
+    Settings settings(kNvsNs, true);
+    settings.SetInt("orient", static_cast<int32_t>(orient));
+    settings.Commit();
+}
+
+remote::TouchpadSpeed RemoteServiceGetPadSpeed() {
+    EnsurePrefsLoaded();
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return s_pad_speed;
+}
+
+void RemoteServiceSetPadSpeed(remote::TouchpadSpeed speed) {
+    EnsurePrefsLoaded();
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (s_pad_speed == speed) {
+            return;
+        }
+        s_pad_speed = speed;
+    }
+    {
+        std::lock_guard<std::mutex> lock(s_pad_mutex);
+        if (!s_pad.Pressed()) {
+            s_pad.SetParams(remote::TouchpadParamsForSpeed(speed));
+        }
+    }
+    Settings settings(kNvsNs, true);
+    settings.SetInt("pad_speed", static_cast<int32_t>(speed));
+    settings.Commit();
+}
+
+bool RemoteServiceInjectPresenter(uint8_t type, const std::string& payload) {
+    if (type != remote::kTypeState && type != remote::kTypeCurrImg && type != remote::kTypeNextImg &&
+        type != remote::kTypeHello) {
+        return false;
+    }
+    if (type == remote::kTypeHello) {
+        // 只模拟「伴侣程序已连上」，不回 HELLO_ACK
+        int version = 0;
+        std::string name;
+        if (!remote::ParseHello(payload.data(), payload.size(), version, name)) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(s_mutex);
+        s_status.companion = true;
+        if (!name.empty()) {
+            s_status.host_name = name;
+        }
+        ++s_status.sequence;
+        return true;
+    }
+    remote::Message message;
+    message.type = type;
+    message.payload.assign(payload.begin(), payload.end());
+    try {
+        HandleMessage(message);
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    return true;
+}
+
+void RemoteServiceRequestPresenterView() {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    ++s_view_request;
+}
+
+uint32_t RemoteServicePresenterViewRequest() {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return s_view_request;
 }
 
 RemotePresenterSnapshot RemoteServiceGetPresenter() {

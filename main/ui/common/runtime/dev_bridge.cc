@@ -46,6 +46,7 @@
 #include "ui/common/runtime/dev_bridge_minutes.h"
 #include "ui/common/runtime/dev_bridge_sms.h"
 #include "ui/common/runtime/dev_bridge_esim.h"
+#include "ui/common/runtime/dev_bridge_remote.h"
 #include "ui/common/runtime/dev_bridge_vowifi.h"
 
 static const char* TAG = "DevBridge";
@@ -1289,6 +1290,8 @@ static bool HandleLine(const char* line) {
         // 蜂窝 AT 透传与短信调试命令，见 dev_bridge_sms.cc
     } else if (DevBridgeEsimHandle(name, root, Reply)) {
         // eSIM 配置调试命令，见 dev_bridge_esim.cc
+    } else if (DevBridgeRemoteHandle(name, root, Reply)) {
+        // Mac 遥控器：remote_status / presenter_inject，见 dev_bridge_remote.cc
     } else if (DevBridgeVowifiHandle(name, root, Reply)) {
         // VoWiFi 远程 SIM：vowifi_status / vowifi_reconnect / vowifi_media_probe(_status)，见 dev_bridge_vowifi.cc
     } else {

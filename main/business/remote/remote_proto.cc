@@ -175,10 +175,30 @@ size_t SplitMouseDelta(int dx, int dy, std::vector<std::pair<int, int>>& out) {
     return out.size();
 }
 
-int AccelerateDelta(int raw) {
-    const int magnitude = std::min(std::abs(raw), 15);
-    // 倍率 1.0（静止附近）到 3.5（快速划动），整数运算避免浮点
-    return raw * (6 + magnitude) / 6;
+// ---- 设备身份 ------------------------------------------------------------------
+
+void BuildPnpId(PnpIdentity identity, uint8_t out[kPnpIdLen]) {
+    uint16_t vid = 0x05AC;  // Apple
+    uint16_t pid = 0x0220;  // Apple Keyboard（铝制有线，ANSI，A1243）
+    if (identity == PnpIdentity::Metalio) {
+        vid = 0x303A;  // Espressif
+        pid = 0x8270;
+    }
+    const uint16_t version = 0x0100;
+    out[0] = 0x02;  // VID 来源：USB-IF
+    out[1] = static_cast<uint8_t>(vid & 0xFF);
+    out[2] = static_cast<uint8_t>(vid >> 8);
+    out[3] = static_cast<uint8_t>(pid & 0xFF);
+    out[4] = static_cast<uint8_t>(pid >> 8);
+    out[5] = static_cast<uint8_t>(version & 0xFF);
+    out[6] = static_cast<uint8_t>(version >> 8);
+}
+
+void BuildHidInfo(uint8_t out[kHidInfoLen]) {
+    out[0] = 0x11;  // bcdHID 1.11（小端）
+    out[1] = 0x01;
+    out[2] = kHidCountryCodeUs;
+    out[3] = 0x03;  // 可远程唤醒 | 可正常连接
 }
 
 // ---- 副屏协议 ------------------------------------------------------------------
@@ -207,8 +227,14 @@ Reassembler::Slot* Reassembler::SlotFor(uint8_t type) {
     }
 }
 
+void Reassembler::RecordDrop(uint8_t type, const char* reason, uint16_t index, uint16_t count) {
+    ++drops_;
+    last_drop_ = {type, reason, index, count};
+}
+
 Reassembler::Result Reassembler::Feed(const uint8_t* frame, size_t length, Message& out) {
     if (frame == nullptr || length < kFrameHeaderLen) {
+        RecordDrop(frame != nullptr && length > 0 ? frame[0] : 0, "short", 0, 0);
         return Result::Dropped;
     }
     const uint8_t type = frame[0];
@@ -217,6 +243,7 @@ Reassembler::Result Reassembler::Feed(const uint8_t* frame, size_t length, Messa
     const uint16_t count = ReadU16(frame + 4);
     Slot* slot = SlotFor(type);
     if (slot == nullptr) {
+        RecordDrop(type, "unknown_type", index, count);
         return Result::Dropped;
     }
     if (count == 0 || index >= count) {
@@ -224,19 +251,28 @@ Reassembler::Result Reassembler::Feed(const uint8_t* frame, size_t length, Messa
             slot->active = false;
             slot->data.clear();
         }
+        RecordDrop(type, "bad_index", index, count);
         return Result::Dropped;
     }
     if (index == 0) {
-        // 新消息的第一片：同类旧的未完成消息直接丢弃
+        // 新消息的第一片：同类旧的未完成消息直接丢弃（多半是旧消息的后几片丢了）
+        if (slot->active) {
+            RecordDrop(type, "superseded", slot->next, slot->count);
+        }
         slot->active = true;
         slot->msg_id = msg_id;
         slot->count = count;
         slot->next = 0;
         slot->data.clear();
     } else if (!slot->active || slot->msg_id != msg_id || slot->count != count || slot->next != index) {
-        // 中途换了 msg_id（漏了新消息的开头）、分片数不一致或乱序：整条作废，等下一条
+        // 中途换了 msg_id（漏了新消息的开头）、分片数不一致、缺片或乱序：整条作废，等下一条
+        const bool was_active = slot->active;
         slot->active = false;
         slot->data.clear();
+        // 同一条消息已经作废后，后续分片不再重复计数
+        if (was_active) {
+            RecordDrop(type, "out_of_order", index, count);
+        }
         return Result::Dropped;
     }
     const size_t chunk = length - kFrameHeaderLen;
@@ -244,6 +280,7 @@ Reassembler::Result Reassembler::Feed(const uint8_t* frame, size_t length, Messa
         slot->active = false;
         slot->data.clear();
         slot->data.shrink_to_fit();
+        RecordDrop(type, "too_long", index, count);
         return Result::Dropped;
     }
     slot->data.insert(slot->data.end(), frame + kFrameHeaderLen, frame + length);

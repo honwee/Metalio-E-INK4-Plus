@@ -1,3 +1,4 @@
+#include <atomic>
 #include <new>
 #include <esp_log.h>
 #include <esp_timer.h>
@@ -93,4 +94,27 @@ void UiInputPoll() {
             BindingDispatch(BindingKey::Power, InputClick);
         }
     }
+}
+
+// ---- 触摸原始采样旁路 ----------------------------------------------------------------
+
+static std::atomic<UiTouchRawHook> s_touch_raw_hook{nullptr};
+static std::atomic<bool> s_touch_raw_supported{false};
+
+void UiInputSetTouchRawHook(UiTouchRawHook hook) {
+    s_touch_raw_hook.store(hook, std::memory_order_release);
+}
+
+void UiInputDispatchTouchRaw(bool pressed, int x, int y, int64_t time_us) {
+    if (const UiTouchRawHook hook = s_touch_raw_hook.load(std::memory_order_acquire)) {
+        hook(pressed, x, y, time_us);
+    }
+}
+
+void UiInputMarkTouchRawSupported() {
+    s_touch_raw_supported.store(true, std::memory_order_release);
+}
+
+bool UiInputTouchRawSupported() {
+    return s_touch_raw_supported.load(std::memory_order_acquire);
 }

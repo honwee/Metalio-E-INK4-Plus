@@ -535,7 +535,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(REMOTE_BLACK, "黑屏", "Black") \
     X(REMOTE_START, "开始放映", "Start show") \
     X(REMOTE_STOP, "退出放映", "End show") \
-    X(REMOTE_TOUCHPAD_HINT, "触控板\n拖动移动指针 · 轻点单击", "Touchpad\nDrag to move · Tap to click") \
+    X(REMOTE_TOUCHPAD_HINT, "触控板\n拖动移动指针 · 轻点单击 · 长按后拖动", "Touchpad\nDrag to move · Tap to click · Hold, then drag") \
     X(REMOTE_NOT_CONNECTED, "Mac 未连接，按键未发送", "Mac not connected. Key not sent.") \
     X(REMOTE_TIMER, "计时", "Timer") \
     X(REMOTE_COUNTDOWN_OFF, "倒计时 关", "Countdown off") \
@@ -551,13 +551,30 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(REMOTE_NO_NOTES, "（本页没有备注）", "(No notes on this slide)") \
     X(REMOTE_NO_SCRIPT, "（本页没有口播稿）", "(No script for this slide)") \
     X(REMOTE_NO_IMAGE, "无预览", "No preview") \
-    X(REMOTE_COMPANION_OFF, "Mac 伴侣程序未连接。在 Mac 上打开 Metalio Presenter 后，这里会显示下一页预览、备注与口播稿；计时与翻页现在就能用。", "Mac companion not connected. Open Metalio Presenter on your Mac to see the next slide, notes and script here. Timer and page turning work now.") \
+    X(REMOTE_COMPANION_OFF, "副屏未连接。在 Chrome 打开 HTML 幻灯片，点右下角『连接 Metalio 副屏』；Keynote/PowerPoint 需运行 Metalio Presenter。计时与翻页现在就能用。", "Presenter not connected. Open your HTML slides in Chrome and click “Connect Metalio Presenter” at the bottom right; for Keynote/PowerPoint, run Metalio Presenter on your Mac. Timer and page turning work now.") \
     X(REMOTE_PAGE_FMT, "%d / %d", "%d / %d") \
     X(REMOTE_PAGE_ONLY_FMT, "第 %d 页", "Slide %d") \
     X(REMOTE_PAGE_UNKNOWN, "– / –", "– / –") \
     X(REMOTE_PAIRING_STARTED, "已打开配对 3 分钟：在 Mac 的蓝牙设置里连接", "Pairing open for 3 minutes. Connect from your Mac's Bluetooth settings.") \
     X(REMOTE_FORGOT, "已清除配对；Mac 上也请「忘记此设备」", "Forgot all. Also remove this device on your Mac.") \
     X(REMOTE_FORGET_CONFIRM, "清除全部已配对的 Mac？", "Forget all paired Macs?") \
+    X(REMOTE_SETTINGS, "设置", "Settings") \
+    X(REMOTE_SETTINGS_TITLE, "遥控器设置", "Remote settings") \
+    X(REMOTE_SECTION_PRESET, "按键预设", "Key preset") \
+    X(REMOTE_SECTION_ORIENT, "副屏方向", "Presenter orientation") \
+    X(REMOTE_ORIENT_AUTO, "自动", "Auto") \
+    X(REMOTE_ORIENT_PORTRAIT, "竖屏", "Portrait") \
+    X(REMOTE_ORIENT_LANDSCAPE, "横屏", "Landscape") \
+    X(REMOTE_ORIENT_HINT, "自动：按设备朝向在横屏 / 竖屏间切换", "Auto follows how you hold the device") \
+    X(REMOTE_SECTION_PAD_SPEED, "触控板速度", "Touchpad speed") \
+    X(REMOTE_SPEED_SLOW, "慢", "Slow") \
+    X(REMOTE_SPEED_MEDIUM, "中", "Medium") \
+    X(REMOTE_SPEED_FAST, "快", "Fast") \
+    X(REMOTE_SECTION_PAIRING, "配对", "Pairing") \
+    X(REMOTE_PAIRING_HINT, "清除后，Mac 的蓝牙设置里也要「忘记此设备」再重新配对", "After forgetting, also remove this device in your Mac's Bluetooth settings") \
+    X(REMOTE_PRESET_FMT, "预设 %s", "Preset %s") \
+    X(REMOTE_LINK_ON, "已连接", "Connected") \
+    X(REMOTE_LINK_OFF, "未连接", "Offline") \
     X(HOTSPOT_TITLE, "个人热点", "Personal Hotspot") \
     X(HOTSPOT_ENTRY_NEED_4G, "需 4G 模式", "Needs 4G") \
     X(HOTSPOT_NAME, "网络名称", "Network name") \

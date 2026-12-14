@@ -1,5 +1,5 @@
 #!/bin/sh
-# 在主机上编译并运行「Mac 遥控器」纯逻辑单测（按键预设、HID 报告、副屏分片协议、计时、JSON）。
+# 在主机上编译并运行「Mac 遥控器」纯逻辑单测（按键预设、HID 报告、设备身份、触控板、副屏分片协议、计时、JSON）。
 set -e
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 OUT=${TMPDIR:-/tmp}/metalio_remote_test
@@ -16,6 +16,6 @@ if [ ! -f "$CJSON/cJSON.c" ]; then
 fi
 ${CC:-cc} -w -O1 -g -fsanitize=address,undefined -c "$CJSON/cJSON.c" -o "$OUT.cjson.o"
 ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -I"$ROOT/main" -I"$CJSON" $EXTRA \
-    "$ROOT/tools/tests/remote/test_remote.cc" "$SRC/remote_proto.cc" "$SRC/remote_presenter_json.cc" \
+    "$ROOT/tools/tests/remote/test_remote.cc" "$SRC/remote_proto.cc" "$SRC/remote_touchpad.cc" "$SRC/remote_presenter_json.cc" \
     "$OUT.cjson.o" -o "$OUT"
 "$OUT"

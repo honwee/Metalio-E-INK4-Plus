@@ -102,11 +102,35 @@ void BuildConsumerReport(uint16_t usage, uint8_t out[kConsumerReportLen]);
  */
 size_t SplitMouseDelta(int dx, int dy, std::vector<std::pair<int, int>>& out);
 
-/**
- * @brief 触控板位移的加速曲线：慢速时 1:1 便于精确对准，快速时放大便于跨屏。
- * @param raw 两次采样间的触摸位移（像素）
- */
-int AccelerateDelta(int raw);
+// ---- 设备身份（设备信息服务 PnP ID 0x2A50、HID Information 0x2A4A） ------------------------
+//
+// macOS 对「不认识」的键盘（按 PnP ID 里的 VID/PID 判断，结果存在 /Library/Preferences/
+// com.apple.keyboardtype.plist，键为 "PID-VID-0"）会弹「键盘设置助理」让用户按键鉴定 ANSI/ISO/JIS。
+// Apple 没有公开判定机制；据社区反馈改报告描述符或 HID 国家码都不能让它跳过，系统已知列表里只有 Apple 自己的 VID/PID。
+// 因此默认用 Apple 有线铝键盘 ANSI（A1243，USB 05AC:0220）的身份：
+//   - 本机从不发 F1~F12，也没有 Apple 厂商页的 fn 键，所以 macOS 对 Apple 键盘的 F 键→媒体键映射不会触发；
+//   - 0220 是有线 USB 型号，Linux hid-apple 只在 USB 总线上匹配它，经蓝牙连接时仍走通用 HID 驱动；
+//   - Windows 不按 VID/PID 区分键盘布局。
+// 改成 kPnpIdentityMetalio 会回到乐鑫 VID（macOS 会再弹助理，按一次键即可，之后记住）。
+// 改身份后，已配对的主机要「忘记此设备」再重新配对，HID 属性才会重新读取。
+
+enum class PnpIdentity : uint8_t {
+    AppleAnsiKeyboard = 0,  // USB-IF 05AC:0220 v1.00
+    Metalio = 1,            // USB-IF 303A:8270 v1.00（乐鑫 VID）
+};
+constexpr PnpIdentity kPnpIdentity = PnpIdentity::AppleAnsiKeyboard;
+constexpr size_t kPnpIdLen = 7;
+
+/** @brief PnP ID 特征值：u8 VID 来源（2 = USB-IF）、u16 VID、u16 PID、u16 版本（均小端）。 */
+void BuildPnpId(PnpIdentity identity, uint8_t out[kPnpIdLen]);
+
+// HID 国家码 33 = 美国（HID 1.11 §6.2.1）：表明是 ANSI 键位。单靠它不能跳过 macOS 键盘设置助理，
+// 但与 Apple ANSI 身份一致，避免系统按国家码把键盘当成 ISO / JIS。
+constexpr uint8_t kHidCountryCodeUs = 33;
+constexpr size_t kHidInfoLen = 4;
+
+/** @brief HID Information 特征值：bcdHID 1.11、国家码、标志（可远程唤醒 | 可正常连接）。 */
+void BuildHidInfo(uint8_t out[kHidInfoLen]);
 
 // ---- 副屏协议（Metalio Presenter） ------------------------------------------------
 
@@ -146,7 +170,21 @@ class Reassembler {
     /** @brief 丢弃所有进行中的消息（断开连接时调用）。 */
     void Reset();
 
+    /** 最近一次整条消息被丢弃的原因（诊断日志用）。 */
+    struct DropInfo {
+        uint8_t type = 0;
+        const char* reason = "";  // short / unknown_type / bad_index / out_of_order / superseded / too_long
+        uint16_t index = 0;       // 出问题的分片序号（superseded 时为旧消息已收到的片数）
+        uint16_t count = 0;       // 该消息的分片总数
+    };
+    /** @brief 累计丢弃次数（含被同类新消息顶掉的未完成消息）；变化时用 LastDrop() 取详情。 */
+    uint32_t Drops() const { return drops_; }
+    const DropInfo& LastDrop() const { return last_drop_; }
+
    private:
+    void RecordDrop(uint8_t type, const char* reason, uint16_t index, uint16_t count);
+    uint32_t drops_ = 0;
+    DropInfo last_drop_;
     struct Slot {
         bool active = false;
         uint8_t msg_id = 0;

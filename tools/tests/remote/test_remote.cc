@@ -1,4 +1,5 @@
-// 「Mac 遥控器」纯逻辑主机单测：按键预设、HID 报告组包、副屏分片协议、位图解码、演讲计时、JSON。
+// 「Mac 遥控器」纯逻辑主机单测：按键预设、HID 报告组包、设备身份、触控板（位移累计、加速曲线、轻点 / 拖拽判定）、
+// 副屏分片协议、位图解码、演讲计时、JSON。
 // 运行：tools/tests/remote/run.sh
 
 #include <cstdio>
@@ -7,6 +8,9 @@
 #include <vector>
 #include "business/remote/remote_presenter_json.h"
 #include "business/remote/remote_proto.h"
+#include "business/remote/remote_touchpad.h"
+#include <cmath>
+#include <cstdlib>
 
 using namespace remote;
 
@@ -161,11 +165,269 @@ static void TestReports() {
     CHECK_EQ(sy, -10);
     CHECK_EQ(SplitMouseDelta(100000, 0, parts), static_cast<size_t>(16));
 
-    CHECK_EQ(AccelerateDelta(0), 0);
-    CHECK_EQ(AccelerateDelta(1), 1);
-    CHECK_EQ(AccelerateDelta(-1), -1);
-    CHECK(AccelerateDelta(12) > 12 * 2);
-    CHECK_EQ(AccelerateDelta(-30), -30 * 21 / 6);
+}
+
+static void TestIdentity() {
+    uint8_t pnp[kPnpIdLen];
+    BuildPnpId(PnpIdentity::AppleAnsiKeyboard, pnp);
+    const uint8_t apple[] = {0x02, 0xAC, 0x05, 0x20, 0x02, 0x00, 0x01};
+    CHECK(std::memcmp(pnp, apple, sizeof(apple)) == 0);
+    BuildPnpId(PnpIdentity::Metalio, pnp);
+    const uint8_t metalio[] = {0x02, 0x3A, 0x30, 0x70, 0x82, 0x00, 0x01};
+    CHECK(std::memcmp(pnp, metalio, sizeof(metalio)) == 0);
+    uint8_t info[kHidInfoLen];
+    BuildHidInfo(info);
+    const uint8_t expected_info[] = {0x11, 0x01, 33, 0x03};
+    CHECK(std::memcmp(info, expected_info, sizeof(expected_info)) == 0);
+}
+
+// ---- 触控板 ----
+
+static constexpr int64_t kMs = 1000;
+
+// 以 10 ms 一帧沿 (vx, vy) 像素/帧匀速移动 frames 帧，返回累计发出的位移
+static std::pair<int, int> Glide(Touchpad& pad, float& x, float& y, int64_t& t, float vx, float vy, int frames) {
+    int sx = 0;
+    int sy = 0;
+    for (int i = 0; i < frames; ++i) {
+        x += vx;
+        y += vy;
+        t += 10 * kMs;
+        const TouchpadStep s = pad.Move(x, y, t);
+        sx += s.dx;
+        sy += s.dy;
+    }
+    return {sx, sy};
+}
+
+static void TestTouchpadGain() {
+    const TouchpadParams p;
+    CHECK(TouchpadGain(0.0f, p) == p.gain_slow);
+    CHECK(TouchpadGain(p.speed_slow, p) == p.gain_slow);
+    // 单调不减、没有台阶、不超过上限
+    float prev = 0;
+    for (int i = 0; i <= 400; ++i) {
+        const float g = TouchpadGain(i * 0.01f, p);
+        CHECK(g >= prev - 1e-6f);
+        CHECK(g >= p.gain_slow - 1e-6f && g <= p.gain_fast + 1e-6f);
+        if (i > 0) {
+            CHECK(g - prev < 0.05f);
+        }
+        prev = g;
+    }
+    CHECK(TouchpadGain(10.0f, p) > p.gain_fast - 0.01f);
+    // 速度档：慢 < 中 < 快
+    const float v = 1.0f;
+    CHECK(TouchpadGain(v, TouchpadParamsForSpeed(TouchpadSpeed::Slow)) <
+          TouchpadGain(v, TouchpadParamsForSpeed(TouchpadSpeed::Medium)));
+    CHECK(TouchpadGain(v, TouchpadParamsForSpeed(TouchpadSpeed::Medium)) <
+          TouchpadGain(v, TouchpadParamsForSpeed(TouchpadSpeed::Fast)));
+    CHECK(TouchpadParamsForSpeed(static_cast<TouchpadSpeed>(9)).gain_fast == TouchpadParams().gain_fast);
+}
+
+static void TestTouchpadMotion() {
+    TouchpadParams p;
+    p.drag_hold_ms = 0;  // 这一组不测长按
+    // 首帧不产生位移
+    {
+        Touchpad pad(p);
+        const TouchpadStep s = pad.Down(100, 100, 0);
+        CHECK(s.dx == 0 && s.dy == 0 && !s.tap && !s.drag_start);
+    }
+    // 慢速：每帧 0.4 px（整数截断会全部丢失），100 帧走 40 px；小数余量累计后应输出 40 - 迟滞半径
+    {
+        Touchpad pad(p);
+        float x = 100, y = 100;
+        int64_t t = 0;
+        pad.Down(x, y, t);
+        const auto [sx, sy] = Glide(pad, x, y, t, 0.4f, 0.0f, 100);
+        CHECK(sy == 0);
+        CHECK(sx >= 37 && sx <= 39);
+    }
+    // 慢速负方向对称
+    {
+        Touchpad pad(p);
+        float x = 300, y = 300;
+        int64_t t = 0;
+        pad.Down(x, y, t);
+        const auto [sx, sy] = Glide(pad, x, y, t, 0.0f, -0.4f, 100);
+        CHECK(sx == 0);
+        CHECK(sy <= -37 && sy >= -39);
+    }
+    // 抖动：在按下点附近 ±1 px 来回跳，不动
+    {
+        Touchpad pad(p);
+        int64_t t = 0;
+        pad.Down(200, 200, t);
+        int total = 0;
+        const float jitter[][2] = {{1, 0}, {-1, 1}, {0, -1}, {1, 1}, {-1, -1}, {0.5f, -1}, {-1, 0.5f}};
+        for (int i = 0; i < 70; ++i) {
+            t += 10 * kMs;
+            const TouchpadStep s = pad.Move(200 + jitter[i % 7][0], 200 + jitter[i % 7][1], t);
+            total += std::abs(s.dx) + std::abs(s.dy);
+        }
+        CHECK_EQ(total, 0);
+    }
+    // 快速：每帧 15 px 明显放大，但不超过最大倍率
+    {
+        Touchpad pad(p);
+        float x = 0, y = 0;
+        int64_t t = 0;
+        pad.Down(x, y, t);
+        const auto [sx, sy] = Glide(pad, x, y, t, 15.0f, 0.0f, 20);
+        CHECK(sx > 300 * 1.8);
+        CHECK(sx <= static_cast<int>(300 * p.gain_fast) + 1);
+        CHECK(sy == 0);
+    }
+    // 斜向移动保持方向（倍率按合速度算，不分轴）
+    {
+        Touchpad pad(p);
+        float x = 0, y = 0;
+        int64_t t = 0;
+        pad.Down(x, y, t);
+        const auto [sx, sy] = Glide(pad, x, y, t, 6.0f, 3.0f, 30);
+        CHECK(sx > 0 && sy > 0);
+        const double ratio = static_cast<double>(sx) / sy;
+        CHECK(ratio > 1.9 && ratio < 2.1);
+    }
+    // 与采样率无关：同样的手指速度，100 Hz 与 50 Hz 输出总量相近
+    {
+        Touchpad a(p);
+        Touchpad b(p);
+        a.Down(0, 0, 0);
+        b.Down(0, 0, 0);
+        int sa = 0;
+        int sb = 0;
+        for (int i = 1; i <= 60; ++i) {
+            sa += a.Move(i * 4.0f, 0, i * 10 * kMs).dx;
+            if (i % 2 == 0) {
+                sb += b.Move(i * 4.0f, 0, i * 10 * kMs).dx;
+            }
+        }
+        CHECK(std::abs(sa - sb) <= sa / 10);
+    }
+    // 异常跳点不发位移
+    {
+        Touchpad pad(p);
+        pad.Down(0, 0, 0);
+        const TouchpadStep s = pad.Move(500, 0, 10 * kMs);
+        CHECK(s.dx == 0 && s.dy == 0);
+    }
+    // 抬起后丢弃余量，抬起后的采样不产生位移
+    {
+        Touchpad pad(p);
+        float x = 0, y = 0;
+        int64_t t = 0;
+        pad.Down(x, y, t);
+        Glide(pad, x, y, t, 2.3f, 0.0f, 5);
+        pad.Up(t + 10 * kMs);
+        const TouchpadStep s = pad.Move(x + 50, y, t + 20 * kMs);
+        CHECK(s.dx == 0 && s.dy == 0);
+        CHECK(!pad.Pressed());
+    }
+}
+
+static void TestTouchpadGestures() {
+    const TouchpadParams p;
+    // 轻点：120 ms、抖动 2 px → 单击
+    {
+        Touchpad pad(p);
+        pad.Down(50, 50, 0);
+        pad.Move(51, 52, 60 * kMs);
+        const TouchpadStep s = pad.Up(120 * kMs);
+        CHECK(s.tap && !s.drag_end);
+    }
+    // 按太久（250 ms）→ 不是单击
+    {
+        Touchpad pad(p);
+        pad.Down(50, 50, 0);
+        pad.Move(50, 50, 100 * kMs);
+        CHECK(!pad.Up(250 * kMs).tap);
+    }
+    // 移动超过 8 px → 不是单击
+    {
+        Touchpad pad(p);
+        pad.Down(50, 50, 0);
+        pad.Move(60, 50, 50 * kMs);
+        CHECK(!pad.Up(100 * kMs).tap);
+    }
+    // 快速划过又回到原处：按离按下点的最大距离算，不是单击
+    {
+        Touchpad pad(p);
+        pad.Down(50, 50, 0);
+        pad.Move(70, 50, 40 * kMs);
+        pad.Move(50, 50, 80 * kMs);
+        CHECK(!pad.Up(120 * kMs).tap);
+    }
+    // 长按 400 ms 不动 → 开始拖拽；之后移动照常发位移；抬起 → 松开
+    {
+        Touchpad pad(p);
+        int64_t t = 0;
+        pad.Down(100, 100, t);
+        bool started = false;
+        for (int i = 0; i < 45; ++i) {
+            t += 10 * kMs;
+            const TouchpadStep s = pad.Move(100.0f + static_cast<float>(i % 2), 100, t);
+            if (s.drag_start) {
+                CHECK(!started);
+                CHECK(t >= 400 * kMs);
+                started = true;
+            }
+        }
+        CHECK(started);
+        CHECK(pad.Dragging());
+        float x = 101, y = 100;
+        const auto [sx, sy] = Glide(pad, x, y, t, 3.0f, 0.0f, 10);
+        CHECK(sx > 20);
+        CHECK(sy == 0);
+        const TouchpadStep up = pad.Up(t + 10 * kMs);
+        CHECK(up.drag_end && !up.tap);
+        CHECK(!pad.Dragging());
+    }
+    // 先移动再停住：不进入拖拽
+    {
+        Touchpad pad(p);
+        pad.Down(100, 100, 0);
+        pad.Move(130, 100, 100 * kMs);
+        bool started = false;
+        for (int i = 0; i < 50; ++i) {
+            started |= pad.Move(130, 100, (110 + i * 10) * kMs).drag_start;
+        }
+        CHECK(!started);
+    }
+    // 拖拽中被取消：返回 drag_end（松开左键），不算单击
+    {
+        Touchpad pad(p);
+        pad.Down(0, 0, 0);
+        pad.Move(0, 0, 450 * kMs);
+        CHECK(pad.Dragging());
+        const TouchpadStep s = pad.Cancel();
+        CHECK(s.drag_end && !s.tap);
+    }
+    // 关掉长按拖拽（drag_hold_ms = 0）时永不进入拖拽
+    {
+        TouchpadParams q;
+        q.drag_hold_ms = 0;
+        Touchpad pad(q);
+        pad.Down(0, 0, 0);
+        CHECK(!pad.Move(0, 0, 2000 * kMs).drag_start);
+    }
+}
+
+static void TestRateCounter() {
+    RateCounter rc;
+    const int64_t base = 5 * 1000 * kMs;
+    CHECK_EQ(rc.Count(base), 0u);
+    for (int i = 0; i < 100; ++i) {
+        rc.Add(base + i * 10 * kMs);  // 100 Hz，持续 1 秒
+    }
+    const uint32_t c = rc.Count(base + 995 * kMs);
+    CHECK(c >= 90 && c <= 100);
+    CHECK_EQ(rc.Count(base + 3000 * kMs), 0u);  // 很久之后清零
+    rc.Add(base + 4000 * kMs, 3);
+    CHECK_EQ(rc.Count(base + 4050 * kMs), 3u);
+    rc.Reset();
+    CHECK_EQ(rc.Count(base + 4060 * kMs), 0u);
 }
 
 static std::vector<std::vector<uint8_t>> Frames(uint8_t type, uint8_t id, const std::vector<uint8_t>& payload,
@@ -212,6 +474,8 @@ static void TestFrames() {
     CHECK(r.Feed(old_msg[0].data(), old_msg[0].size(), m) == Reassembler::Result::Partial);
     CHECK(r.Feed(old_msg[1].data(), old_msg[1].size(), m) == Reassembler::Result::Partial);
     CHECK(r.Feed(new_msg[0].data(), new_msg[0].size(), m) == Reassembler::Result::Partial);
+    CHECK(std::strcmp(r.LastDrop().reason, "superseded") == 0);  // 旧消息收了 2 片就被顶掉
+    CHECK(r.LastDrop().type == kTypeNextImg && r.LastDrop().index == 2);
     CHECK(r.Feed(old_msg[2].data(), old_msg[2].size(), m) == Reassembler::Result::Dropped);
     // 旧消息的插入把槽位作废了：新消息后续分片也被丢弃（不会拼出错数据）
     CHECK(r.Feed(new_msg[1].data(), new_msg[1].size(), m) == Reassembler::Result::Dropped);
@@ -240,9 +504,15 @@ static void TestFrames() {
     CHECK(r.Feed(seq[2].data(), seq[2].size(), m) == Reassembler::Result::Dropped);
     CHECK(r.Feed(seq[1].data(), seq[1].size(), m) == Reassembler::Result::Dropped);
 
+    CHECK(std::strcmp(r.LastDrop().reason, "out_of_order") == 0);
+    CHECK(r.LastDrop().index == 2 && r.LastDrop().count == 3);
+
     // 非法帧
+    const uint32_t drops_before = r.Drops();
     const uint8_t short_frame[] = {1, 2, 0};
     CHECK(r.Feed(short_frame, sizeof(short_frame), m) == Reassembler::Result::Dropped);
+    CHECK(std::strcmp(r.LastDrop().reason, "short") == 0);
+    CHECK_EQ(r.Drops(), drops_before + 1);
     const uint8_t bad_type[] = {0x81, 0, 0, 0, 1, 0};
     CHECK(r.Feed(bad_type, sizeof(bad_type), m) == Reassembler::Result::Dropped);
     const uint8_t zero_count[] = {1, 0, 0, 0, 0, 0};
@@ -285,6 +555,7 @@ static void TestFrames() {
         }
     }
     CHECK(last == Reassembler::Result::Dropped);
+    CHECK(std::strcmp(r.LastDrop().reason, "too_long") == 0);
 }
 
 static void TestBitmap() {
@@ -424,6 +695,11 @@ int main() {
     TestPresets();
     TestReportMap();
     TestReports();
+    TestIdentity();
+    TestTouchpadGain();
+    TestTouchpadMotion();
+    TestTouchpadGestures();
+    TestRateCounter();
     TestFrames();
     TestBitmap();
     TestTimer();
