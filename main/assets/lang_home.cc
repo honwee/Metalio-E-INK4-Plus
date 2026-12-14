@@ -575,6 +575,9 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(REMOTE_PRESET_FMT, "预设 %s", "Preset %s") \
     X(REMOTE_LINK_ON, "已连接", "Connected") \
     X(REMOTE_LINK_OFF, "未连接", "Offline") \
+    X(REMOTE_COUNTDOWN_LEFT_FMT, "剩 %s", "%s left") \
+    X(REMOTE_COUNTDOWN_SHORT, "倒计时", "Countdown") \
+    X(REMOTE_VOLUME_HINT, "音量键翻页", "Volume keys turn pages") \
     X(HOTSPOT_TITLE, "个人热点", "Personal Hotspot") \
     X(HOTSPOT_ENTRY_NEED_4G, "需 4G 模式", "Needs 4G") \
     X(HOTSPOT_NAME, "网络名称", "Network name") \

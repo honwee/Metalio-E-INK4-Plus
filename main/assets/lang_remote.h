@@ -64,3 +64,6 @@ extern const char* LangString_REMOTE_PAIRING_HINT;
 extern const char* LangString_REMOTE_PRESET_FMT;
 extern const char* LangString_REMOTE_LINK_ON;
 extern const char* LangString_REMOTE_LINK_OFF;
+extern const char* LangString_REMOTE_COUNTDOWN_LEFT_FMT;
+extern const char* LangString_REMOTE_COUNTDOWN_SHORT;
+extern const char* LangString_REMOTE_VOLUME_HINT;

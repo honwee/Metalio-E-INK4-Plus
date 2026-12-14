@@ -4,7 +4,9 @@
 //   - 设置视图（竖屏）：按键预设、副屏方向（自动 / 竖屏 / 横屏）、触控板速度、配对新设备 / 清除配对（二次确认）。
 //   - 副屏视图：下一页缩略图与口播稿同屏显示（没有口播稿时显示备注），横屏 / 竖屏各自排版：
 //       横屏：顶部一行页码、标题、计时、倒计时、连接状态；左侧下一页缩略图（大）+ 下方当前页小图与翻页；右侧口播稿。
-//       竖屏：顶部页码、计时行；上半部下一页缩略图；中间翻页与「下一页：标题」；下半部口播稿大字。
+//       竖屏（按设计稿 design/remote/presenter_portrait.png，方向 C 细线圆角卡片）：顶部信息条（返回 | 页码 |
+//       计时 + 倒计时胶囊 | 蓝牙连接状态）；当前页标题；「下一页」卡片（缩略图 + 下一页标题）；「口播稿」卡片
+//       （大字分段，占剩余高度）；底部上一页 / 下一页大按钮与「音量键翻页」。
 //     方向来自设置（自动 = 按重力，做法同 Muse 看板）；内容来自 Mac 伴侣程序 / 网页副屏（business/remote 收齐后发布
 //     快照，本页 200 ms 轮询一次序号，只更新变化的控件，墨水屏只刷变化区域）。
 //
@@ -33,6 +35,7 @@
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
 #include "ui/common/drawing/display_orient.h"
 #include "ui/common/drawing/font/font_awesome.h"
+#include "ui/common/drawing/font/muse_fonts.h"
 #include "ui/common/drawing/font/ui_fonts.h"
 #include "ui/common/drawing/rendering/epd_content_policy.h"
 #include "ui/common/drawing/ui_scale.h"
@@ -45,6 +48,7 @@
 #include "ui/common/runtime/screen_common_nav.h"
 #include "ui/common/widgets/screen_common.h"
 #include "ui/common/widgets/screen_text.h"
+#include "ui/common/widgets/ui_c_style.h"
 
 LV_FONT_DECLARE(font_awesome_30_1);
 
@@ -85,17 +89,19 @@ struct Ui {
     lv_obj_t* timer_box = nullptr;
     lv_obj_t* timer_label = nullptr;
     lv_obj_t* countdown_label = nullptr;
+    lv_obj_t* countdown_box = nullptr;  // 竖屏副屏的倒计时胶囊（非空即为竖屏副屏的计时显示方式）
     // 副屏
     lv_obj_t* page_label = nullptr;
-    lv_obj_t* title_label = nullptr;  // 横屏头部：当前页标题
+    lv_obj_t* title_label = nullptr;  // 当前页标题（横屏在头部，竖屏单独一行）
     lv_obj_t* link_label = nullptr;   // 头部：已连接 / 未连接
-    lv_obj_t* mid_next = nullptr;     // 竖屏翻页行中间「下一页：标题」
+    lv_obj_t* link_dot = nullptr;     // 竖屏头部连接圆点：实心 = 已连接
+    lv_obj_t* mid_next = nullptr;     // 竖屏「下一页」卡片底部「下一页：标题」
     lv_obj_t* next_img = nullptr;
     lv_obj_t* next_empty = nullptr;   // 没有缩略图时的占位：「下一页：标题」大字
     lv_obj_t* cur_img = nullptr;
     lv_obj_t* cur_empty = nullptr;
     lv_obj_t* text_view = nullptr;    // 口播稿 / 备注的分页视口
-    lv_obj_t* text_label = nullptr;
+    lv_obj_t* text_label = nullptr;   // 横屏：整段一个标签；竖屏为空，按段落各建一个标签
 };
 
 // 一块位图显示位：两份描述符轮换，换图时指针一定变化，避免 LVGL 按同一个 src 认为没变
@@ -132,6 +138,7 @@ static int s_shown_slide = -1;
 static std::string s_shown_text;
 static ImageSlot s_next_slot;
 static ImageSlot s_cur_slot;
+static bool s_big_digits_builtin = false;  // 竖屏页码 / 计时暂用内置字体，SD 粗体打开后换上
 
 // 计时：页面关掉再进来也接着走（演讲中误退出不丢）
 static remote::TalkTimer s_timer;
@@ -438,6 +445,35 @@ static std::string CountdownText(const RemotePresenterSnapshot& snap) {
     return text;
 }
 
+// 竖屏副屏倒计时胶囊：设了倒计时显示「剩 mm:ss」，超时「+mm:ss」；没设显示「倒计时」（点按设时长）
+static std::string PillText(int64_t now) {
+    if (s_timer.Countdown() <= 0) {
+        return LangString_REMOTE_COUNTDOWN_SHORT;
+    }
+    if (s_timer.Overtime(now)) {
+        return "+" + remote::FormatClock(-s_timer.RemainingS(now));
+    }
+    char text[48];
+    std::snprintf(text, sizeof(text), LangString_REMOTE_COUNTDOWN_LEFT_FMT,
+                  remote::FormatClock(s_timer.RemainingS(now)).c_str());
+    return text;
+}
+
+// 竖屏副屏：大号计时显示已用时间，倒计时放在胶囊里，超时时胶囊反显
+static void DrawPortraitTimer(int64_t now, bool overtime, bool force) {
+    const std::string text = s_timer.Running() ? remote::FormatClock(s_timer.ElapsedS(now)) : std::string("--:--");
+    if (text != s_timer_text) {
+        s_timer_text = text;
+        lv_label_set_text(s_ui.timer_label, text.c_str());
+    }
+    SetText(s_ui.countdown_label, PillText(now));
+    if (overtime != s_timer_inverted || force) {
+        s_timer_inverted = overtime;
+        lv_obj_set_style_bg_color(s_ui.countdown_box, overtime ? UiColorForeground() : UiColorBackground(), 0);
+        lv_obj_set_style_text_color(s_ui.countdown_label, overtime ? UiColorBackground() : UiColorForeground(), 0);
+    }
+}
+
 static void UpdateTimerLabel(bool force) {
     if (s_ui.timer_label == nullptr) {
         return;
@@ -451,6 +487,10 @@ static void UpdateTimerLabel(bool force) {
         return;
     }
     s_timer_drawn_us = now;
+    if (s_ui.countdown_box != nullptr) {
+        DrawPortraitTimer(now, overtime, force);
+        return;
+    }
     const std::string text = s_timer.Text(now);
     if (text != s_timer_text) {
         s_timer_text = text;
@@ -465,7 +505,8 @@ static void UpdateTimerLabel(bool force) {
 }
 
 static void UpdateCountdownLabel() {
-    if (s_ui.countdown_label != nullptr) {
+    // 竖屏胶囊显示的是剩余时间，随计时一起画（倒计时长度变化时 SyncTimerWithState 会强制重画），这里不动
+    if (s_ui.countdown_box == nullptr && s_ui.countdown_label != nullptr) {
         SetText(s_ui.countdown_label, CountdownText(RemoteServiceGetPresenter()));
     }
 }
@@ -1013,93 +1054,307 @@ static void BuildTextView(lv_obj_t* scr, lv_coord_t x, lv_coord_t y, lv_coord_t 
     s_shown_slide = -1;
 }
 
-// 头部：横屏一行「返回 页码 标题… 计时 倒计时 连接」；竖屏「返回 页码 … 计时 倒计时 连接」（标题放不下，省略）
+// 横屏头部一行：「返回 页码 标题… 计时 倒计时 连接」（竖屏见 BuildPortraitHeader）
 static void BuildHeader(lv_obj_t* scr) {
     const lv_coord_t W = LV_HOR_RES;
-    const bool landscape = DisplayUiIsLandscape();
     s_ui.head_h = kHeadH;
     lv_obj_t* head = Box(scr, W - 2 * kPad, s_ui.head_h);
     lv_obj_set_pos(head, kPad, s_ui.top);
     lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(head, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(head, landscape ? UiSx(10) : UiSx(6), 0);
+    lv_obj_set_style_pad_column(head, UiSx(10), 0);
     SettingsCreateBackButton(head, OnBackClicked);
-    s_ui.page_label = Label(head, LangString_REMOTE_PAGE_UNKNOWN,
-                            UiFont(landscape ? UiFontRole::LargeEmphasis : UiFontRole::TitleEmphasis));
-    if (landscape) {
-        s_ui.title_label = Label(head, "", UiFont(UiFontRole::Body));
-        lv_obj_set_flex_grow(s_ui.title_label, 1);
-        lv_obj_set_height(s_ui.title_label, ScreenTextHeight(UiFont(UiFontRole::Body)));
-        lv_label_set_long_mode(s_ui.title_label, LV_LABEL_LONG_DOT);
-    } else {
-        lv_obj_set_flex_grow(s_ui.page_label, 1);
-    }
+    s_ui.page_label = Label(head, LangString_REMOTE_PAGE_UNKNOWN, UiFont(UiFontRole::LargeEmphasis));
+    s_ui.title_label = Label(head, "", UiFont(UiFontRole::Body));
+    lv_obj_set_flex_grow(s_ui.title_label, 1);
+    lv_obj_set_height(s_ui.title_label, ScreenTextHeight(UiFont(UiFontRole::Body)));
+    lv_label_set_long_mode(s_ui.title_label, LV_LABEL_LONG_DOT);
     // 计时（点按开始 / 停止）与倒计时设置
-    const lv_coord_t timer_w = UiSx(landscape ? 130 : 104);
-    s_ui.timer_box = Box(head, timer_w, kHeadH - UiSy(8));
+    s_ui.timer_box = Box(head, UiSx(130), kHeadH - UiSy(8));
     StyleFrame(s_ui.timer_box, kRadius);
     MakeClickable(s_ui.timer_box, OnTimerClicked);
     s_ui.timer_label = Label(s_ui.timer_box, "--:--", UiFont(UiFontRole::LargeEmphasis));
     lv_obj_center(s_ui.timer_label);
     s_timer_text = "--:--";
     s_timer_inverted = false;
-    Button(head, "", UiSx(landscape ? 150 : 96), kHeadH - UiSy(8), OnCountdownClicked, nullptr,
-           UiFont(UiFontRole::Caption), nullptr, nullptr, &s_ui.countdown_label);
+    Button(head, "", UiSx(150), kHeadH - UiSy(8), OnCountdownClicked, nullptr, UiFont(UiFontRole::Caption), nullptr,
+           nullptr, &s_ui.countdown_label);
     s_ui.link_label = Label(head, LangString_REMOTE_LINK_OFF, UiFont(UiFontRole::Caption));
     s_shown_link = false;
     UpdateCountdownLabel();
     UpdateTimerLabel(true);
 }
 
-static void BuildPresenterView(lv_obj_t* scr) {
+// 横屏：左栏下一页（大）+ 当前页小图与翻页；右栏口播稿
+static void BuildLandscapeBody(lv_obj_t* scr) {
     const lv_coord_t W = LV_HOR_RES;
     const lv_coord_t H = LV_VER_RES;
     const lv_coord_t y0 = s_ui.top + s_ui.head_h + kGap;
     const lv_coord_t frame_w = kRemoteNextW + 2 * kStroke;
     const lv_coord_t frame_h = kRemoteNextH + 2 * kStroke;
-    if (DisplayUiIsLandscape()) {
-        // 左栏：下一页（大）+ 当前页小图与翻页；右栏：口播稿
-        const lv_coord_t left_x = kPad;
-        ImageFrame(scr, left_x, y0, kRemoteNextW, kRemoteNextH, &s_ui.next_img, &s_ui.next_empty, true);
-        const lv_coord_t cur_w = kRemoteThumbW + 2 * kStroke;
-        const lv_coord_t cur_h = kRemoteThumbH + 2 * kStroke;
-        const lv_coord_t row_y = y0 + frame_h + kGap;
-        ImageFrame(scr, left_x, row_y, kRemoteThumbW, kRemoteThumbH, &s_ui.cur_img, &s_ui.cur_empty);
-        const lv_coord_t button_w = (frame_w - cur_w - 2 * kGap) / 2;
-        lv_obj_t* prev = Button(scr, LangString_REMOTE_PREV, button_w, cur_h, OnActionClicked,
-                                IntArg(static_cast<int>(remote::Action::Prev)), UiFont(UiFontRole::Body),
-                                FONT_AWESOME_ANGLE_LEFT);
-        lv_obj_set_pos(prev, left_x + cur_w + kGap, row_y);
-        lv_obj_t* next = Button(scr, LangString_REMOTE_NEXT, button_w, cur_h, OnActionClicked,
-                                IntArg(static_cast<int>(remote::Action::Next)), UiFont(UiFontRole::Body), nullptr,
-                                FONT_AWESOME_ANGLE_RIGHT);
-        lv_obj_set_style_border_width(next, kStroke * 2, 0);
-        lv_obj_set_pos(next, left_x + cur_w + 2 * kGap + button_w, row_y);
-        const lv_coord_t x = left_x + frame_w + 2 * kGap;
-        BuildTextView(scr, x, y0, W - x - kPad, H - y0 - kPad);
-        return;
-    }
-    // 竖屏：上半部下一页缩略图，中间翻页行，下半部口播稿
-    ImageFrame(scr, (W - frame_w) / 2, y0, kRemoteNextW, kRemoteNextH, &s_ui.next_img, &s_ui.next_empty, true);
-    const lv_coord_t row_h = UiSy(56);
+    const lv_coord_t left_x = kPad;
+    ImageFrame(scr, left_x, y0, kRemoteNextW, kRemoteNextH, &s_ui.next_img, &s_ui.next_empty, true);
+    const lv_coord_t cur_w = kRemoteThumbW + 2 * kStroke;
+    const lv_coord_t cur_h = kRemoteThumbH + 2 * kStroke;
     const lv_coord_t row_y = y0 + frame_h + kGap;
-    const lv_coord_t button_w = UiSx(110);
-    lv_obj_t* prev = Button(scr, LangString_REMOTE_PREV, button_w, row_h, OnActionClicked,
+    ImageFrame(scr, left_x, row_y, kRemoteThumbW, kRemoteThumbH, &s_ui.cur_img, &s_ui.cur_empty);
+    const lv_coord_t button_w = (frame_w - cur_w - 2 * kGap) / 2;
+    lv_obj_t* prev = Button(scr, LangString_REMOTE_PREV, button_w, cur_h, OnActionClicked,
                             IntArg(static_cast<int>(remote::Action::Prev)), UiFont(UiFontRole::Body),
                             FONT_AWESOME_ANGLE_LEFT);
-    lv_obj_set_pos(prev, kPad, row_y);
-    lv_obj_t* next = Button(scr, LangString_REMOTE_NEXT, button_w, row_h, OnActionClicked,
+    lv_obj_set_pos(prev, left_x + cur_w + kGap, row_y);
+    lv_obj_t* next = Button(scr, LangString_REMOTE_NEXT, button_w, cur_h, OnActionClicked,
                             IntArg(static_cast<int>(remote::Action::Next)), UiFont(UiFontRole::Body), nullptr,
                             FONT_AWESOME_ANGLE_RIGHT);
     lv_obj_set_style_border_width(next, kStroke * 2, 0);
-    lv_obj_set_pos(next, W - kPad - button_w, row_y);
-    const lv_coord_t mid_w = W - 2 * kPad - 2 * button_w - 2 * kGap;
-    s_ui.mid_next = LineLabel(scr, UiFont(UiFontRole::Caption), mid_w);
+    lv_obj_set_pos(next, left_x + cur_w + 2 * kGap + button_w, row_y);
+    const lv_coord_t x = left_x + frame_w + 2 * kGap;
+    BuildTextView(scr, x, y0, W - x - kPad, H - y0 - kPad);
+}
+
+// ---- 竖屏副屏（设计稿 design/remote/presenter_portrait.png，方向 C 细线圆角卡片） ----------------
+//   顶部信息条：‹ | 页码 | 计时 [倒计时胶囊] | 蓝牙 ● 已连接
+//   当前页标题（粗体一行，超长省略）
+//   「下一页」卡片：缩略图原尺寸居中（1bpp 位图缩放会断线、糊字，不缩放）+ 底部「下一页：标题」
+//   「口播稿」卡片：占剩余高度，大字分段，右侧细滚动条；点下半部翻一屏、上半部回一屏
+//   底部：等宽「‹ 上一页」「下一页 ›」+「音量键翻页」
+
+// 页码与计时用的大号粗体：SD 上的 Noto 粗体 36（Muse 同款，这里只用到数字），不可用时用内置粗体 30
+static const lv_font_t* BigDigitsFont() {
+    s_big_digits_builtin = !MuseUiFontIsTtf(MuseFontRole::Masthead);
+    return MuseUiFont(MuseFontRole::Masthead);
+}
+
+// SD 粗体在后台打开好之后，把页码与计时换成大字（只改这两个标签，信息条局部重画）
+static void UpgradeBigDigits() {
+    if (!s_big_digits_builtin || s_ui.page_label == nullptr || s_ui.countdown_box == nullptr ||
+        !MuseUiFontIsTtf(MuseFontRole::Masthead)) {
+        return;
+    }
+    const lv_font_t* font = BigDigitsFont();
+    lv_obj_set_style_text_font(s_ui.page_label, font, 0);
+    lv_obj_set_style_text_font(s_ui.timer_label, font, 0);
+}
+
+// 信息条里的竖分隔线
+static void HeadDivider(lv_obj_t* parent, lv_coord_t h) {
+    lv_obj_t* line = Box(parent, kStroke, h);
+    lv_obj_set_style_bg_color(line, UiColorForeground(), 0);
+    lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
+}
+
+static void SetLinkDot(bool link) {
+    if (s_ui.link_dot != nullptr) {
+        lv_obj_set_style_bg_opa(s_ui.link_dot, link ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    }
+}
+
+static void BuildPortraitHeader(lv_obj_t* scr, lv_coord_t y, lv_coord_t h) {
+    const lv_coord_t inner = LV_HOR_RES - 2 * kPad;
+    lv_obj_t* head = UiCCreateCard(scr);
+    lv_obj_set_size(head, inner, h);
+    lv_obj_set_pos(head, kPad, y);
+    lv_obj_add_flag(head, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_set_style_pad_hor(head, UiSx(6), 0);
+    lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
+    // 各项按内容宽度排开，余量均分到间隔里：不压缩、不截断
+    lv_obj_set_flex_align(head, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(head, UiSx(4), 0);
+    const lv_coord_t item_h = h - 2 * kStroke;
+    const lv_coord_t divider_h = h / 2;
+
+    lv_obj_t* back = SettingsCreateBackButton(head, OnBackClicked);
+    lv_obj_set_size(back, UiSx(30), item_h);
+    lv_obj_set_ext_click_area(back, UiSx(8));
+    HeadDivider(head, divider_h);
+
+    const lv_font_t* big = BigDigitsFont();
+    s_ui.page_label = Label(head, LangString_REMOTE_PAGE_UNKNOWN, big);
+    HeadDivider(head, divider_h);
+
+    // 计时（点按开始 / 停止）
+    s_ui.timer_box = Box(head, LV_SIZE_CONTENT, item_h);
+    lv_obj_set_style_pad_hor(s_ui.timer_box, UiSx(2), 0);
+    MakeClickable(s_ui.timer_box, OnTimerClicked);
+    s_ui.timer_label = Label(s_ui.timer_box, "--:--", big);
+    lv_obj_center(s_ui.timer_label);
+    s_timer_text = "--:--";
+    s_timer_inverted = false;
+
+    // 倒计时胶囊（点按依次切换时长：关 / 10 / 15 / 20 / 30 / 45 / 60 分）
+    s_ui.countdown_box = Box(head, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    StyleFrame(s_ui.countdown_box, LV_RADIUS_CIRCLE);
+    lv_obj_set_style_pad_hor(s_ui.countdown_box, UiSx(8), 0);
+    lv_obj_set_style_pad_ver(s_ui.countdown_box, UiSy(3), 0);
+    MakeClickable(s_ui.countdown_box, OnCountdownClicked);
+    lv_obj_set_ext_click_area(s_ui.countdown_box, UiSy(10));
+    s_ui.countdown_label = Label(s_ui.countdown_box, LangString_REMOTE_COUNTDOWN_SHORT, UiFont(UiFontRole::Caption));
+    HeadDivider(head, divider_h);
+
+    // 连接状态：蓝牙图标 + 圆点（实心 = 已连接）+ 文字
+    lv_obj_t* link = Box(head, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(link, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(link, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(link, UiSx(4), 0);
+    Label(link, FONT_AWESOME_BLUETOOTH, &font_awesome_30_1);
+    const lv_coord_t dot = UiSx(9);
+    s_ui.link_dot = Box(link, dot, dot);
+    lv_obj_set_style_radius(s_ui.link_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_color(s_ui.link_dot, UiColorForeground(), 0);
+    lv_obj_set_style_border_width(s_ui.link_dot, kStroke, 0);
+    lv_obj_set_style_bg_color(s_ui.link_dot, UiColorForeground(), 0);
+    s_ui.link_label = Label(link, LangString_REMOTE_LINK_OFF, UiFont(UiFontRole::Caption));
+    s_shown_link = false;
+    SetLinkDot(false);
+    UpdateTimerLabel(true);
+}
+
+static constexpr lv_coord_t kCardPadV = UiSy(6);  // 竖屏卡片上下内边距
+static constexpr lv_coord_t kCardRowGap = UiSy(2);
+
+// 「下一页」卡片的高度：小标题 + 图框 + 底部一行
+static lv_coord_t NextCardHeight() {
+    const lv_coord_t text_h = ScreenTextHeight(UiFont(UiFontRole::Caption));
+    return 2 * kCardPadV + 2 * text_h + 2 * kCardRowGap + kRemoteNextH + 2 + 2 * kStroke;
+}
+
+// 「下一页」卡片：左上小标题，中间缩略图（原尺寸居中），底部「下一页：标题」；没有缩略图时中间显示大字占位
+static void BuildNextCard(lv_obj_t* scr, lv_coord_t y) {
+    const lv_coord_t inner = LV_HOR_RES - 2 * kPad;
+    lv_obj_t* card = UiCCreateCard(scr);
+    lv_obj_set_size(card, inner, NextCardHeight());
+    lv_obj_set_pos(card, kPad, y);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    const lv_font_t* caption = UiFont(UiFontRole::Caption);
+    const lv_coord_t text_h = ScreenTextHeight(caption);
+    const lv_coord_t content_w = inner - 2 * kStroke;
+    lv_obj_t* heading = Label(card, LangString_REMOTE_NEXT_LABEL, UiFont(UiFontRole::CaptionEmphasis));
+    lv_obj_set_pos(heading, kUiCRowPadH, kCardPadV);
+
+    // 图框：1 像素细线，图按原尺寸放在正中（576 宽正好放得下，不缩放）
+    const lv_coord_t frame_w = kRemoteNextW + 2;
+    const lv_coord_t frame_h = kRemoteNextH + 2;
+    const lv_coord_t frame_y = kCardPadV + text_h + kCardRowGap;
+    lv_obj_t* frame = Box(card, frame_w, frame_h);
+    lv_obj_set_style_border_color(frame, UiColorForeground(), 0);
+    lv_obj_set_style_border_width(frame, 1, 0);
+    lv_obj_set_pos(frame, (content_w - frame_w) / 2, frame_y);
+    s_ui.next_img = lv_image_create(frame);
+    lv_obj_clear_flag(s_ui.next_img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_ui.next_img, LV_OBJ_FLAG_HIDDEN);
+    EpdSetContentRole(s_ui.next_img, EpdContentRole::Monochrome);
+    s_ui.next_empty = Label(frame, LangString_REMOTE_NO_IMAGE, UiFont(UiFontRole::LargeEmphasis));
+    lv_obj_set_width(s_ui.next_empty, frame_w - 4 * kPad);
+    lv_label_set_long_mode(s_ui.next_empty, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(s_ui.next_empty, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(s_ui.next_empty);
+
+    s_ui.mid_next = LineLabel(card, caption, content_w - 2 * kUiCRowPadH);
     lv_obj_set_style_text_align(s_ui.mid_next, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(s_ui.mid_next, kPad + button_w + kGap,
-                   row_y + (row_h - ScreenTextHeight(UiFont(UiFontRole::Caption))) / 2);
-    const lv_coord_t text_y = row_y + row_h + kGap;
-    BuildTextView(scr, kPad, text_y, W - 2 * kPad, H - text_y - kPad);
+    lv_obj_set_pos(s_ui.mid_next, kUiCRowPadH, frame_y + frame_h + kCardRowGap);
+}
+
+// 「口播稿」卡片：麦克风图标 + 标题，下面是按视口翻页的大字稿子（每段一个标签，段间留白）
+static void BuildScriptCard(lv_obj_t* scr, lv_coord_t y, lv_coord_t h) {
+    const lv_coord_t inner = LV_HOR_RES - 2 * kPad;
+    lv_obj_t* card = UiCCreateCard(scr);
+    lv_obj_set_size(card, inner, h);
+    lv_obj_set_pos(card, kPad, y);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_t* heading = Box(card, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(heading, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(heading, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(heading, UiSx(8), 0);
+    lv_obj_set_pos(heading, kUiCRowPadH, kCardPadV);
+    Label(heading, FONT_AWESOME_MICROPHONE, &font_awesome_30_1);
+    Label(heading, LangString_REMOTE_VIEW_SCRIPT, UiFont(UiFontRole::CaptionEmphasis));
+    lv_obj_update_layout(heading);
+    const lv_coord_t view_y = kCardPadV + lv_obj_get_height(heading) + UiSy(4);
+
+    lv_obj_t* view = lv_obj_create(card);
+    lv_obj_remove_style_all(view);
+    lv_obj_set_pos(view, 0, view_y);
+    lv_obj_set_size(view, inner - 2 * kStroke, h - 2 * kStroke - view_y - kCardPadV);
+    lv_obj_set_style_pad_left(view, kUiCRowPadH, 0);
+    lv_obj_set_style_pad_right(view, kUiCRowPadH + UiSx(6), 0);  // 右侧给滚动条留位
+    lv_obj_set_style_pad_ver(view, UiSy(2), 0);
+    lv_obj_set_flex_flow(view, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(view, UiSy(14), 0);  // 段间距
+    lv_obj_set_scroll_dir(view, LV_DIR_VER);
+    lv_obj_add_flag(view, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(view, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+    SettingsAttachPagedScroll(view);
+    lv_obj_add_event_cb(view, OnTextClicked, LV_EVENT_SHORT_CLICKED, nullptr);
+    s_ui.text_view = view;
+    s_ui.text_label = nullptr;
+    s_shown_text.clear();
+    s_shown_slide = -1;
+}
+
+// 竖屏稿子按段落重建标签（空行合并，段间距由视口的行距给出）
+static void SetScriptParagraphs(const std::string& text) {
+    lv_obj_t* view = s_ui.text_view;
+    lv_obj_clean(view);
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        std::string line = text.substr(start, end - start);
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.find_first_not_of(" \t") != std::string::npos) {
+            lv_obj_t* label = Label(view, line.c_str(), UiFont(UiFontRole::Large));
+            lv_obj_set_width(label, lv_pct(100));
+            lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+            lv_obj_set_style_text_line_space(label, UiSy(10), 0);
+        }
+        start = end + 1;
+    }
+}
+
+static void BuildPortraitPresenter(lv_obj_t* scr) {
+    const lv_coord_t W = LV_HOR_RES;
+    const lv_coord_t H = LV_VER_RES;
+    const lv_coord_t inner = W - 2 * kPad;
+    const lv_coord_t gap = UiSy(8);
+    lv_coord_t y = s_ui.top + UiSy(4);
+
+    s_ui.head_h = UiSy(42);
+    BuildPortraitHeader(scr, y, s_ui.head_h);
+    y += s_ui.head_h + gap;
+
+    const lv_font_t* title_font = UiFont(UiFontRole::TitleEmphasis);
+    s_ui.title_label = LineLabel(scr, title_font, inner - 2 * UiSx(4));
+    lv_obj_set_pos(s_ui.title_label, kPad + UiSx(4), y);
+    y += ScreenTextHeight(title_font) + gap;
+
+    BuildNextCard(scr, y);
+    y += NextCardHeight() + gap;
+
+    // 底部自下而上：「音量键翻页」、上一页 / 下一页
+    const lv_font_t* caption = UiFont(UiFontRole::Caption);
+    const lv_coord_t hint_y = H - UiSy(4) - ScreenTextHeight(caption);
+    lv_obj_t* hint = Label(scr, LangString_REMOTE_VOLUME_HINT, caption);
+    lv_obj_set_width(hint, inner);
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(hint, kPad, hint_y);
+    const lv_coord_t button_h = UiSy(50);
+    const lv_coord_t button_y = hint_y - UiSy(4) - button_h;
+    const lv_coord_t button_w = (inner - kGap) / 2;
+    lv_obj_t* prev = Button(scr, LangString_REMOTE_PREV, button_w, button_h, OnActionClicked,
+                            IntArg(static_cast<int>(remote::Action::Prev)), UiFont(UiFontRole::LargeEmphasis),
+                            FONT_AWESOME_ANGLE_LEFT);
+    lv_obj_set_pos(prev, kPad, button_y);
+    lv_obj_t* next = Button(scr, LangString_REMOTE_NEXT, button_w, button_h, OnActionClicked,
+                            IntArg(static_cast<int>(remote::Action::Next)), UiFont(UiFontRole::LargeEmphasis),
+                            nullptr, FONT_AWESOME_ANGLE_RIGHT);
+    lv_obj_set_pos(next, W - kPad - button_w, button_y);
+
+    // 口播稿占中间剩下的全部高度
+    BuildScriptCard(scr, y, std::max<lv_coord_t>(UiSy(160), button_y - gap - y));
 }
 
 static std::string NextTitleText(const remote::PresenterState* state) {
@@ -1167,6 +1422,8 @@ static void ApplyPresenter(bool force) {
             s_shown_text = text;
             if (s_ui.text_label != nullptr) {
                 lv_label_set_text(s_ui.text_label, text.c_str());
+            } else if (s_ui.text_view != nullptr) {
+                SetScriptParagraphs(text);  // 竖屏：分段显示
             }
         }
         if (slide != s_shown_slide && s_ui.text_view != nullptr) {
@@ -1177,6 +1434,14 @@ static void ApplyPresenter(bool force) {
     if (force || snap.next_seq != s_shown_next_seq) {
         s_shown_next_seq = snap.next_seq;
         SetBitmap(s_next_slot, s_ui.next_img, s_ui.next_empty, snap.next);
+        if (s_ui.mid_next != nullptr) {
+            // 竖屏：没有缩略图时图框里已是「下一页：标题」大字，底部这行不再重复
+            if (lv_obj_has_flag(s_ui.next_img, LV_OBJ_FLAG_HIDDEN)) {
+                lv_obj_add_flag(s_ui.mid_next, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_clear_flag(s_ui.mid_next, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
     }
     if (force || snap.current_seq != s_shown_cur_seq) {
         s_shown_cur_seq = snap.current_seq;
@@ -1217,6 +1482,7 @@ static void Poll() {
         if (s_ui.link_label != nullptr && link != s_shown_link) {
             s_shown_link = link;
             SetText(s_ui.link_label, link ? LangString_REMOTE_LINK_ON : LangString_REMOTE_LINK_OFF);
+            SetLinkDot(link);
         }
         // 伴侣程序连上：自动切到副屏一次（之后用户切回遥控视图不再强切）
         if (!status.companion) {
@@ -1230,6 +1496,7 @@ static void Poll() {
         }
     }
     ApplyPresenter(false);
+    UpgradeBigDigits();
 }
 
 static void OnPower(UiPagePowerEvent event) {
@@ -1314,9 +1581,11 @@ lv_obj_t* RemoteScreen::Create() {
         BuildRemoteView(scr);
     } else if (s_view == View::Settings) {
         BuildSettingsView(scr);
-    } else {
+    } else if (DisplayUiIsLandscape()) {
         BuildHeader(scr);
-        BuildPresenterView(scr);
+        BuildLandscapeBody(scr);
+    } else {
+        BuildPortraitPresenter(scr);
     }
 
     VkKeyScreenDesc keys{RemoteScreen::Create, OnVkKey};
