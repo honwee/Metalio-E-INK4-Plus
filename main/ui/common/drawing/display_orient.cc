@@ -230,6 +230,13 @@ void DisplayUiLogicalToPanel(int lx, int ly, int* px, int* py) {
     LogicalToPanelAt(s_orient, lx, ly, px, py);
 }
 
+void DisplayUiLogicalToPanelAt(int orient, int lx, int ly, int* px, int* py) {
+    if (px == nullptr || py == nullptr) {
+        return;
+    }
+    LogicalToPanelAt(orient, lx, ly, px, py);
+}
+
 void DisplayUiTouchToLogical(int tx, int ty, int* lx, int* ly) {
     if (lx == nullptr || ly == nullptr) {
         return;

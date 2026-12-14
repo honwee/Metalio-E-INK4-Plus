@@ -12,7 +12,9 @@
 #include "boards/common/power/bq27220/bq27220_gauge.h"
 #include "boards/common/power/power_hw.h"
 #include "boards/common/sensor/sc7a20h/accelerometer.h"
+#include "boards/common/board/board.h"
 #include "boards/common/storage/sd_access.h"
+#include "business/weather/weather_cache.h"
 #include "business/telephony/phone_call.h"
 #include "power_policy_priv.h"
 #include "sysmgmt/power/power_lifecycle.h"
@@ -361,6 +363,7 @@ static constexpr uint64_t kKeepCellSliceMaxUs = 30ULL * 1000000;         // 保�
 static constexpr int64_t kKeepCellStormWindowUs = 10LL * 60 * 1000000;   // 唤醒过频统计窗口
 static constexpr uint32_t kKeepCellStormMax = 60;                        // 窗口内模组唤醒超过此数退回官方行为
 static bool s_keep_cell = false;           // 本次待机保持蜂窝
+static int64_t s_weather_check_us = 0;     // 待机里上次检查天气缓存的时刻（见 RunStandbyWeatherIfDue）
 static int64_t s_keep_busy_since_us = 0;   // 链路连续忙的起点；0=空闲
 static bool s_keep_nap = false;            // 下一片只用定时唤醒小睡
 static int64_t s_keep_storm_start_us = 0;
@@ -409,6 +412,7 @@ static void StartStandbyKeepCellular() {
     s_keep_storm_start_us = esp_timer_get_time();
     s_keep_storm_count = 0;
     s_keep_fallback_us = 0;
+    s_weather_check_us = 0;
     power_hw_standby_network_mode_set(s_keep_cell, s_keep_cell);
     s_stats_start_us = esp_timer_get_time();
     const int capacity = ReadCapacityMah();
@@ -421,6 +425,69 @@ static void StartStandbyKeepCellular() {
         st.capacity_end_mah = capacity;
     });
     ESP_LOGI(TAG, "standby keep_cellular=%d", s_keep_cell ? 1 : 0);
+}
+
+// ---- 待机时保持信号：天气照常按小时刷新 -----------------------------------------------
+// 平时天气由系统节拍每分钟问一次（缓存一小时内新鲜就不发请求），但节拍在待机里不做这件事（也睡着）。
+// 保持信号时网络在线：这里每 5 分钟看一次缓存，过了一小时（或上次失败过了 10 分钟，见 weather_cache）就起
+// 后台请求，并醒着等它结束（浅睡会把请求任务一起冻住）。只做网络请求与缓存更新；画面由刊头更新负责。
+static constexpr int64_t kStandbyWeatherCheckUs = 5LL * 60 * 1000000;  // 检查间隔
+static constexpr int64_t kStandbyWeatherWaitUs = 45LL * 1000000;       // 醒着等一次请求的上限
+
+static bool RunStandbyWeatherIfDue() {
+    if (!s_keep_cell) {
+        return false;
+    }
+    const int64_t now = esp_timer_get_time();
+    if (s_weather_check_us != 0 && now - s_weather_check_us < kStandbyWeatherCheckUs) {
+        return false;
+    }
+    s_weather_check_us = now;
+    if (WeatherCacheIsToday()) {
+        return false;  // 一小时内取过（或没有位置、刚失败过）：不联网
+    }
+    if (!Board::GetInstance().IsNetworkReady()) {
+        ESP_LOGI(TAG, "standby weather: network not ready, skip");
+        return false;
+    }
+    if (!WeatherRequestEnsure(nullptr)) {
+        return false;
+    }
+    const int64_t deadline = now + kStandbyWeatherWaitUs;
+    vTaskDelay(pdMS_TO_TICKS(20));  // 让请求任务先跑起来
+    while (WeatherGetStatus().busy && esp_timer_get_time() < deadline) {
+        if (DelayMsWithStandbyKeyPoll(100)) {
+            return true;
+        }
+    }
+    const WeatherStatus status = WeatherGetStatus();
+    ESP_LOGI(TAG, "standby weather: busy=%d http=%d error=%s ms=%d", status.busy, status.last_http,
+             status.last_error[0] ? status.last_error : "-", static_cast<int>((esp_timer_get_time() - now) / 1000));
+    return PollStandbyPhysicalKeys();
+}
+
+// ---- 待机简报：刊头（日期、天气）更新 ----------------------------------------------------
+// 天气（温度或现象）变了、或跨过午夜日期变了，且距上次画刊头满 30 分钟：恢复面板电源轨，在 LVGL 线程只重画刊头
+// 动态部分、改写各页位图，屏上这一页做一次差分局部刷新。不读 SD、不排版正文、不记作用户活动。
+static bool RunMuseHeaderIfDue() {
+    if (!StandbyPresentation::MuseHeaderStale()) {
+        return false;
+    }
+    bool wake = false;
+    if (RestoreRailsForPaint(&wake) != ESP_OK) {
+        if (wake) {
+            return true;
+        }
+        ESP_LOGW(TAG, "standby header: rail restore failed, retry later");
+        return PollStandbyPhysicalKeys();
+    }
+    if (PollStandbyPhysicalKeys()) {
+        return true;
+    }
+    const int64_t started = esp_timer_get_time();
+    const bool ok = StandbyPresentation::MuseHeaderUpdate();
+    ESP_LOGI(TAG, "LP phase header ok=%d ms=%d", ok, static_cast<int>((esp_timer_get_time() - started) / 1000));
+    return PollStandbyPhysicalKeys();
 }
 
 static void StopStandbyKeepCellular() {
@@ -833,6 +900,12 @@ static bool RunStandbyLpMainLoop() {
             return true;
         }
         if (RunMuseCarouselIfDue()) {
+            return true;
+        }
+        if (RunStandbyWeatherIfDue()) {
+            return true;
+        }
+        if (RunMuseHeaderIfDue()) {
             return true;
         }
         bool stay_awake = false;

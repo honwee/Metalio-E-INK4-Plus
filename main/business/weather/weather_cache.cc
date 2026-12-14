@@ -45,6 +45,13 @@ static int64_t s_attempt_us = 0;        // 最近一次尝试（含读 SD）的�
 static WeatherStatus s_status;
 
 static std::mutex s_fetch_mutex;
+// 调试注入的假天气（standby_weather_test）：from_us 之后 WeatherCacheSnapshot 返回它；受 s_mutex 保护
+static struct {
+    bool on = false;
+    int temp = 0;
+    char code[8] = {};
+    int64_t from_us = 0;
+} s_override;
 static std::atomic<bool> s_task_running{false};
 static std::atomic<bool> s_again{false};
 static std::atomic<bool> s_force{false};
@@ -312,8 +319,33 @@ WeatherSnap WeatherCacheSnapshot() {
     if (snap.valid && snap.fetched_at != 0 && now != 0 && now - snap.fetched_at > kMaxAgeSeconds) {
         snap = WeatherSnap{};  // 太旧：不显示
     }
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (s_override.on && esp_timer_get_time() >= s_override.from_us) {
+            // 调试注入的假天气：只换温度与现象，其余（湿度、全天范围）沿用真实缓存
+            snap.valid = true;
+            snap.has_temp = true;
+            snap.temp = s_override.temp;
+            strlcpy(snap.icon_code, s_override.code, sizeof(snap.icon_code));
+            const WeatherPhenom* phenom = WeatherFindPhenom(s_override.code);
+            strlcpy(snap.text, phenom ? phenom->zh : "", sizeof(snap.text));
+            snap.fetched_at = now;
+        }
+    }
     WeatherLunarToday(snap.lunar, sizeof(snap.lunar));
     return snap;
+}
+
+void WeatherDebugOverride(bool on, int temp, const char* code, int delay_s) {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    s_override = {};
+    if (!on || code == nullptr) {
+        return;
+    }
+    s_override.on = true;
+    s_override.temp = temp;
+    strlcpy(s_override.code, code, sizeof(s_override.code));
+    s_override.from_us = esp_timer_get_time() + static_cast<int64_t>(delay_s > 0 ? delay_s : 0) * 1000000;
 }
 
 void WeatherEnsureCached() {
@@ -348,7 +380,10 @@ void WeatherEnsureCached() {
     if (save) {
         SaveLocation(dirty, nullptr);
     }
-    AdoptSdLocationFile();
+    // 待机中（保持信号时也会在待机里按小时取天气）SD 已停放：不去读位置文件，退出待机后照常
+    if (!SdAccessIsQuiescing()) {
+        AdoptSdLocationFile();
+    }
 
     WeatherLocation location;
     {

@@ -344,16 +344,28 @@ int BodyLinesNeeded(const MuseBriefItem& item, const Geometry& g, lv_coord_t wid
     return std::min(lines, g.body_lines_max);
 }
 
-// 天气：图标 + 「8° 雾」，右对齐到 right
+// 天气：图标 + 「8° 雾」，右对齐到 right。max_w > 0 时限宽（待机里重画头部用）：放不下图标就不画图标，
+// 文字也放不下就截断
 void DrawWeather(lv_obj_t* root, const MuseDeskChrome& chrome, const Ink& ink, lv_coord_t right, lv_coord_t top,
-                 lv_coord_t height, lv_coord_t icon_size) {
+                 lv_coord_t height, lv_coord_t icon_size, lv_coord_t max_w = 0) {
     if (chrome.weather.empty()) {
         return;
     }
     const lv_font_t* font = UiFont(UiFontRole::Large);
-    const lv_coord_t text_w = Width(font, chrome.weather);
-    Line(root, chrome.weather, font, ink.fg, right - text_w, top, height);
-    if (chrome.weather_icon.empty()) {
+    std::string text = chrome.weather;
+    lv_coord_t text_w = Width(font, text);
+    bool with_icon = !chrome.weather_icon.empty();
+    if (max_w > 0) {
+        if (text_w > max_w) {
+            text = ScreenEllipsizeText(text, font, max_w);
+            text_w = Width(font, text);
+            with_icon = false;
+        } else if (text_w + 12 + icon_size > max_w) {
+            with_icon = false;
+        }
+    }
+    Line(root, text, font, ink.fg, right - text_w, top, height);
+    if (!with_icon) {
         return;
     }
     char path[48];
@@ -435,6 +447,37 @@ void DrawFooter(lv_obj_t* root, const MuseDeskChrome& chrome, const Geometry& g,
     Line(root, text, font, ink.fg, end - Width(font, text), row, row_h);
 }
 
+// 竖屏刊名可用宽度（右侧给天气留 220）
+lv_coord_t PortraitTitleLimit(const MuseDeskChrome& chrome, const Geometry& g) {
+    return g.w - 2 * g.margin - (chrome.weather.empty() ? 0 : 220);
+}
+
+// 横屏日期框：宽（含两侧竖线与留白）
+lv_coord_t LandDateWidth(const MuseDeskChrome& chrome) {
+    return chrome.date.empty() ? 0 : Width(UiFont(UiFontRole::LargeEmphasis), chrome.date) + 2 * 34;
+}
+
+// 横屏日期框（两侧竖线 + 居中文字），左边在 x
+void DrawLandDate(lv_obj_t* root, const MuseDeskChrome& chrome, const Ink& ink, lv_coord_t x, lv_coord_t date_w,
+                  lv_coord_t top, lv_coord_t inner) {
+    if (date_w <= 0) {
+        return;
+    }
+    const lv_coord_t bar_h = 42;
+    Rect(root, x, top + (inner - bar_h) / 2, 2, bar_h, ink.fg);
+    Rect(root, x + date_w - 2, top + (inner - bar_h) / 2, 2, bar_h, ink.fg);
+    Line(root, chrome.date, UiFont(UiFontRole::LargeEmphasis), ink.fg, x + 34, top, inner);
+}
+
+// 竖屏日期行文字：「12月13日 周六 · 冬月初五」
+std::string PortraitDateText(const MuseDeskChrome& chrome) {
+    std::string date = chrome.date;
+    if (!chrome.lunar.empty()) {
+        date += date.empty() ? chrome.lunar : " · " + chrome.lunar;
+    }
+    return date;
+}
+
 void DrawMasthead(lv_obj_t* root, const MuseDeskChrome& chrome, const Geometry& g, const Ink& ink) {
     const lv_coord_t inner = g.mast_h - 3;
     Rect(root, g.margin, inner, g.w - 2 * g.margin, 3, ink.fg);
@@ -443,34 +486,100 @@ void DrawMasthead(lv_obj_t* root, const MuseDeskChrome& chrome, const Geometry& 
     std::snprintf(title, sizeof(title), LangString_MUSE_DESK_MASTHEAD_FMT, chrome.name.c_str());
     if (g.land) {
         // 左：刊名；中：日期（两侧竖线）；右：天气
-        const lv_font_t* date_font = UiFont(UiFontRole::LargeEmphasis);
-        const lv_coord_t date_w = chrome.date.empty() ? 0 : Width(date_font, chrome.date) + 2 * 34;
+        const lv_coord_t date_w = LandDateWidth(chrome);
         const lv_coord_t date_x = (g.w - date_w) / 2;
         Line(root, ScreenEllipsizeText(title, mast, std::max<lv_coord_t>(1, date_x - g.margin - 12)), mast, ink.fg,
              g.margin, 0, inner);
-        if (date_w > 0) {
-            const lv_coord_t bar_h = 42;
-            Rect(root, date_x, (inner - bar_h) / 2, 2, bar_h, ink.fg);
-            Rect(root, date_x + date_w - 2, (inner - bar_h) / 2, 2, bar_h, ink.fg);
-            Line(root, chrome.date, date_font, ink.fg, date_x + 34, 0, inner);
-        }
+        DrawLandDate(root, chrome, ink, date_x, date_w, 0, inner);
         DrawWeather(root, chrome, ink, g.w - g.margin, 0, inner, 44);
         return;
     }
     // 竖屏：刊名 + 天气；下面一行日期与农历
-    Line(root, ScreenEllipsizeText(title, mast, g.w - 2 * g.margin - (chrome.weather.empty() ? 0 : 220)), mast, ink.fg,
-         g.margin, 0, inner);
+    Line(root, ScreenEllipsizeText(title, mast, PortraitTitleLimit(chrome, g)), mast, ink.fg, g.margin, 0, inner);
     DrawWeather(root, chrome, ink, g.w - g.margin, 0, inner, 44);
-    std::string date = chrome.date;
-    if (!chrome.lunar.empty()) {
-        date += date.empty() ? chrome.lunar : " · " + chrome.lunar;
-    }
     const lv_font_t* font = MuseUiFont(MuseFontRole::Body, g.scene);
-    Line(root, ScreenEllipsizeText(date, font, g.w - 2 * g.margin), font, ink.fg, g.margin, g.mast_h, g.date_h - 2);
+    Line(root, ScreenEllipsizeText(PortraitDateText(chrome), font, g.w - 2 * g.margin), font, ink.fg, g.margin,
+         g.mast_h, g.date_h - 2);
     Rect(root, g.margin, g.mast_h + g.date_h - 2, g.w - 2 * g.margin, 2, ink.fg);
 }
 
 }  // namespace
+
+MuseDeskHeaderLayout MuseDeskMeasureHeader(const MuseDeskChrome& chrome, lv_coord_t width, lv_coord_t height) {
+    MuseDeskHeaderLayout layout;
+    if (width <= 0 || height <= 0) {
+        return layout;
+    }
+    const Geometry g = MakeGeometry(width, height);
+    layout.w = width;
+    layout.h = height;
+    const lv_coord_t inner = g.mast_h - 3;
+    const lv_font_t* mast = MuseUiFont(MuseFontRole::Masthead, g.scene);
+    char title[96];
+    std::snprintf(title, sizeof(title), LangString_MUSE_DESK_MASTHEAD_FMT, chrome.name.c_str());
+    lv_coord_t limit = 0;
+    if (g.land) {
+        const lv_coord_t date_w = LandDateWidth(chrome);
+        limit = std::max<lv_coord_t>(1, (g.w - date_w) / 2 - g.margin - 12);
+    } else {
+        limit = PortraitTitleLimit(chrome, g);
+    }
+    // 刊名右端（与 DrawMasthead 同样的截断）；刊名本身不重画，动态部分从它右边 12px 开始
+    const lv_coord_t title_right = g.margin + Width(mast, ScreenEllipsizeText(title, mast, limit));
+    const lv_coord_t left = title_right + 12;
+    const lv_coord_t right = g.w - g.margin - 1;
+    if (left < right) {
+        layout.areas[layout.count++] = {left, 0, right, inner - 1};
+    }
+    if (!g.land) {
+        layout.areas[layout.count++] = {g.margin, g.mast_h, right, g.mast_h + g.date_h - 2 - 1};
+    }
+    layout.valid = layout.count > 0;
+    return layout;
+}
+
+lv_obj_t* MuseDeskBuildHeaderStrip(lv_obj_t* parent, const MuseDeskChrome& chrome, const MuseDeskHeaderLayout& layout) {
+    if (parent == nullptr || !layout.valid || layout.count <= 0) {
+        return nullptr;
+    }
+    const Geometry g = MakeGeometry(layout.w, layout.h);
+    const Ink ink{UiColorForeground(), UiColorBackground()};
+    lv_area_t box = layout.areas[0];
+    for (int i = 1; i < layout.count; ++i) {
+        box.x1 = std::min(box.x1, layout.areas[i].x1);
+        box.y1 = std::min(box.y1, layout.areas[i].y1);
+        box.x2 = std::max(box.x2, layout.areas[i].x2);
+        box.y2 = std::max(box.y2, layout.areas[i].y2);
+    }
+    lv_obj_t* root = Box(parent, box.x1, box.y1, lv_area_get_width(&box), lv_area_get_height(&box));
+    lv_obj_set_style_bg_color(root, ink.bg, 0);
+    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+    // 子控件坐标相对条带左上角
+    const lv_coord_t ox = box.x1;
+    const lv_coord_t oy = box.y1;
+    const lv_coord_t inner = g.mast_h - 3;
+    const lv_area_t& mast = layout.areas[0];
+    const lv_coord_t end = g.w - g.margin;
+    if (mast.y1 == 0) {
+        lv_coord_t weather_left = mast.x1;
+        if (g.land) {
+            // 日期框居中；刊名过长挤到中线左侧时贴着刊名放
+            const lv_coord_t date_w = LandDateWidth(chrome);
+            const lv_coord_t date_x = std::max<lv_coord_t>((g.w - date_w) / 2, mast.x1);
+            DrawLandDate(root, chrome, ink, date_x - ox, date_w, -oy, inner);
+            if (date_w > 0) {
+                weather_left = date_x + date_w + 12;
+            }
+        }
+        DrawWeather(root, chrome, ink, end - ox, -oy, inner, 44, std::max<lv_coord_t>(1, end - weather_left));
+    }
+    if (!g.land) {
+        const lv_font_t* font = MuseUiFont(MuseFontRole::Body, g.scene);
+        Line(root, ScreenEllipsizeText(PortraitDateText(chrome), font, g.w - 2 * g.margin), font, ink.fg,
+             g.margin - ox, g.mast_h - oy, g.date_h - 2);
+    }
+    return root;
+}
 
 int MuseDeskPageCount(const MuseBrief& brief) {
     return MuseDeskPaginate(brief.ItemCount()).pages;

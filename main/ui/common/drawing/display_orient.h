@@ -92,6 +92,12 @@ int DisplayUiLogH(void);
 void DisplayUiLogicalToPanel(int lx, int ly, int* px, int* py);
 
 /**
+ * @brief 按指定方向（而不是当前方向）把逻辑坐标换算成面板物理坐标；内缩、平移与全屏状态取当前值。
+ *        待机简报给另一方向族的预渲染位图改写局部时用。
+ */
+void DisplayUiLogicalToPanelAt(int orient, int lx, int ly, int* px, int* py);
+
+/**
  * @brief 触摸驱动归一化的原生竖屏坐标 → 当前逻辑坐标（盖板键仍用原生坐标命中）
  */
 void DisplayUiTouchToLogical(int tx, int ty, int* lx, int* ly);

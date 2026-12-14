@@ -153,8 +153,11 @@ const void* ViewBitmap(lv_font_glyph_dsc_t* glyph, lv_draw_buf_t* out) {
     return source->get_glyph_bitmap(&original, out);
 }
 
+std::atomic<bool> s_force_builtin{false};  // 调试：当作 SD 字体不可用（模拟待机）
+
 bool SetUsable(const std::shared_ptr<FontSet>& set) {
-    return set && set->generation == SdAccessMediaGeneration() && !SdAccessIsQuiescing();
+    return set && set->generation == SdAccessMediaGeneration() && !SdAccessIsQuiescing() &&
+           !s_force_builtin.load(std::memory_order_relaxed);
 }
 
 bool SlotUsable(uint8_t slot) {
@@ -225,6 +228,10 @@ lv_coord_t MuseUiLinePitch(MuseFontRole role, MuseScene scene) {
 bool MuseUiFontIsTtf(MuseFontRole role, MuseScene scene) {
     const RoleSpec& spec = Spec(role, scene);
     return spec.slot != kBuiltin && SlotUsable(spec.slot);
+}
+
+void MuseFontsForceBuiltin(bool on) {
+    s_force_builtin.store(on, std::memory_order_relaxed);
 }
 
 bool MuseFontsUsable() {

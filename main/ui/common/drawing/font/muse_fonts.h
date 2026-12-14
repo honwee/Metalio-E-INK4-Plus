@@ -55,6 +55,9 @@ bool MuseUiFontIsTtf(MuseFontRole role, MuseScene scene = MuseScene::App);
  */
 bool MuseFontsUsable();
 
+/** @brief 调试：on 期间按 SD 字体不可用处理（MuseUiFont 全部回退内置字体），模拟待机里 SD 停放后的样子。 */
+void MuseFontsForceBuiltin(bool on);
+
 /**
  * @brief 打开 SD 字体（已打开且 SD 没换过则直接返回）。同步执行，可能耗时数百毫秒；
  *        须在后台任务里调用（PSRAM 栈即可，不碰 NVS）。

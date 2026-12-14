@@ -8,6 +8,8 @@
 // （面板原生 4bpp，行程压缩后放 PSRAM），之后待机期间轮播、按键翻页、按重力转向都只把位图写回帧缓冲上墨，
 // 不排版、不读卡、不联网。方向设为自动时竖屏族与横屏族各画一份；同族的反向（横反 / 倒置竖）在上墨前把
 // 帧缓冲整体旋转 180° 得到。数据取自内存里的最新一期（muse_briefs）。除特别注明外都只在 UI 任务调用。
+// 刊头的日期与天气会过时（跨午夜、保持信号时待机里按小时取到新天气）：待机循环发现变了且距上次画刊头满 30 分钟时，
+// 只离屏重画刊头动态部分（内置位图字体）、改写各页位图并局部刷新，见 StandbyMuse_UpdateHeader。
 
 /**
  * @brief 「待机显示简报」当前是否生效：用户打开了，或用户没设过且没有选待机壁纸。
@@ -65,6 +67,19 @@ bool StandbyMuse_Present(int delta, int orient);
 
 /** @brief 手动翻页后从现在起重新计一个轮播间隔（不轮播时为空操作）。任意任务可调。 */
 void StandbyMuse_CarouselRestart();
+
+/** @brief 刊头（日期、天气）该更新了：内容与位图里的不同，且距上次画刊头满 30 分钟。任意任务可调。 */
+bool StandbyMuse_HeaderStale();
+
+/** @brief 下一次 StandbyMuse_HeaderStale 忽略 30 分钟间隔（调试）。任意任务可调。 */
+void StandbyMuse_HeaderForceNext();
+
+/**
+ * @brief 用当前日期与天气重画刊头动态部分，改写全部预渲染位图，帧缓冲写回屏上这一页；paint 时再做一次差分局部
+ *        刷新并等物理完成。不排版正文、不读卡。force_builtin：刊头强制内置字体（调试模拟待机）。
+ *        须在 LVGL 线程、待机冻结（或预览）状态下调用；之后进待机不再沿用这套缓存。
+ */
+StandbyPresentation::MuseHeaderInfo StandbyMuse_UpdateHeader(bool paint, bool force_builtin);
 
 /**
  * @brief 调试预览：在 root（全屏尺寸，已按方向切好）上构建指定页并立即上屏，再自检位图压缩往返。

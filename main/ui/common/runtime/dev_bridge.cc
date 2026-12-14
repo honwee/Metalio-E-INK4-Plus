@@ -546,6 +546,72 @@ static void HandleStandbyOrientSim(const cJSON* root) {
     Reply(s_json);
 }
 
+// {"cmd":"standby_weather_test","temp":9,"code":"01","delay_s":0,"builtin":true} 或 {"cmd":"standby_weather_test","off":true}
+// 注入假天气（只换温度与现象码，不改缓存、不落盘），并让下一次刊头检查忽略 30 分钟间隔：
+// - 预览（muse_standby_preview）开着且 delay_s=0：立即走待机刊头更新的同一条路径（离屏重画日期与天气、改写位图、
+//   局部刷新），builtin=true（默认）时刊头强制用内置字体，模拟待机里 SD 字体不可用；
+// - 否则只布置好，delay_s 秒后假天气生效：期间按电源键进待机，待机循环下一次醒来（≤60 秒）就会更新刊头。
+static std::atomic<uint32_t> s_header_test_seq{0};
+static std::atomic<uint32_t> s_header_test_done{0};
+static StandbyPresentation::MuseHeaderInfo s_header_test_info;
+static bool s_header_test_builtin = true;
+
+static void HandleStandbyWeatherTest(const cJSON* root) {
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "off"))) {
+        WeatherDebugOverride(false, 0, nullptr, 0);
+        ReplyStatus("standby_weather_test", true, "override_off");
+        return;
+    }
+    const cJSON* temp = cJSON_GetObjectItemCaseSensitive(root, "temp");
+    const cJSON* code = cJSON_GetObjectItemCaseSensitive(root, "code");
+    const cJSON* delay = cJSON_GetObjectItemCaseSensitive(root, "delay_s");
+    const cJSON* builtin = cJSON_GetObjectItemCaseSensitive(root, "builtin");
+    if (!cJSON_IsNumber(temp) || !cJSON_IsString(code) || !WeatherCodeKnown(code->valuestring)) {
+        ReplyStatus("standby_weather_test", false, "need_temp_and_known_code");
+        return;
+    }
+    const int delay_s = cJSON_IsNumber(delay) && delay->valueint > 0 ? delay->valueint : 0;
+    s_header_test_builtin = !cJSON_IsFalse(builtin);
+    WeatherDebugOverride(true, temp->valueint, code->valuestring, delay_s);
+    StandbyPresentation::MuseHeaderForceNext();
+    if (delay_s > 0) {
+        snprintf(s_json, sizeof(s_json),
+                 "{\"cmd\":\"standby_weather_test\",\"ok\":true,\"path\":\"armed\",\"temp\":%d,\"code\":\"%s\","
+                 "\"delay_s\":%d}",
+                 temp->valueint, code->valuestring, delay_s);
+        Reply(s_json);
+        return;
+    }
+    const uint32_t seq = s_header_test_seq.fetch_add(1) + 1;
+    const bool queued = ScreenLvAsync(
+        [](void* arg) {
+            s_header_test_info = StandbyPresentation::MuseHeaderTest(s_header_test_builtin);
+            s_header_test_done.store(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arg)));
+        },
+        reinterpret_cast<void*>(static_cast<uintptr_t>(seq)));
+    if (!queued) {
+        ReplyStatus("standby_weather_test", false, "queue_full");
+        return;
+    }
+    const int64_t until = esp_timer_get_time() + 20000000;
+    while (s_header_test_done.load() != seq && esp_timer_get_time() < until) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (s_header_test_done.load() != seq) {
+        ReplyStatus("standby_weather_test", false, "timeout");
+        return;
+    }
+    const StandbyPresentation::MuseHeaderInfo info = s_header_test_info;
+    // no_preview：没开预览，假天气已生效（首页天气行也会显示它），待机里下一次醒来更新刊头
+    snprintf(s_json, sizeof(s_json),
+             "{\"cmd\":\"standby_weather_test\",\"ok\":%s,\"path\":\"%s\",\"frames\":%d,\"painted\":%s,"
+             "\"builtin\":%s,\"ms\":%u,\"updates\":%u,\"weather\":\"%s\",\"date\":\"%s\",\"psram_free\":%u}",
+             info.ok ? "true" : "false", info.path, info.frames, info.painted ? "true" : "false",
+             info.builtin ? "true" : "false", info.ms, static_cast<unsigned>(info.updates), info.weather, info.date,
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+    Reply(s_json);
+}
+
 // {"cmd":"home_scene","name":"sun|partly|overcast|rain|thunder|snow|fog|night|night_cloudy|auto"}
 // 强制首页右上插画显示某个天气变体（auto 恢复按天气与昼夜），只换插画图源；首页不在前台时进入首页后生效
 static void HandleHomeScene(const cJSON* root) {
@@ -1176,6 +1242,8 @@ static bool HandleLine(const char* line) {
         HandleMuseStandbyPreview(root);
     } else if (!strcmp(name, "standby_orient_sim")) {
         HandleStandbyOrientSim(root);
+    } else if (!strcmp(name, "standby_weather_test")) {
+        HandleStandbyWeatherTest(root);
     } else if (!strcmp(name, "home_scene")) {
         HandleHomeScene(root);
     } else if (!strcmp(name, "accel")) {

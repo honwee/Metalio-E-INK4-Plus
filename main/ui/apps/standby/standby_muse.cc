@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <new>
 #include <string>
 #include <vector>
@@ -11,13 +13,18 @@
 #include <esp_timer.h>
 #include "sdkconfig.h"
 #include "business/muse/muse_briefs.h"
+#include "business/muse/muse_inbox.h"
 #include "business/muse/muse_service.h"
 #include "boards/common/sensor/sc7a20h/accelerometer.h"
+#include "boards/common/storage/sd_access.h"
 #include "business/wallpaper/wallpaper_active.h"
+#include "business/weather/weather_cache.h"
 #include "ui/common/drawing/adapter/epd_refresh.h"
 #include "ui/common/drawing/adapter/lv_adapter_display.h"
 #include "ui/common/drawing/display_orient.h"
 #include "ui/common/drawing/font/muse_fonts.h"
+#include "ui/common/drawing/font/ui_fonts.h"
+#include "ui/common/drawing/rendering/epd_prepare.h"
 #include "ui/common/drawing/ui_theme.h"
 #include "ui/common/widgets/muse_desk.h"
 
@@ -29,6 +36,7 @@ namespace {
 struct Frame {
     uint8_t* data = nullptr;
     size_t size = 0;
+    bool binary = true;  // 画这页时显示是 1 位黑白出图（待机里重画刊头时按同一阈值落墨）
 };
 
 // 一个方向族的全部页：竖屏族（竖 / 倒置竖）、横屏族（横 / 横反）。同族两个方向在面板上正好差 180°
@@ -37,6 +45,7 @@ struct Frame {
 struct FrameSet {
     int orient = -1;            // 这组位图按哪个方向画的；-1 = 没有
     std::vector<Frame> frames;  // 下标 = 页；data 为空表示这页没存
+    MuseDeskHeaderLayout header;  // 刊头动态部分（日期、天气）的位置，预渲染时按当时字体量好；待机里局部重画用
 };
 
 constexpr int kFamilyPortrait = 0;
@@ -61,6 +70,14 @@ std::atomic<size_t> s_frame_bytes{0};  // 全部位图的字节数（日志与�
 std::string s_cache_key;   // 空 = 缓存无效
 int s_cache_battery = -1;
 
+// 刊头更新（待机期间天气、日期变了）：最多每 30 分钟一次，避免墨水屏频繁刷
+constexpr int64_t kHeaderMinIntervalUs = 30LL * 60 * 1000000;
+std::atomic<uint32_t> s_header_sig{0};     // 位图里刊头所画内容的签名（日期 + 天气）；0 = 没有
+std::atomic<int64_t> s_header_at_us{0};    // 上次画刊头（预渲染或更新）的时刻
+std::atomic<bool> s_header_force{false};   // 调试：下一次忽略 30 分钟间隔
+std::atomic<uint32_t> s_header_updates{0};
+uint32_t s_build_sig = 0;                  // Build 时取 chrome 那一刻的签名（UI 线程）
+
 int Family(int orient) {
     return orient == kDisplayUiLandLeft || orient == kDisplayUiLandRight ? kFamilyLandscape : kFamilyPortrait;
 }
@@ -71,6 +88,40 @@ void FreeSet(FrameSet& set) {
     }
     set.frames.clear();
     set.orient = -1;
+    set.header = {};
+}
+
+// 刊头会画出来的内容的签名：天气（有无、温度、现象）+ 本地日期。任意任务可调（天气快照自带锁）
+uint32_t HeaderSignature() {
+    const WeatherSnap snap = WeatherCacheSnapshot();
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    if (now < kMuseMinValidEpoch || localtime_r(&now, &local) == nullptr) {
+        local = {};
+    }
+    char text[96];
+    std::snprintf(text, sizeof(text), "%d|%d|%s|%s|%d-%d-%d", snap.valid && snap.has_temp ? 1 : 0,
+                  snap.valid ? snap.temp : 0, snap.valid ? snap.icon_code : "", snap.valid ? snap.text : "",
+                  local.tm_year, local.tm_mon, local.tm_mday);
+    uint32_t hash = 2166136261u;  // FNV-1a
+    for (const char* p = text; *p != '\0'; ++p) {
+        hash = (hash ^ static_cast<uint8_t>(*p)) * 16777619u;
+    }
+    return hash == 0 ? 1 : hash;
+}
+
+bool DisplayIsBinary() {
+    lv_display_t* disp = lv_display_get_default();
+    return disp == nullptr || lv_display_get_color_format(disp) == LV_COLOR_FORMAT_I1;
+}
+
+// 记下这一族刊头动态部分的位置（须在 SD 字体还可用时量：刊名宽度取决于字体）
+void MeasureHeader(FrameSet& set, lv_coord_t width, lv_coord_t height) {
+    try {
+        set.header = MuseDeskMeasureHeader(s_chrome, width, height);
+    } catch (const std::bad_alloc&) {
+        set.header = {};
+    }
 }
 
 size_t SetBytes(const FrameSet& set) {
@@ -194,6 +245,7 @@ bool Capture(Frame& out) {
     auto* data = static_cast<uint8_t*>(heap_caps_realloc(scratch, packed, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     out.data = data ? data : scratch;
     out.size = packed;
+    out.binary = DisplayIsBinary();
     return true;
 }
 
@@ -314,6 +366,7 @@ void StandbyMuse_Build(lv_obj_t* root) {
     } catch (const std::bad_alloc&) {
         s_chrome = {};
     }
+    s_build_sig = HeaderSignature();
     s_page = 0;
     s_orient = DisplayUiGetOrient();
     s_shown_orient.store(s_orient);
@@ -337,6 +390,7 @@ static bool RenderFamily(int orient, bool end_on_first) {
     }
     set.orient = orient;
     set.frames.assign(static_cast<size_t>(std::max(1, s_pages)), Frame{});
+    MeasureHeader(set, LV_HOR_RES, LV_VER_RES);
     bool ok = true;
     for (int step = 1; ok && step <= s_pages; ++step) {
         const int page = end_on_first ? step % s_pages : step - 1;
@@ -399,6 +453,255 @@ static bool CaptureInto(FrameSet& set, int page, int orient) {
     return true;
 }
 
+// ---- 待机期间更新刊头（日期、天气） -------------------------------------------------------
+// 待机里 SD 停放、SD 字体不可用，不能整页重排。做法：用当前日期与天气只构建刊头的动态部分（刊名右侧到右边距的
+// 刊头带，竖屏再加日期行；字体照常按角色取，此时自动是内置位图字体），离屏画成 L8 条带，再逐页解压位图、
+// 把条带按该族方向写进对应矩形、重新压缩；最后把屏上这一页写回帧缓冲做一次差分局部刷新（只有刊头像素变化）。
+
+// 把 obj（含子控件）离屏画进 L8 缓冲（与 lv_snapshot 同样的做法；本工程没开 LV_USE_SNAPSHOT）。
+// 缓冲按 obj 的绝对坐标对齐；obj 可以是隐藏的（只直接画它本身，不经过显示刷新）。
+static lv_draw_buf_t* RenderToL8(lv_obj_t* obj, lv_area_t* area) {
+    lv_obj_update_layout(obj);
+    lv_obj_get_coords(obj, area);
+    const int32_t w = lv_area_get_width(area);
+    const int32_t h = lv_area_get_height(area);
+    if (w <= 0 || h <= 0) {
+        return nullptr;
+    }
+    lv_draw_buf_t* buf = lv_draw_buf_create(static_cast<uint32_t>(w), static_cast<uint32_t>(h), LV_COLOR_FORMAT_L8,
+                                            LV_STRIDE_AUTO);
+    if (buf == nullptr) {
+        return nullptr;
+    }
+    std::memset(buf->data, 0xFF, buf->data_size);
+    lv_layer_t layer;
+    lv_layer_init(&layer);
+    layer.draw_buf = buf;
+    layer.color_format = LV_COLOR_FORMAT_L8;
+    layer.buf_area = *area;
+    layer._clip_area = *area;
+    layer.phy_clip_area = *area;
+    lv_draw_unit_send_event(nullptr, LV_EVENT_CHILD_CREATED, &layer);
+    lv_obj_redraw(&layer, obj);
+    layer.all_tasks_added = true;
+    lv_display_t* disp = lv_obj_get_display(obj);
+    while (layer.draw_task_head != nullptr) {
+        lv_draw_dispatch_wait_for_request();
+        if (!lv_draw_dispatch_layer(disp, &layer)) {
+            lv_draw_wait_for_finish();
+            lv_draw_dispatch_request();
+        }
+    }
+    lv_draw_unit_send_event(nullptr, LV_EVENT_SCREEN_LOAD_START, &layer);
+    lv_draw_unit_send_event(nullptr, LV_EVENT_CHILD_DELETED, &layer);
+    return buf;
+}
+
+// 显示按 1 位黑白出图时，LVGL 以亮度阈值把灰边归成黑或白；条带照同一阈值处理，与原位图的笔画粗细一致
+static void ThresholdL8(const lv_draw_buf_t* buf, std::vector<uint8_t>& out) {
+#ifdef LV_DRAW_SW_I1_LUM_THRESHOLD
+    constexpr uint8_t kThreshold = LV_DRAW_SW_I1_LUM_THRESHOLD;
+#else
+    constexpr uint8_t kThreshold = 127;
+#endif
+    out.assign(buf->data, buf->data + static_cast<size_t>(buf->header.stride) * buf->header.h);
+    for (uint8_t& value : out) {
+        value = value > kThreshold ? 0xFF : 0x00;
+    }
+}
+
+// 把条带（逻辑坐标 strip_area）的 layout 各矩形写进按 orient 方向画的面板帧缓冲
+static void BlitHeader(const EpdFrameBuffer& fb, const uint8_t* pixels, int stride, const lv_area_t& strip_area,
+                       const MuseDeskHeaderLayout& layout, int orient) {
+#if CONFIG_DISPLAY_BACKEND_EPDIY
+    for (int i = 0; i < layout.count; ++i) {
+        const lv_area_t& r = layout.areas[i];
+        const lv_area_t a{std::max(r.x1, strip_area.x1), std::max(r.y1, strip_area.y1), std::min(r.x2, strip_area.x2),
+                          std::min(r.y2, strip_area.y2)};
+        if (a.x1 > a.x2 || a.y1 > a.y2) {
+            continue;
+        }
+        int px0, py0, px1, py1, px2, py2;
+        DisplayUiLogicalToPanelAt(orient, a.x1, a.y1, &px0, &py0);
+        DisplayUiLogicalToPanelAt(orient, a.x1 + 1, a.y1, &px1, &py1);
+        DisplayUiLogicalToPanelAt(orient, a.x1, a.y1 + 1, &px2, &py2);
+        EpdBlitL8(fb.pixels, pixels, stride, strip_area.x1, strip_area.y1, a.x1, a.y1, a.x2, a.y2, fb.width,
+                  fb.height, px0, py0, px1 - px0, py1 - py0, px2 - px0, py2 - py0);
+    }
+#else
+    (void)fb;
+    (void)pixels;
+    (void)stride;
+    (void)strip_area;
+    (void)layout;
+    (void)orient;
+#endif
+}
+
+static void CopyText(char* out, size_t capacity, const std::string& text) {
+    std::snprintf(out, capacity, "%s", text.c_str());
+}
+
+bool StandbyMuse_HeaderStale() {
+    const uint32_t drawn = s_header_sig.load();
+    if (s_ready_pages.load() <= 0 || drawn == 0) {
+        return false;
+    }
+    if (!s_header_force.load() && esp_timer_get_time() - s_header_at_us.load() < kHeaderMinIntervalUs) {
+        return false;
+    }
+    return HeaderSignature() != drawn;
+}
+
+void StandbyMuse_HeaderForceNext() {
+    s_header_force.store(true);
+}
+
+StandbyPresentation::MuseHeaderInfo StandbyMuse_UpdateHeader(bool paint, bool force_builtin) {
+    StandbyPresentation::MuseHeaderInfo info;
+    const int64_t started = esp_timer_get_time();
+    const auto finish = [&](const char* path, bool ok) {
+        info.path = path;
+        info.ok = ok;
+        info.ms = static_cast<unsigned>((esp_timer_get_time() - started) / 1000);
+        info.updates = s_header_updates.load();
+        const int64_t at = s_header_at_us.load();
+        info.since_s = at != 0 ? static_cast<int>((esp_timer_get_time() - at) / 1000000) : -1;
+        ESP_LOGI(kTag, "operation=header path=%s ok=%d frames=%d painted=%d builtin=%d ms=%u weather=\"%s\" date=\"%s\"",
+                 info.path, info.ok, info.frames, info.painted, info.builtin, info.ms, info.weather, info.date);
+        return info;
+    };
+#if CONFIG_DISPLAY_BACKEND_EPDIY
+    auto* display = LVAdapterDisplay::Instance();
+    if (s_root == nullptr || !s_brief || display == nullptr) {
+        return finish("no_brief", false);
+    }
+    bool has_frames = false;
+    for (const FrameSet& set : s_sets) {
+        has_frames |= set.orient >= 0 && set.header.valid && !set.frames.empty();
+    }
+    const EpdFrameBuffer fb = EpdGetFrameBuffer();
+    const size_t bytes = FrameBytes(fb);
+    if (!has_frames || bytes == 0 || fb.bits_per_pixel != 4) {
+        return finish("no_frames", false);
+    }
+    // 不论结果如何都从现在起重新计 30 分钟，失败时不会在每一片浅睡里反复重试
+    const uint32_t sig = HeaderSignature();
+    s_header_force.store(false);
+    s_header_at_us.store(esp_timer_get_time());
+    MuseDeskChrome next = s_chrome;
+    try {
+        const MuseDeskChrome fresh = MuseDeskMakeChrome(*s_brief, s_chrome.carousel_minutes);
+        next.date = fresh.date;
+        next.lunar = fresh.lunar;
+        next.weather = fresh.weather;
+        next.weather_icon = fresh.weather_icon;
+        CopyText(info.weather, sizeof(info.weather), next.weather);
+        CopyText(info.date, sizeof(info.date), next.lunar.empty() ? next.date : next.date + " " + next.lunar);
+    } catch (const std::bad_alloc&) {
+        return finish("failed", false);
+    }
+    if (next.date == s_chrome.date && next.lunar == s_chrome.lunar && next.weather == s_chrome.weather &&
+        next.weather_icon == s_chrome.weather_icon) {
+        s_header_sig.store(sig);  // 签名变了但画出来的字一样（如现象名同义）：记下，不刷屏
+        return finish("same", true);
+    }
+    DisplayLockGuard lock(display);
+    if (!lock) {
+        return finish("failed", false);
+    }
+    display->FreezeFlush(true);  // 不让 LVGL 在这期间往帧缓冲里画（待机里本就冻结）
+    if (SdAccessIsQuiescing()) {
+        UiFontPoll();  // 系统字体是 SD 字体时：确保已切到内置字形再量字、画字（待机里读不了卡）
+    }
+    if (force_builtin) {
+        MuseFontsForceBuiltin(true);
+    }
+    info.builtin = !MuseFontsUsable() && UiFontFile()[0] == '\0';
+    bool ok = true;
+    lv_obj_t* holder = nullptr;
+    try {
+        holder = lv_obj_create(lv_layer_top());
+        lv_obj_add_flag(holder, LV_OBJ_FLAG_HIDDEN);  // 先藏起来：之后建的子控件不会让显示重画
+        lv_obj_remove_style_all(holder);
+        lv_obj_set_pos(holder, 0, 0);
+        for (FrameSet& set : s_sets) {
+            if (!ok || set.orient < 0 || !set.header.valid || set.frames.empty()) {
+                continue;
+            }
+            lv_obj_t* strip = MuseDeskBuildHeaderStrip(holder, next, set.header);
+            lv_area_t strip_area{};
+            lv_draw_buf_t* buf = strip != nullptr ? RenderToL8(strip, &strip_area) : nullptr;
+            if (strip != nullptr) {
+                lv_obj_delete(strip);
+            }
+            if (buf == nullptr) {
+                ok = false;
+                break;
+            }
+            std::vector<uint8_t> binary;  // 黑白出图的页用阈值后的条带（用到时才生成）
+            // 帧缓冲当作工作区：逐页解压 → 写入刊头 → 重新压缩（最后再写回屏上这一页）
+            for (Frame& frame : set.frames) {
+                if (frame.data == nullptr) {
+                    continue;
+                }
+                Frame updated;
+                if (!Unpack(frame.data, frame.size, fb.pixels, bytes)) {
+                    ok = false;
+                    break;
+                }
+                if (frame.binary && binary.empty()) {
+                    ThresholdL8(buf, binary);
+                }
+                const int stride = static_cast<int>(buf->header.stride);
+                BlitHeader(fb, frame.binary ? binary.data() : buf->data, stride, strip_area, set.header, set.orient);
+                if (!Capture(updated)) {
+                    ok = false;
+                    break;
+                }
+                updated.binary = frame.binary;
+                heap_caps_free(frame.data);
+                frame = updated;
+                ++info.frames;
+            }
+            lv_draw_buf_destroy(buf);
+        }
+    } catch (const std::bad_alloc&) {
+        ok = false;
+    }
+    if (holder != nullptr) {
+        lv_obj_delete(holder);
+    }
+    if (force_builtin) {
+        MuseFontsForceBuiltin(false);
+    }
+    if (info.frames > 0) {
+        // 位图里的刊头已是新内容（可能是内置字体画的）：进下一次待机时不再沿用这套缓存，按 SD 字体整页重画
+        s_chrome.date = next.date;
+        s_chrome.lunar = next.lunar;
+        s_chrome.weather = next.weather;
+        s_chrome.weather_icon = next.weather_icon;
+        s_cache_key.clear();
+        s_header_sig.store(sig);
+        s_header_updates.fetch_add(1);
+    }
+    s_frame_bytes.store(SetBytes(s_sets[0]) + SetBytes(s_sets[1]));
+    // 帧缓冲写回屏上这一页（已含新刊头），差分刷新只动刊头像素
+    if (!Restore(s_page, s_orient)) {
+        ESP_LOGW(kTag, "operation=header result=restore_failed page=%d orient=%d", s_page, s_orient);
+        return finish("failed", false);
+    }
+    if (paint && info.frames > 0) {
+        info.painted = EpdWait(EpdSubmit(false));
+    }
+    return finish(ok ? "updated" : "failed", ok && (!paint || info.painted));
+#else
+    (void)paint;
+    (void)force_builtin;
+    return finish("no_frames", false);
+#endif
+}
+
 bool StandbyMuse_Prerender() {
 #if CONFIG_DISPLAY_BACKEND_EPDIY
     auto* display = LVAdapterDisplay::Instance();
@@ -458,6 +761,7 @@ bool StandbyMuse_Prerender() {
         try {
             main_set.orient = main_orient;
             main_set.frames.assign(static_cast<size_t>(std::max(1, s_pages)), Frame{});
+            MeasureHeader(main_set, LV_HOR_RES, LV_VER_RES);
             ok = display->RenderScreenNow() && Capture(main_set.frames[0]);
         } catch (const std::bad_alloc&) {
             ok = false;
@@ -527,6 +831,9 @@ bool StandbyMuse_Prerender() {
     s_orient = main_orient;
     s_auto_orient.store(other_ok && SetComplete(main_set, s_pages));
     PublishState();
+    // 刊头从现在起按 30 分钟限频；位图里的刊头就是进待机这一刻的日期与天气
+    s_header_sig.store(s_build_sig);
+    s_header_at_us.store(esp_timer_get_time());
     // 冻结：之后 SD 停放、字体回退内置引起的重绘都不会再改动这一帧，Park 原样上墨（已提前提交时只等那次刷新）
     display->FreezeFlush(true);
     const int minutes = MuseCarouselMinutes();
@@ -549,6 +856,7 @@ bool StandbyMuse_Prerender() {
 
 void StandbyMuse_Teardown() {
     s_due_us.store(0);
+    s_header_sig.store(0);
     if (s_cache_key.empty()) {
         FreeFrames();
     } else {
@@ -711,6 +1019,7 @@ StandbyPresentation::MusePreviewInfo StandbyMuse_BuildPreview(lv_obj_t* root, in
                 set.orient = s_orient;
                 set.frames.assign(static_cast<size_t>(s_pages), Frame{});
                 set.frames[info.page] = frame;
+                MeasureHeader(set, LV_HOR_RES, LV_VER_RES);
             }
         }
     }
@@ -718,6 +1027,9 @@ StandbyPresentation::MusePreviewInfo StandbyMuse_BuildPreview(lv_obj_t* root, in
     info.render_ms = static_cast<unsigned>((esp_timer_get_time() - started) / 1000);
     s_shown_orient.store(s_orient);
     s_frame_bytes.store(SetBytes(s_sets[0]) + SetBytes(s_sets[1]));
+    s_build_sig = HeaderSignature();
+    s_header_sig.store(s_build_sig);
+    s_header_at_us.store(esp_timer_get_time());
     // 预览不轮播；控件树、这一页的位图和这一期留到关闭
     return info;
 }
@@ -761,6 +1073,7 @@ StandbyPresentation::MuseOrientSimInfo StandbyMuse_PreviewOrient(int orient) {
                 set.orient = orient;
                 set.frames.assign(static_cast<size_t>(s_pages), Frame{});
                 set.frames[s_page] = frame;
+                MeasureHeader(set, LV_HOR_RES, LV_VER_RES);
             }
         } catch (const std::bad_alloc&) {
             info.ok = false;

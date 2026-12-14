@@ -65,6 +65,12 @@ bool WeatherRequestEnsure(void (*completed)());
 /** @brief 忽略一小时间隔，立即在后台刷新一次（调试与设置位置后用）。 */
 bool WeatherRequestRefresh();
 
+/**
+ * @brief 调试：注入一份假天气（只换温度与现象码，不改缓存、不落盘、不需要位置），delay_s 秒后才生效
+ *        （便于先进待机、再看待机里的头部更新）；on=false 撤销。任意任务可调。
+ */
+void WeatherDebugOverride(bool on, int temp, const char* code, int delay_s);
+
 // 位置是谁设的（NVS 键 src）。设置页、Muse、SD 文件写的是同一份位置，以最后一次为准。
 enum class WeatherSource : uint8_t {
     kUnknown = 0,  // 旧版本存下的位置，没有记来源

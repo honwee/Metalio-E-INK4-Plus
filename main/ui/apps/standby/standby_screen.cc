@@ -343,7 +343,7 @@ int StandbyPresentation::MuseShownOrient() {
 }
 
 // 轮播、按键翻页、按重力转向共用：参数经静态量交给 LVGL 线程（同一时间只有待机任务一个调用方）
-enum class MuseStepKind : uint8_t { Carousel, Present };
+enum class MuseStepKind : uint8_t { Carousel, Present, Header };
 static SemaphoreHandle_t s_carousel_done = nullptr;
 static std::atomic<bool> s_carousel_ok{false};
 static MuseStepKind s_step_kind = MuseStepKind::Carousel;
@@ -356,6 +356,8 @@ static void MuseStepAsync(void* /*arg*/) {
     if (PowerLifecycleIsStandby() && s_variant == StandbyVariant::MuseBrief) {
         if (s_step_kind == MuseStepKind::Carousel) {
             ok = StandbyMuse_CarouselStep();
+        } else if (s_step_kind == MuseStepKind::Header) {
+            ok = StandbyMuse_UpdateHeader(true, false).ok;
         } else {
             ok = StandbyMuse_Present(s_step_delta, s_step_orient);
             if (ok && s_step_restart) {
@@ -415,6 +417,21 @@ bool StandbyPresentation::MusePresent(int delta, int orient, bool restart_carous
         return false;
     }
     return RunMuseStep(MuseStepKind::Present, delta, orient, restart_carousel);
+}
+
+bool StandbyPresentation::MuseHeaderStale() {
+    return PowerLifecycleIsStandby() && StandbyMuse_HeaderStale();
+}
+
+bool StandbyPresentation::MuseHeaderUpdate() {
+    if (!PowerLifecycleIsStandby() || StandbyMuse_ReadyPages() <= 0) {
+        return false;
+    }
+    return RunMuseStep(MuseStepKind::Header, 0, -1, false);
+}
+
+void StandbyPresentation::MuseHeaderForceNext() {
+    StandbyMuse_HeaderForceNext();
 }
 
 // ---- 调试：不进待机预览桌搭简报 -------------------------------------------------------
@@ -484,6 +501,20 @@ StandbyPresentation::MusePreviewInfo StandbyPresentation::MusePreview(int page, 
     info.orient = DisplayUiGetOrient();
     ESP_LOGI(TAG, "preview page=%d/%d orient=%d ok=%d ttf=%d bytes=%u roundtrip=%d ms=%u", info.page + 1, info.pages,
              info.orient, info.ok, info.ttf, info.frame_bytes, info.roundtrip, info.render_ms);
+    return info;
+}
+
+StandbyPresentation::MuseHeaderInfo StandbyPresentation::MuseHeaderTest(bool force_builtin) {
+    MuseHeaderInfo info;
+    if (PowerLifecycleIsStandby() || s_preview_root == nullptr) {
+        info.path = "no_preview";
+        return info;
+    }
+    info = StandbyMuse_UpdateHeader(true, force_builtin);
+    // 屏上（帧缓冲）已是改写后的位图，控件树仍是旧刊头：更新路径冻结了 LVGL 绘制，关闭预览时解冻
+    if (std::strcmp(info.path, "updated") == 0 || std::strcmp(info.path, "failed") == 0) {
+        s_preview_frozen = true;
+    }
     return info;
 }
 

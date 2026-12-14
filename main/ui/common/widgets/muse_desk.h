@@ -43,6 +43,29 @@ MuseDeskResult MuseDeskBuild(lv_obj_t* parent, const MuseDeskRequest& request);
 /** @brief 页数（与方向无关）。 */
 int MuseDeskPageCount(const MuseBrief& brief);
 
+/**
+ * 刊头里随时间变化的部分（日期、农历、天气）所在的矩形（逻辑坐标，含端点）。刊名不在其中：
+ * 竖屏 = 刊名右侧到右边距的刊头带 + 整条日期行；横屏 = 刊名右侧到右边距的刊头带（含居中日期框与天气）。
+ * 须在进待机预渲染时（SD 字体还可用）按当时的 chrome 量：刊名宽度取决于那时的字体。
+ */
+struct MuseDeskHeaderLayout {
+    bool valid = false;
+    lv_coord_t w = 0;  // 版面尺寸
+    lv_coord_t h = 0;
+    lv_area_t areas[2] = {};
+    int count = 0;
+};
+
+/** @brief 量出 w×h 版面里刊头动态部分的矩形（与 MuseDeskBuild 同样的截断规则）。 */
+MuseDeskHeaderLayout MuseDeskMeasureHeader(const MuseDeskChrome& chrome, lv_coord_t width, lv_coord_t height);
+
+/**
+ * @brief 在 parent 上构建只含刊头动态部分的条带：容器位于 layout 各矩形的外接矩形、纸色铺底，按 chrome
+ *        重新排日期与天气（天气限宽：放不下图标就省掉，文字放不下就截断）。字体照常按角色取，待机里
+ *        SD 停放时自动是内置字体。可能抛 std::bad_alloc。须在 UI 任务调用。
+ */
+lv_obj_t* MuseDeskBuildHeaderStrip(lv_obj_t* parent, const MuseDeskChrome& chrome, const MuseDeskHeaderLayout& layout);
+
 /** @brief 按当前时间、天气缓存、电量与 Muse 名字填刊头与底栏的文字。 */
 MuseDeskChrome MuseDeskMakeChrome(const MuseBrief& brief, int carousel_minutes);
 

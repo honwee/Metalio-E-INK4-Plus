@@ -107,6 +107,42 @@ public:
      */
     static MuseOrientSimInfo MuseOrientSim(int orient);
 
+    /**
+     * @brief 简报待机的刊头（日期、天气）是否该更新：屏上画的日期或天气（温度、现象）与当前不同，且距上次画刊头
+     *        （进待机预渲染或上次更新）已满 30 分钟。不在简报待机（没有位图）时为 false。任意任务可调。
+     */
+    static bool MuseHeaderStale();
+
+    /**
+     * @brief 待机期间更新刊头：在 LVGL 线程用当前日期与天气重画刊头动态部分，改写全部预渲染位图（两个方向族、
+     *        每一页），屏上这一页做一次局部差分刷新并等物理完成。调用方须已恢复面板电源轨。不能在 LVGL 线程调用。
+     *        无论成败都从现在起重新计 30 分钟。
+     * @return 刷新成功（或内容其实没变）返回 true
+     */
+    static bool MuseHeaderUpdate();
+
+    struct MuseHeaderInfo {
+        bool ok = false;
+        const char* path = "";   // updated / same / no_brief / no_frames / no_preview / failed
+        int frames = 0;          // 改写的位图页数（各方向族合计）
+        bool painted = false;    // 屏上这一页局部刷新成功
+        unsigned ms = 0;
+        bool builtin = false;    // 刊头用的是内置字体
+        uint32_t updates = 0;    // 本次开机刊头更新次数（含调试）
+        int since_s = -1;        // 距上次画刊头的秒数；-1 = 没画过
+        char weather[48] = {};   // 更新后刊头上的天气文字
+        char date[48] = {};      // 更新后刊头上的日期
+    };
+
+    /**
+     * @brief 调试：在 MusePreview 打开的预览里走一遍待机刊头更新的同一条路径（离屏重画动态部分、改写位图、局部刷新），
+     *        不受 30 分钟限制。force_builtin：刊头强制用内置字体（模拟待机里 SD 字体不可用）。须在 LVGL 线程调用。
+     */
+    static MuseHeaderInfo MuseHeaderTest(bool force_builtin);
+
+    /** @brief 让下一次 MuseHeaderStale 忽略 30 分钟间隔（只生效一次；调试用）。任意任务可调。 */
+    static void MuseHeaderForceNext();
+
     /** @brief 关闭调试预览并恢复原页面与方向；没有预览时为空操作。须在 LVGL 线程调用。 */
     static void MusePreviewClose();
 
