@@ -6,6 +6,7 @@
 #include "boards/common/power/cx25601n/charger_control.h"
 #include "ui/apps/settings/settings_tabs.h"
 #include "assets/lang_config.h"
+#include "assets/lang_hotspot.h"
 #include "assets/lang_muse.h"
 #include "business/muse/muse_service.h"
 #include "ui/apps/settings/settings_common.h"
@@ -49,6 +50,8 @@ static const char* StandbyOffOptionTitle(int sec, char* buffer, size_t size) {
             return LangString_SETTINGS_POWER_24_HOURS;
         case 1800:
             return LangString_SETTINGS_POWER_30_MIN;
+        case 0x7FFFFFFF:
+            return LangString_HOTSPOT_AUTO_OFF_NEVER;
         default:
             std::snprintf(buffer, size, LangString_SETTINGS_POWER_SECONDS_FMT, sec);
             return buffer;

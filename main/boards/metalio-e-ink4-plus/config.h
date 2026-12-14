@@ -184,8 +184,8 @@
 #define BOARD_IDLE_TO_STANDBY_SECONDS (5 * 60) // 无操作进入浅睡待机的秒数
 #define BOARD_NET_GRACE_OPTIONS_SECONDS {30, 60, 120, 0} // 空闲保网档位，秒；0表示永不因空闲断网
 #define BOARD_NET_GRACE_SECONDS 30                    // 默认空闲保网时长，秒；0表示永不自动断网
-#define BOARD_STANDBY_OFF_OPTIONS_SECONDS {1800, 3600, 10800, 86400} // 待机累计自动关机档位，秒；各项须大于0
-#define BOARD_STANDBY_OFF_SECONDS 1800                // 默认待机累计自动关机时长，秒；须在档位内
+#define BOARD_STANDBY_OFF_OPTIONS_SECONDS {1800, 3600, 10800, 86400, 0x7FFFFFFF} // 待机累计自动关机档位，秒；各项须大于0；0x7FFFFFFF 表示「从不」
+#define BOARD_STANDBY_OFF_SECONDS 0x7FFFFFFF          // 默认从不自动关机（桌搭简报常驻待机屏）；须在档位内
 
 // 产测
 #define BOARD_AGING_RESTART_SECONDS 300               // 老化测试定时重启间隔，秒
