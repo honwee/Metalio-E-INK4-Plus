@@ -11,6 +11,7 @@
 #include <cJSON.h>
 #include "business/remote/remote_service.h"
 #include "ui/common/runtime/input/input_dispatch.h"
+#include "ui/common/runtime/lvgl/ui_dispatch.h"
 
 // 处理函数在串口读取任务里串行执行：只读内存快照、投递请求
 
@@ -181,9 +182,13 @@ static void HandleInject(const cJSON* root, void (*reply)(const char*)) {
     }
     const char* orient = StringOr(root, "orient", nullptr);
     if (orient != nullptr) {
-        RemoteServiceSetPresenterOrient(!std::strcmp(orient, "portrait")    ? RemotePresenterOrient::Portrait
-                                        : !std::strcmp(orient, "landscape") ? RemotePresenterOrient::Landscape
-                                                                             : RemotePresenterOrient::Auto);
+        // 方向会写 NVS：本任务是 PSRAM 栈，写闪存时会因缓存关闭触发断言，交给 LVGL 线程（内部 RAM 栈）去做
+        const auto value = !std::strcmp(orient, "portrait")    ? RemotePresenterOrient::Portrait
+                           : !std::strcmp(orient, "landscape") ? RemotePresenterOrient::Landscape
+                                                                : RemotePresenterOrient::Auto;
+        ScreenLvAsync([](void* arg) {
+            RemoteServiceSetPresenterOrient(static_cast<RemotePresenterOrient>(reinterpret_cast<intptr_t>(arg)));
+        }, reinterpret_cast<void*>(static_cast<intptr_t>(value)));
     }
     const cJSON* show = cJSON_GetObjectItemCaseSensitive(root, "show");
     if (show == nullptr || cJSON_IsTrue(show)) {
