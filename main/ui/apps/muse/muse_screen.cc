@@ -236,6 +236,14 @@ static const char* StateText(MuseLinkState state) {
     }
 }
 
+// 带上服务器故障判断：Muse 网关拒绝（5xx）时不只显示「连接中」
+static const char* StateText(const MuseServiceStatus& status) {
+    if (status.state == MuseLinkState::Waiting && status.server_unavailable) {
+        return LangString_MUSE_STATE_SERVER_DOWN;
+    }
+    return StateText(status.state);
+}
+
 // 「豆米 (Doumi)」→「豆米」：标题行与刊头都只有一小格
 static std::string ShortMuseName(const MuseServiceStatus& status) {
     std::string name = status.muse_name;
@@ -253,10 +261,10 @@ static std::string StatusText(const MuseServiceStatus& status) {
                            (status.state == MuseLinkState::Connected || status.state == MuseLinkState::Connecting ||
                             status.state == MuseLinkState::Waiting);
     if (!show_name) {
-        return StateText(status.state);
+        return StateText(status);
     }
     char text[160];
-    std::snprintf(text, sizeof(text), LangString_MUSE_STATE_NAMED_FMT, name.c_str(), StateText(status.state));
+    std::snprintf(text, sizeof(text), LangString_MUSE_STATE_NAMED_FMT, name.c_str(), StateText(status));
     return text;
 }
 
@@ -1148,7 +1156,7 @@ static void BuildAbout() {
     lv_obj_set_style_pad_row(column, UiSy(18), 0);
     lv_obj_t* group = SettingsCreateListGroup(column);
     // 不带箭头的行：第二个子控件是右侧的值标签，连接状态变化时只改它
-    lv_obj_t* state_row = SettingsCreateListRow(group, LangString_MUSE_ABOUT_STATE, StateText(status.state), nullptr, 0, false);
+    lv_obj_t* state_row = SettingsCreateListRow(group, LangString_MUSE_ABOUT_STATE, StateText(status), nullptr, 0, false);
     s_ui.about_state = lv_obj_get_child(state_row, 1);
     lv_obj_t* vm_row = SettingsCreateListRow(group, LangString_MUSE_ABOUT_VM, s_about_vm.c_str(), nullptr, 0, false);
     s_ui.about_vm = lv_obj_get_child(vm_row, 1);
@@ -1502,7 +1510,7 @@ static void Poll() try {
             }
             if (status.state != s_about_state && s_ui.about_state != nullptr) {
                 s_about_state = status.state;
-                lv_label_set_text(s_ui.about_state, StateText(status.state));
+                lv_label_set_text(s_ui.about_state, StateText(status));
             }
             const std::string vm = AboutMuseName(status);
             if (s_ui.about_vm != nullptr && s_about_vm != vm) {

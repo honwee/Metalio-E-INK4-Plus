@@ -5,6 +5,7 @@
 extern const char* LangString_MUSE_STATE_NOT_STARTED;
 extern const char* LangString_MUSE_STATE_UNPAIRED;
 extern const char* LangString_MUSE_STATE_CONNECTING;
+extern const char* LangString_MUSE_STATE_SERVER_DOWN;
 extern const char* LangString_MUSE_STATE_CONNECTED;
 extern const char* LangString_MUSE_STATE_AUTH_FAILED;
 extern const char* LangString_MUSE_STATE_REMOVED;

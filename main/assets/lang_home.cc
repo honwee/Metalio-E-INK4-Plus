@@ -221,6 +221,7 @@ static bool s_language_writer = false;            // 同时只运行一个语言
     X(MUSE_STATE_NOT_STARTED, "未启动", "Not started") \
     X(MUSE_STATE_UNPAIRED, "未配对", "Not paired") \
     X(MUSE_STATE_CONNECTING, "连接中", "Connecting") \
+    X(MUSE_STATE_SERVER_DOWN, "Muse 服务暂不可用，自动重试中", "Muse service unavailable, retrying") \
     X(MUSE_STATE_CONNECTED, "已连接", "Connected") \
     X(MUSE_STATE_AUTH_FAILED, "认证失效", "Pairing expired") \
     X(MUSE_STATE_REMOVED, "已被移除", "Removed") \

@@ -673,9 +673,15 @@ MuseServiceStatus MuseServiceGetStatus() {
         case MUSE_LINK_STATE_REGISTERED:
             status.state = MuseLinkState::Connected;
             break;
-        case MUSE_LINK_STATE_WAITING:
+        case MUSE_LINK_STATE_WAITING: {
             status.state = MuseLinkState::Waiting;
+            muse_link_disconnect_t last{};
+            if (muse_link_get_disconnects(&last, 1) == 1 && last.reason == MUSE_LINK_DISC_UPGRADE_REFUSED &&
+                last.http_status >= 500) {
+                status.server_unavailable = true;
+            }
             break;
+        }
         case MUSE_LINK_STATE_AUTH_FAILED:
             status.state = MuseLinkState::AuthFailed;
             break;

@@ -36,6 +36,7 @@ struct MuseServiceStatus {
     uint32_t pushes = 0;             // 本次开机经 ink.push 收到的消息数
     uint32_t stack_free_bytes = 0;   // 会话任务栈的历史最小剩余；0 = 任务未起
     int last_run_error = 0;          // muse_link_run() 最近一次返回的错误码（muse_link_err_t）
+    bool server_unavailable = false; // Waiting 且最近一次断开是服务器拒绝升级（HTTP 5xx）：Muse 侧故障
     char vm_name[48] = {};           // 当前（或上次）所连 VM 的标识（会话层给的，通常是 UUID），可能为空
     char muse_name[64] = {};         // Muse 的名字（GET /identity 的 name，缓存在 NVS），可能为空
 };
