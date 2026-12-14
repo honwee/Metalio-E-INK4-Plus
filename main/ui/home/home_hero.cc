@@ -144,7 +144,10 @@ static void ApplyWeather() {
         return;
     }
     char text[80];
-    if (snap.has_range) {
+    // 当前气温在前（与待机简报一致），全天范围在后
+    if (snap.has_range && snap.has_temp) {
+        std::snprintf(text, sizeof(text), "%s %d℃ · %d~%d℃", snap.text, snap.temp, snap.temp_min, snap.temp_max);
+    } else if (snap.has_range) {
         std::snprintf(text, sizeof(text), "%s  %d℃ ~ %d℃", snap.text, snap.temp_min, snap.temp_max);
     } else if (snap.has_temp) {
         std::snprintf(text, sizeof(text), "%s  %d℃", snap.text, snap.temp);

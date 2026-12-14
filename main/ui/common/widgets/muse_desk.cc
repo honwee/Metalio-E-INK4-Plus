@@ -76,8 +76,8 @@ Geometry MakeGeometry(lv_coord_t w, lv_coord_t h) {
         g.item_pad = 12;
         g.col_top = 10;
         g.col_bottom = 14;
-        g.body_lines_max = 7;
-        g.body_chars = 72;
+        g.body_lines_max = 10;   // 头条占半屏，正文给足：约 150 字
+        g.body_chars = 150;
     } else {
         g.scene = MuseScene::StandbyPortrait;
         g.margin = 36;
@@ -90,8 +90,8 @@ Geometry MakeGeometry(lv_coord_t w, lv_coord_t h) {
         g.hero_bottom = 22;
         g.rule = 6;
         g.item_pad = 14;
-        g.body_lines_max = 4;
-        g.body_chars = 96;
+        g.body_lines_max = 7;    // 头条正文约 180 字（原 4 行 96 字，用户反馈太简单）
+        g.body_chars = 180;
     }
     return g;
 }
@@ -549,19 +549,26 @@ MuseDeskResult MuseDeskBuild(lv_obj_t* parent, const MuseDeskRequest& request) {
         const int needed = BodyLinesNeeded(hero, g, width);
         const lv_coord_t avail = body_bottom - body_top;
         const lv_coord_t fixed = g.hero_top + g.label_h + g.label_gap + g.hero_bottom + g.rule;
-        // 头条正文与条目说明争地方：由松到紧找第一个能让正文至少留两行的疏密
+        // 头条正文与条目说明争地方：头条占半屏，正文优先——由松到紧找第一个能让正文至少留 5 行的疏密，
+        // 都不够就取正文行数最多的那档（条目说明收紧/去掉）
         const std::vector<ItemFit> fits = ItemFits(g);
+        const int target = std::min(needed, 5);
         ItemFit fit = fits.back();
-        int body_lines = 0;
+        int body_lines = -1;
         for (const ItemFit& candidate : fits) {
             const lv_coord_t room = avail - fixed - title.lines * title.pitch - n * ItemHeight(g, candidate);
-            const int lines = room > g.body_gap ? static_cast<int>((room - g.body_gap) / bp) : 0;
-            fit = candidate;
-            body_lines = std::min(needed, lines);
-            if (body_lines >= std::min(needed, 2)) {
+            const int lines = std::min(needed, room > g.body_gap ? static_cast<int>((room - g.body_gap) / bp) : 0);
+            if (lines > body_lines) {
+                fit = candidate;
+                body_lines = lines;
+            }
+            if (lines >= target) {
+                fit = candidate;
+                body_lines = lines;
                 break;
             }
         }
+        body_lines = std::max(body_lines, 0);
         // 极端情况（标题很长、条目很多）：标题再少一行
         while (title.lines > 1 && avail - fixed - title.lines * title.pitch - n * ItemHeight(g, fit) < 0) {
             title.text = TextFlowWrap(MuseDeskHeroTitle(hero).c_str(), title.font, width, title.lines - 1, &title.lines);
